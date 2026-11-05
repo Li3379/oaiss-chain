@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { h, cloneVNode, provide, inject } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 vi.mock('../../api/carbon', () => ({
@@ -9,6 +10,13 @@ vi.mock('../../api/carbon', () => ({
   submitReport: vi.fn(() => Promise.resolve()),
   getAiReportAnalysis: vi.fn(),
   getReport: vi.fn(),
+}))
+
+// 模板 API 必须整体 mock：否则组件会 import 真实的 request.ts 实例，
+// 测试随 axios 初始化漂移（且真实网络调用会在 CI 里静默超时）。
+vi.mock('../../api/carbonTemplate', () => ({
+  downloadTemplate: vi.fn(() => Promise.resolve(new Blob(['x']))),
+  importTemplate: vi.fn(),
 }))
 
 vi.mock('element-plus', async (importOriginal) => {
@@ -22,7 +30,11 @@ vi.mock('element-plus', async (importOriginal) => {
 
 import CarbonUpload from '../enterprise/CarbonUpload.vue'
 import { getMyReports, createReport, deleteReport, submitReport, getAiReportAnalysis, getReport } from '../../api/carbon'
+import { downloadTemplate, importTemplate } from '../../api/carbonTemplate'
 import { ElMessage, ElMessageBox } from 'element-plus'
+
+/** el-dropdown 替身用 inject 把 command 传回父级（自定义事件不跨组件冒泡） */
+const DROPDOWN_COMMAND = Symbol('dropdown-command')
 
 const stubs = {
   'el-card': { template: '<div class="el-card"><slot /></div>' },
@@ -46,13 +58,31 @@ const stubs = {
     props: ['type', 'size', 'loading', 'link', 'plain'],
     emits: ['click'],
   },
+  // 真实 el-table 需要布局测量才渲染行；替身按 data 逐行展开，把每个 cell 的
+  // 作用域插槽真正喂到 el-table-column 替身里，否则错误坐标/映射文案无法断言。
   'el-table': {
-    template: '<table><slot /><slot name="append" /></table>',
     props: ['data', 'border', 'emptyText'],
+    setup(props: { data?: Record<string, unknown>[] }, { slots }: { slots: Record<string, (() => any[]) | undefined> }) {
+      return () =>
+        h('table', [
+          h('tbody', (props.data ?? []).map((row) =>
+            h('tr', (slots.default?.() ?? []).map((column: any) => h('td', cloneVNode(column, { row })))),
+          )),
+          ...(slots.append?.() ?? []),
+        ])
+    },
   },
   'el-table-column': {
-    template: '<td><slot :row="{}" :$index="0" /></td>',
-    props: ['prop', 'label', 'minWidth', 'width', 'fixed', 'showOverflowTooltip'],
+    // `row` 由上面的 cloneVNode 注入（真实 el-table 走作用域插槽，这里等价地走 prop）
+    props: ['prop', 'label', 'minWidth', 'width', 'fixed', 'showOverflowTooltip', 'row'],
+    setup(
+      props: { prop?: string; row?: Record<string, unknown> },
+      { slots }: { slots: Record<string, ((scope: { row: Record<string, unknown> }) => any) | undefined> },
+    ) {
+      // 与 el-table-column 一致：有默认作用域插槽就用它，否则渲染 prop 值
+      return () =>
+        slots.default?.({ row: props.row ?? {} }) ?? (props.prop ? String(props.row?.[props.prop] ?? '') : '')
+    },
   },
   'el-tag': { template: '<span class="el-tag"><slot /></span>', props: ['type'] },
   'el-input-number': {
@@ -96,6 +126,29 @@ const stubs = {
     props: ['title', 'description', 'type', 'closable', 'showIcon'],
     inheritAttrs: false,
   },
+  // 模板下载下拉：真实 el-dropdown 会往 <span> 写对象型 aria 属性，
+  // happy-dom 抛 "Cannot convert object to primitive value"，故用最小替身。
+  // 自定义事件不会跨组件冒泡，用 provide/inject 把 command 回传给 el-dropdown。
+  'el-dropdown': {
+    props: ['trigger'],
+    emits: ['command'],
+    setup(_props: unknown, { slots, emit }: { slots: Record<string, (() => any) | undefined>; emit: (e: string, v: unknown) => void }) {
+      provide(DROPDOWN_COMMAND, (command: unknown) => emit('command', command))
+      return () => h('div', { class: 'el-dropdown' }, [slots.default?.(), slots.dropdown?.()])
+    },
+  },
+  'el-dropdown-menu': { template: '<div class="el-dropdown-menu"><slot /></div>' },
+  'el-dropdown-item': {
+    props: ['command'],
+    setup(props: { command?: unknown }, { slots }: { slots: Record<string, (() => any) | undefined> }) {
+      const dispatch = inject<(command: unknown) => void>(DROPDOWN_COMMAND, () => {})
+      return () => h('div', { class: 'el-dropdown-item', onClick: () => dispatch(props.command) }, slots.default?.())
+    },
+  },
+  'el-upload': {
+    template: '<div class="el-upload"><slot /></div>',
+    props: ['autoUpload', 'showFileList', 'accept', 'disabled', 'onChange'],
+  },
 }
 
 function mountComponent() {
@@ -107,10 +160,73 @@ function mountComponent() {
   })
 }
 
+const validPreview = {
+  valid: true,
+  templateType: 'POWGEN_25',
+  rowCount: 2,
+  totalEmission: 1234.5678,
+  errors: [],
+  totalErrors: 0,
+  truncated: false,
+  emissionData: '{"scope1":[{"activity_data":100,"emission_factor":2.5}],"totalEmission":250}',
+  suggestedMeta: {
+    accountingPeriod: '2024-Q4',
+    title: '2024 年第四季度排放报告',
+    calculationMethod: 'GB/T 32150-2015（导入）',
+    outputQuantity: 50000,
+    periodYear: 2024,
+    periodQuarter: 4,
+  },
+  netElectricityNegative: false,
+}
+
+const invalidPreview = {
+  valid: false,
+  templateType: 'POWGEN_25',
+  rowCount: 3,
+  totalEmission: null,
+  errors: [
+    { row: 4, column: '原煤消耗量', cell: 'C4', errorCode: 'import.magnitudeOutOfRange', expected: '100 - 100000', args: [] },
+    { row: 5, column: '低位发热量', cell: 'D5', errorCode: 'import.notNumber', expected: '数值', args: [] },
+  ],
+  totalErrors: 2,
+  truncated: false,
+  emissionData: null,
+  suggestedMeta: null,
+  netElectricityNegative: false,
+}
+
+type ComponentVm = {
+  onImportFile: (file: File) => Promise<void>
+  onConfirmImport: () => Promise<void>
+  onDownloadTemplate: (type: string) => Promise<void>
+}
+
+async function openCreateDialog() {
+  const wrapper = mountComponent()
+  await flushPromises()
+  const createButton = wrapper.findAll('button').find((btn) => btn.text() === '创建')
+  await createButton!.trigger('click')
+  await flushPromises()
+  return wrapper
+}
+
 describe('CarbonUpload.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     setActivePinia(createPinia())
+    // happy-dom 不保证实现 object URL；下载用例需要断言「确实被创建并立刻释放」
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: vi.fn(() => 'blob:mock-object-url'),
+      writable: true,
+      configurable: true,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: vi.fn(),
+      writable: true,
+      configurable: true,
+    })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   })
 
   it('组件正确渲染', () => {
@@ -296,6 +412,182 @@ describe('CarbonUpload.vue', () => {
     // 只靠 onChainAt 才显示会把「链上没有、库里写着」的最危险情况藏起来
     expect(wrapper.text()).toContain('这条存证的链上记录不可核验')
     wrapper.unmount()
+  })
+
+  describe('模板驱动填报入口（D-02 / D-08）', () => {
+    it('两个按钮与既有结构化编辑器并存', async () => {
+      const wrapper = await openCreateDialog()
+
+      expect(wrapper.find('[data-testid="template-export"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="template-import"]').exists()).toBe(true)
+      // D-08 是并存不是替换：既有编辑器一个不少
+      expect(wrapper.find('[data-testid="structured-emission"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('导出模板：点下拉项触发下载，创建 object URL 并在 finally 中释放', async () => {
+      const wrapper = await openCreateDialog()
+
+      const powgenItem = wrapper.findAll('.el-dropdown-item').find((item) => item.text().includes('发电企业'))
+      expect(powgenItem).toBeTruthy()
+      await powgenItem!.trigger('click')
+      await flushPromises()
+
+      expect(downloadTemplate).toHaveBeenCalledWith('POWGEN_25')
+      expect(URL.createObjectURL).toHaveBeenCalled()
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-object-url')
+      wrapper.unmount()
+    })
+
+    it('导出模板：下载失败时提示且不泄漏 object URL', async () => {
+      vi.mocked(downloadTemplate).mockRejectedValueOnce(new Error('boom'))
+      const wrapper = await openCreateDialog()
+
+      const item = wrapper.findAll('.el-dropdown-item').find((el) => el.text().includes('电网企业'))
+      await item!.trigger('click')
+      await flushPromises()
+
+      expect(ElMessage.error).toHaveBeenCalled()
+      // 失败路径没有创建 URL，也就没有可释放的对象
+      expect(URL.createObjectURL).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('valid=true：确认导入后 createReport 收到与预览逐字相同的 emissionData', async () => {
+      vi.mocked(importTemplate).mockResolvedValueOnce(validPreview as never)
+      vi.mocked(createReport).mockResolvedValueOnce({ id: 42 } as never)
+      vi.mocked(getReport).mockResolvedValue(validPreview as never)
+
+      const wrapper = await openCreateDialog()
+      // 机组类型模板里没有，必须由用户选 —— 先补齐这个既有必填项
+      await wrapper.find('[data-testid="create-unit-type"]').setValue('I')
+
+      const vm = wrapper.vm as unknown as ComponentVm
+      await vm.onImportFile(new File(['x'], 'a.xlsx'))
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="import-preview-dialog"]').exists()).toBe(true)
+
+      await wrapper.find('[data-testid="import-confirm"]').trigger('click')
+      await flushPromises()
+
+      expect(createReport).toHaveBeenCalledTimes(1)
+      const payload = vi.mocked(createReport).mock.calls[0][0] as { emissionData: string }
+      // 原样透传：前端不得改写服务端算好的 emissionData
+      expect(payload.emissionData).toBe(validPreview.emissionData)
+      wrapper.unmount()
+    })
+
+    it('valid=true：outputQuantity 从 suggestedMeta 进来时是 number', async () => {
+      vi.mocked(importTemplate).mockResolvedValueOnce(validPreview as never)
+      vi.mocked(createReport).mockResolvedValueOnce({ id: 43 } as never)
+
+      const wrapper = await openCreateDialog()
+      await wrapper.find('[data-testid="create-unit-type"]').setValue('I')
+
+      const vm = wrapper.vm as unknown as ComponentVm
+      await vm.onImportFile(new File(['x'], 'a.xlsx'))
+      await flushPromises()
+      await vm.onConfirmImport()
+      await flushPromises()
+
+      const payload = vi.mocked(createReport).mock.calls[0][0] as { outputQuantity: unknown }
+      expect(typeof payload.outputQuantity).toBe('number')
+      expect(payload.outputQuantity).toBe(50000)
+      wrapper.unmount()
+    })
+
+    it('valid=true：outputQuantity 缺失时回落到表单已有值', async () => {
+      vi.mocked(importTemplate).mockResolvedValueOnce({
+        ...validPreview,
+        suggestedMeta: { ...validPreview.suggestedMeta, outputQuantity: null },
+      } as never)
+      vi.mocked(createReport).mockResolvedValueOnce({ id: 44 } as never)
+
+      const wrapper = await openCreateDialog()
+      await wrapper.find('[data-testid="create-unit-type"]').setValue('I')
+      await wrapper.find('[data-testid="create-output-quantity"]').setValue('777')
+
+      const vm = wrapper.vm as unknown as ComponentVm
+      await vm.onImportFile(new File(['x'], 'a.xlsx'))
+      await flushPromises()
+      await vm.onConfirmImport()
+      await flushPromises()
+
+      const payload = vi.mocked(createReport).mock.calls[0][0] as { outputQuantity: unknown }
+      expect(payload.outputQuantity).toBe(777)
+      wrapper.unmount()
+    })
+
+    it('valid=true：netElectricityNegative 渲染可见警告', async () => {
+      vi.mocked(importTemplate).mockResolvedValueOnce({ ...validPreview, netElectricityNegative: true } as never)
+
+      const wrapper = await openCreateDialog()
+      const vm = wrapper.vm as unknown as ComponentVm
+      await vm.onImportFile(new File(['x'], 'a.xlsx'))
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="import-net-negative"]').exists()).toBe(true)
+      expect(wrapper.text()).toContain('净电量为负')
+      wrapper.unmount()
+    })
+
+    it('valid=false：错误表格渲染单元格地址，确认按钮禁用且不建草稿', async () => {
+      vi.mocked(importTemplate).mockResolvedValueOnce(invalidPreview as never)
+
+      const wrapper = await openCreateDialog()
+      const vm = wrapper.vm as unknown as ComponentVm
+      await vm.onImportFile(new File(['x'], 'a.xlsx'))
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="import-preview-dialog"]').exists()).toBe(true)
+      // 错误必须能定位到单元格：坐标、列名、映射后的原因与期望范围都要渲染出来
+      expect(wrapper.find('.import-cell-address').text()).toBe('C4')
+      expect(wrapper.text()).toContain('原煤消耗量')
+      expect(wrapper.text()).toContain('D5')
+      expect(wrapper.text()).toContain('数值量级与列单位不符')
+      expect(wrapper.text()).toContain('必须是数字')
+      expect(wrapper.text()).toContain('100 - 100000')
+      // 正确路径的明细面板不得同时出现（valid=false 只渲染错误清单）
+      expect(wrapper.find('.emission-panel').exists()).toBe(false)
+
+      const confirm = wrapper.find('[data-testid="import-confirm"]')
+      expect(confirm.attributes('disabled')).toBeDefined()
+
+      await vm.onConfirmImport()
+      await flushPromises()
+      expect(createReport).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('import.magnitudeOutOfRange 映射为专属文案（且不存在 errNegativeNotAllowed）', async () => {
+      const wrapper = mountComponent()
+
+      // 通过公开的错误映射间接断言：模板必须完整覆盖七个码
+      const vm = wrapper.vm as unknown as { errorText: (code: string) => string }
+      expect(vm.errorText('import.magnitudeOutOfRange')).toContain('数值量级与列单位不符')
+      expect(vm.errorText('import.required')).toContain('不能为空')
+      // 未知码原样显示码本身 —— 不许抹平成「未知错误」而丢失可诊断性
+      expect(vm.errorText('import.someNewCode')).toContain('import.someNewCode')
+      expect(vm.errorText('import.someNewCode')).not.toBe(vm.errorText('import.otherNewCode'))
+      wrapper.unmount()
+    })
+
+    it('unitType 为空时确认导入不发请求', async () => {
+      vi.mocked(importTemplate).mockResolvedValueOnce(validPreview as never)
+
+      const wrapper = await openCreateDialog()
+      const vm = wrapper.vm as unknown as ComponentVm
+      await vm.onImportFile(new File(['x'], 'a.xlsx'))
+      await flushPromises()
+      await vm.onConfirmImport()
+      await flushPromises()
+
+      // 配额字段必填的既有约束不能被导入路径绕过
+      expect(createReport).not.toHaveBeenCalled()
+      expect(ElMessage.error).toHaveBeenCalled()
+      wrapper.unmount()
+    })
   })
 
   it('详情弹窗不渲染区块链哈希（D-02）', async () => {

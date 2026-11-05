@@ -702,6 +702,7 @@ export default {
   carbonTemplate: {
     btnExport: 'Export template',
     btnImport: 'Import data',
+    btnConfirmImport: 'Confirm import',
     exportPowgen: 'Power generation (25 parameters)',
     exportPowergrid: 'Power grid (9 parameters)',
     downloadFailed: 'Template download failed. Please try again.',

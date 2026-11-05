@@ -391,6 +391,36 @@ const onImportFile = async (file: File) => {
   }
 }
 
+/**
+ * 后端逐单元格错误码 → i18n 键。
+ *
+ * 后端只给码（`import.required` 等）不拼中文：码是稳定契约，文案由前端按语言渲染。
+ * 负值走 `errBelowMin`（`import.negativeNotAllowed` 已随校验口径删除，不留映射分支）。
+ */
+const IMPORT_ERROR_KEYS: Record<string, string> = {
+  'import.required': 'carbonTemplate.errRequired',
+  'import.notNumber': 'carbonTemplate.errNotNumber',
+  'import.belowMin': 'carbonTemplate.errBelowMin',
+  'import.aboveMax': 'carbonTemplate.errAboveMax',
+  'import.notInteger': 'carbonTemplate.errNotInteger',
+  'import.noDataRows': 'carbonTemplate.errNoDataRows',
+  'import.magnitudeOutOfRange': 'carbonTemplate.errMagnitudeOutOfRange',
+}
+
+/**
+ * 未知码原样显示（`未识别 + 码`）而不是统一「未知错误」：
+ * 后端新增码时若被抹平，界面上就无法诊断。
+ */
+function errorText(code: string): string {
+  const key = IMPORT_ERROR_KEYS[code]
+  return key ? t(key) : `${t('carbonTemplate.errUnknown')} (${code})`
+}
+
+/** 模板类型 → 人读文案（复用「导出模板」下拉的同一套措辞） */
+function templateTypeLabel(type: TemplateType): string {
+  return t(type === 'POWGEN_25' ? 'carbonTemplate.exportPowgen' : 'carbonTemplate.exportPowergrid')
+}
+
 /** 从 `YYYY-Qn` 反解核算周期（suggestedMeta 缺 periodYear/periodQuarter 时兜底） */
 function parseAccountingPeriod(value: string | undefined): { year: number | null; quarter: number | null } {
   if (!value) return { year: null, quarter: null }
@@ -1249,6 +1279,73 @@ onMounted(() => {
       </template>
     </el-dialog>
 
+    <!-- 导入预览弹窗：valid=true 展示「算出的排放量」，valid=false 只展示错误清单（D-04 / D-05） -->
+    <el-dialog
+      v-model="importDialogVisible"
+      :title="importPreview?.valid ? t('carbonTemplate.previewTitle') : t('carbonTemplate.previewInvalidTitle')"
+      width="900px"
+      destroy-on-close
+      data-testid="import-preview-dialog"
+    >
+      <template v-if="importPreview">
+        <!-- 解析成功：小计 + 逐行明细 + 净电量为负提示 -->
+        <template v-if="importPreview.valid">
+          <div class="import-summary">
+            <span>{{ t('carbonTemplate.importTitle') }}: <strong>{{ templateTypeLabel(importPreview.templateType) }}</strong></span>
+            <span>{{ t('carbonTemplate.previewRows') }}: <strong>{{ importPreview.rowCount }}</strong></span>
+            <span>
+              {{ t('carbonTemplate.previewTotal') }}:
+              <strong>{{ formatNumber(importPreview.totalEmission, '-', 4) }} tCO2e</strong>
+            </span>
+          </div>
+          <el-alert
+            v-if="importPreview.netElectricityNegative"
+            data-testid="import-net-negative"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="t('carbonTemplate.previewNetNegative')"
+          />
+          <EmissionDataPanel :data="importPreview.emissionData" />
+        </template>
+
+        <!-- 解析失败：错误能定位到单元格；50 条上限与真实总数都要说清楚 -->
+        <template v-else>
+          <el-alert
+            v-if="importPreview.truncated"
+            data-testid="import-errors-truncated"
+            type="error"
+            :closable="false"
+            show-icon
+            :title="t('carbonTemplate.errorsTruncated', { shown: importPreview.errors.length, total: importPreview.totalErrors })"
+          />
+          <el-table :data="importPreview.errors" border size="small">
+            <el-table-column prop="row" :label="t('carbonTemplate.colRow')" width="70" />
+            <el-table-column prop="column" :label="t('carbonTemplate.colColumn')" min-width="130" />
+            <el-table-column prop="cell" :label="t('carbonTemplate.colCell')" width="90">
+              <template #default="{ row }">
+                <span class="import-cell-address">{{ row.cell }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('carbonTemplate.colReason')" min-width="180">
+              <template #default="{ row }">{{ errorText(row.errorCode) }}</template>
+            </el-table-column>
+            <el-table-column prop="expected" :label="t('carbonTemplate.colExpected')" min-width="140" />
+          </el-table>
+        </template>
+      </template>
+      <template #footer>
+        <el-button @click="importDialogVisible = false" :disabled="importing">{{ t('common.cancel') }}</el-button>
+        <el-button
+          type="primary"
+          data-testid="import-confirm"
+          :loading="importing"
+          :disabled="!importPreview?.valid"
+          @click="onConfirmImport"
+        >{{ t('carbonTemplate.btnConfirmImport') }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="detailDialogVisible" :title="t('carbonUpload.detailTitle')" width="720px" destroy-on-close>
       <div v-loading="detailLoading">
         <template v-if="detailData">
@@ -1528,6 +1625,24 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
+}
+
+.import-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 12px;
+  color: var(--color-text-muted);
+}
+
+.import-summary strong {
+  color: var(--color-text);
+}
+
+/* 单元格地址用等宽字体：C4 / AA12 这类坐标在比例字体下容易读错 */
+.import-cell-address {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .emission-mode {

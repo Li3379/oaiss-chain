@@ -702,6 +702,7 @@ export default {
   carbonTemplate: {
     btnExport: '导出模板',
     btnImport: '导入数据',
+    btnConfirmImport: '确认导入',
     exportPowgen: '发电企业（25 参）',
     exportPowergrid: '电网企业（9 参）',
     downloadFailed: '模板下载失败，请稍后重试',
