@@ -47,7 +47,7 @@ public final class TemplateFieldRegistry {
     private static final List<TemplateField> POWGEN_25_FIELDS = List.of(
             // ==================== 原煤 ====================
             numeric("rawCoalFc", "原煤消耗量", "t", "10000"),
-            numeric("rawCoalNcv", "原煤低位发热量", "kJ/kg", "rawCoalNcv=20908"),
+            numeric("rawCoalNcv", "原煤低位发热量", "kJ/kg", "20908"),
             numeric("rawCoalCc", "原煤含碳量", "tC/TJ", "27.84"),
             ratio("rawCoalOf", "原煤碳氧化率", "0.98"),
 
