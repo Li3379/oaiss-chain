@@ -195,7 +195,32 @@
             <artifactId>minio</artifactId>
             <version>8.5.7</version>
         </dependency>
-        
+
+        <!-- Apache POI：Excel 模板生成与解析（Phase 9 R2）。
+             为什么必须显式钉 poi-ooxml：模板读写需要 XSSFWorkbook / DataFormatter / CellReference。 -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml</artifactId>
+            <version>5.5.1</version>
+        </dependency>
+
+        <!-- 为什么必须显式：MinIO 8.5.7 传递依赖 commons-compress 1.24.0，
+             而 POI 5.x 写 xlsx 需要 ZipArchiveOutputStream.putArchiveEntry（1.27+）；
+             显式声明优先于传递依赖，不钉会在运行期抛 NoSuchMethodError。 -->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-compress</artifactId>
+            <version>1.28.0</version>
+        </dependency>
+
+        <!-- 为什么必须显式：commons-compress 1.28.0 运行期需要 lang3 的 ArrayFill（3.16 才有），
+             而 Spring Boot 3.2.12 的 BOM 只管理到 3.13.0，不钉会抛 ClassNotFoundException。 -->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-lang3</artifactId>
+            <version>3.18.0</version>
+        </dependency>
+
         <!-- Redis -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
