@@ -1,0 +1,235 @@
+package com.oaiss.chain.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
+import com.oaiss.chain.dto.PowerGenerationCalculationResponse;
+import com.oaiss.chain.dto.PowerGridCalculationRequest;
+import com.oaiss.chain.dto.PowerGridCalculationResponse;
+import com.oaiss.chain.dto.TemplatePreviewResponse;
+import com.oaiss.chain.excel.EmissionDataMapper;
+import com.oaiss.chain.excel.ImportFileGuard;
+import com.oaiss.chain.excel.TemplateDetector;
+import com.oaiss.chain.excel.TemplateGenerator;
+import com.oaiss.chain.excel.TemplateParseResult;
+import com.oaiss.chain.excel.TemplateParser;
+import com.oaiss.chain.excel.TemplateType;
+import com.oaiss.chain.exception.CarbonException;
+import com.oaiss.chain.util.EmissionDataValidator;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.math.BigDecimal;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * 模板驱动填报的编排服务：安检 → 识别 → 解析 → 计算 → 映射 → 预览体。
+ *
+ * <p><b>预览路径不落库、无状态、不加 {@code @Transactional}。</b>它只回答两个问题：
+ * 「这份 Excel 填对了吗」与「填对的话会算出多少排放、落库会长什么样」。
+ * 企业确认后的落库走既有 {@code POST /carbon/reports}（D-04），
+ * 本服务<b>不持有任何 Repository 依赖</b> —— 预览路径若开始写库，
+ * 「预览显示 A、落库变成 B」的风险面会立刻扩大到整条会话。</p>
+ *
+ * <p><b>为什么直接注入公式服务而不走 HTTP：</b>自调用 {@code /carbon/calculate/*}
+ * 会引入三重噪音 —— 方法级鉴权、HTTP 超时、请求/响应序列化；而两边算的是同一套纯函数，
+ * 直接调用还能让异常类型与精度契约保持原样。</p>
+ *
+ * <p><b>为什么注入 {@link UnitConversionService}：</b>解析器的煤质参数单位量级检查
+ * （REQ-R2-02 的 10 列窗口）要求把模板口径换算成内部口径。该服务必须由这里传入，
+ * 否则 {@code TemplateParser.parse} 会拒绝解析（三参签名不允许自造实例）。</p>
+ *
+ * <p><b>可观测性：</b>09-05 的导入端点会用 {@code @AuditLog(recordParams = false)}
+ * 避免序列化 {@code MultipartFile}，因此本服务的 {@code log.info}（文件名 / 类型 / 行数 /
+ * 错误数）是这条链路唯一的常规观测点。</p>
+ *
+ * @author OAISS Team
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class CarbonTemplateService {
+
+    /** 发电模板类型代码。 */
+    private static final String TEMPLATE_POWGEN = "POWGEN_25";
+
+    /** 电网模板类型代码。 */
+    private static final String TEMPLATE_POWERGRID = "POWERGRID_9";
+
+    /** 导入路径的核算方法后缀，用于与表单路径区分来源。 */
+    private static final String IMPORT_METHOD_SUFFIX = "（导入）";
+
+    private final PowerGenerationFormulaService powerGenerationFormulaService;
+    private final PowerGridFormulaService powerGridFormulaService;
+    private final UnitConversionService unitConversionService;
+    private final ObjectMapper objectMapper;
+
+    /**
+     * 生成指定类型的国标填报模板。
+     *
+     * @param type 模板类型代码（逐字 {@code POWGEN_25} / {@code POWERGRID_9}）
+     * @return xlsx 字节流
+     * @throws CarbonException 类型未知（3003）
+     */
+    public byte[] generateTemplate(String type) {
+        TemplateType templateType = TemplateType.fromCode(type);
+        log.info("Generate carbon template: type={}", templateType.name());
+        return TemplateGenerator.generate(templateType);
+    }
+
+    /**
+     * 解析上传的模板并返回预览体。
+     *
+     * <p>解析有错时不进预览、不调用公式服务：{@code valid=false} 的响应只带错误清单，
+     * {@code totalEmission} / {@code emissionData} / {@code suggestedMeta} 全部为 null。</p>
+     *
+     * @param file 上传的 xlsx 模板
+     * @return 预览体（{@code valid=false} 也是正常业务结果）
+     * @throws com.oaiss.chain.exception.BusinessException 文件安检失败（1001/1008/1011）
+     * @throws CarbonException 模板无法识别或内容行数超限（3003）
+     */
+    public TemplatePreviewResponse importAndPreview(MultipartFile file) {
+        byte[] bytes = ImportFileGuard.readAndValidate(file);
+        TemplateType type = TemplateDetector.detect(bytes);
+        TemplateParseResult result = TemplateParser.parse(bytes, type, unitConversionService);
+
+        log.info("Template import preview: file={}, type={}, rows={}, errors={}",
+                file.getOriginalFilename(), type.name(), result.rowCount(), result.totalErrors());
+
+        if (!result.valid()) {
+            return invalidPreview(type, result);
+        }
+        return switch (type) {
+            case POWGEN_25 -> previewPowerGeneration(type, result);
+            case POWERGRID_9 -> previewPowerGrid(type, result);
+        };
+    }
+
+    private TemplatePreviewResponse invalidPreview(TemplateType type, TemplateParseResult result) {
+        return TemplatePreviewResponse.builder()
+                .valid(false)
+                .templateType(type.name())
+                .rowCount(result.rowCount())
+                .totalEmission(null)
+                .errors(result.errors())
+                .totalErrors(result.totalErrors())
+                .truncated(result.truncated())
+                .emissionData(null)
+                .suggestedMeta(null)
+                .netElectricityNegative(false)
+                .build();
+    }
+
+    private TemplatePreviewResponse previewPowerGeneration(TemplateType type, TemplateParseResult result) {
+        PowerGenerationCalculationRequest request =
+                (PowerGenerationCalculationRequest) result.request();
+        PowerGenerationCalculationResponse response =
+                powerGenerationFormulaService.calculate(request);
+
+        BigDecimal outputQuantity = parseOutputQuantity(result.extraValues());
+        String emissionData = EmissionDataMapper.mapPowerGeneration(
+                request, response, objectMapper, outputQuantity);
+        BigDecimal totalEmission = EmissionDataValidator.validateAndParse(emissionData, objectMapper)[3];
+
+        Map<String, Object> suggestedMeta = buildSuggestedMeta(
+                type, request.getReportingYear(), request.getEnterpriseName(),
+                outputQuantity, false);
+        return validPreview(type, result, totalEmission, emissionData, suggestedMeta, false);
+    }
+
+    private TemplatePreviewResponse previewPowerGrid(TemplateType type, TemplateParseResult result) {
+        PowerGridCalculationRequest request = (PowerGridCalculationRequest) result.request();
+        PowerGridCalculationResponse response = powerGridFormulaService.calculate(request);
+
+        BigDecimal outputQuantity = parseOutputQuantity(result.extraValues());
+        String emissionData = EmissionDataMapper.mapPowerGrid(
+                request, response, objectMapper, outputQuantity);
+        BigDecimal totalEmission = EmissionDataValidator.validateAndParse(emissionData, objectMapper)[3];
+
+        boolean netElectricityNegative = Boolean.TRUE.equals(response.getNetElectricityNegative());
+        Map<String, Object> suggestedMeta = buildSuggestedMeta(
+                type, request.getReportingYear(), request.getEnterpriseName(),
+                outputQuantity, netElectricityNegative);
+        return validPreview(type, result, totalEmission, emissionData, suggestedMeta,
+                netElectricityNegative);
+    }
+
+    private TemplatePreviewResponse validPreview(TemplateType type, TemplateParseResult result,
+                                                 BigDecimal totalEmission, String emissionData,
+                                                 Map<String, Object> suggestedMeta,
+                                                 boolean netElectricityNegative) {
+        return TemplatePreviewResponse.builder()
+                .valid(true)
+                .templateType(type.name())
+                .rowCount(result.rowCount())
+                .totalEmission(totalEmission)
+                .errors(result.errors())
+                .totalErrors(0)
+                .truncated(false)
+                .emissionData(emissionData)
+                .suggestedMeta(suggestedMeta)
+                .netElectricityNegative(netElectricityNegative)
+                .build();
+    }
+
+    /**
+     * 组装前端新建报告表单的预填值（D-04，与 {@code CarbonFormulaCalculator.vue} 对齐）。
+     *
+     * <p>{@code outputQuantity} 必须转成数值：{@code extraValues} 是
+     * {@code Map<String, String>}，原样塞进去会让前端收到字符串，
+     * 而 {@code createReport} 的该字段是 {@code BigDecimal}（WARNING 6 的后端一侧）。</p>
+     */
+    private Map<String, Object> buildSuggestedMeta(TemplateType type,
+                                                   Integer reportingYear,
+                                                   String enterpriseName,
+                                                   BigDecimal outputQuantity,
+                                                   boolean netElectricityNegative) {
+        if (reportingYear == null) {
+            throw CarbonException.dataFormatError("模板缺少核算年份，无法生成预览元数据");
+        }
+        if (enterpriseName == null || enterpriseName.isBlank()) {
+            throw CarbonException.dataFormatError("模板缺少企业名称，无法生成预览元数据");
+        }
+
+        boolean powerGeneration = type == TemplateType.POWGEN_25;
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("accountingPeriod", reportingYear + "-Q4");
+        meta.put("title", enterpriseName + " " + reportingYear + "年度"
+                + (powerGeneration ? "火力发电碳核算报告" : "电网输配电碳核算报告"));
+        meta.put("calculationMethod", powerGeneration
+                ? "GB/T 32150-2015 发电企业25参数国标公式" + IMPORT_METHOD_SUFFIX
+                : "GB/T 32150-2015 电网企业9参数国标公式" + IMPORT_METHOD_SUFFIX);
+
+        // 模板未填发电量时不放该键，由前端要求企业补填 —— 不编造产量。
+        if (outputQuantity != null) {
+            meta.put("outputQuantity", outputQuantity);
+        }
+        meta.put("enterpriseName", enterpriseName);
+        meta.put("reportingYear", reportingYear);
+        if (!powerGeneration) {
+            meta.put("netElectricityNegative", netElectricityNegative);
+        }
+        return meta;
+    }
+
+    /**
+     * 把模板的 {@code outputQuantity} 原始文本转成数值。
+     *
+     * <p>解析器已对数值列做过校验；走到这里的转换失败意味着有人绕过了它，
+     * 此时宁可拒绝，也不能把字符串塞进 {@code number | null} 的前端契约。</p>
+     */
+    private BigDecimal parseOutputQuantity(Map<String, String> extraValues) {
+        String raw = extraValues.get("outputQuantity");
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return new BigDecimal(raw.trim());
+        } catch (NumberFormatException e) {
+            throw CarbonException.dataFormatError(
+                    "模板发电量（配额发放用）不是合法数字: " + raw);
+        }
+    }
+}

@@ -1,0 +1,385 @@
+package com.oaiss.chain.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.oaiss.chain.dto.ImportErrorItem;
+import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
+import com.oaiss.chain.dto.PowerGenerationCalculationResponse;
+import com.oaiss.chain.dto.TemplatePreviewResponse;
+import com.oaiss.chain.excel.TemplateField;
+import com.oaiss.chain.excel.TemplateFieldRegistry;
+import com.oaiss.chain.excel.TemplateGenerator;
+import com.oaiss.chain.excel.TemplateType;
+import com.oaiss.chain.exception.BusinessException;
+import com.oaiss.chain.exception.CarbonException;
+import com.oaiss.chain.util.EmissionDataValidator;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockMultipartFile;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+
+/**
+ * {@link CarbonTemplateService} 的端到端测试：真实生成的 xlsx → 识别 → 解析 →
+ * 真实公式服务 → 映射 → 预览体。
+ *
+ * <p><b>不断言「调用成功」，只断言「数字对得上」：</b>把预览体的 {@code emissionData}
+ * 再喂给 {@link EmissionDataValidator}，四元组必须与公式服务在落库精度（scale 4）上
+ * 逐位相等。这是 REQ-R2-04「表单路径与导入路径产出同一结构」的可执行证明。</p>
+ *
+ * @author OAISS Team
+ */
+class CarbonTemplateServiceTest {
+
+    private static final int SCALE = 4;
+    private static final RoundingMode ROUNDING = RoundingMode.HALF_UP;
+    private static final String XLSX_MIME =
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+    private UnitConversionService unitConversionService;
+    private PowerGenerationFormulaService powerGenerationFormulaService;
+    private PowerGridFormulaService powerGridFormulaService;
+    private ObjectMapper objectMapper;
+    private CarbonTemplateService service;
+
+    @BeforeEach
+    void setUp() {
+        unitConversionService = new UnitConversionService();
+        // 同一个换算服务实例既传给公式服务、也传给编排服务：两边口径必须一致，
+        // 否则「模板量级检查」与「公式换算」各用一套，1000× 缺陷会从窗口的缝隙里漏过。
+        powerGenerationFormulaService =
+                spy(new PowerGenerationFormulaService(unitConversionService));
+        powerGridFormulaService = new PowerGridFormulaService();
+        objectMapper = new ObjectMapper();
+        service = new CarbonTemplateService(
+                powerGenerationFormulaService, powerGridFormulaService,
+                unitConversionService, objectMapper);
+    }
+
+    // ==================== 全链路 ====================
+
+    @Test
+    @DisplayName("发电模板全链路：生成 → 识别 → 解析 → 计算 → 映射，预览有效且总量 > 0")
+    void importAndPreview_filledPowgenTemplate_returnsValidPreview() throws IOException {
+        byte[] xlsx = fillTemplate(TemplateType.POWGEN_25, standardPowgenValues());
+
+        TemplatePreviewResponse preview = service.importAndPreview(xlsxFile(xlsx));
+
+        assertTrue(preview.isValid(), "合法数据必须 valid=true");
+        assertEquals("POWGEN_25", preview.getTemplateType());
+        assertEquals(1, preview.getRowCount());
+        assertTrue(preview.getTotalEmission().compareTo(BigDecimal.ZERO) > 0);
+        assertTrue(preview.getErrors().isEmpty());
+        assertEquals(0, preview.getTotalErrors());
+        assertFalse(preview.isTruncated());
+        assertFalse(preview.isNetElectricityNegative());
+        assertTrue(preview.getEmissionData().contains("nationalStandardInputs"));
+    }
+
+    @Test
+    @DisplayName("REQ-R2-04：预览 emissionData 再解析后与公式响应在 scale 4 上逐位相等")
+    void importAndPreview_powgenEmissionDataReconcilesWithFormula() throws IOException {
+        byte[] xlsx = fillTemplate(TemplateType.POWGEN_25, standardPowgenValues());
+        TemplatePreviewResponse preview = service.importAndPreview(xlsxFile(xlsx));
+
+        PowerGenerationCalculationResponse response =
+                powerGenerationFormulaService.calculate(standardPowgenRequest());
+        BigDecimal[] totals = EmissionDataValidator.validateAndParse(
+                preview.getEmissionData(), objectMapper);
+
+        assertScale4(response.getCombustionEmission(), totals[0], "scope1");
+        assertScale4(response.getPurchasedElectricityEmission(), totals[1], "scope2");
+        assertEquals(0, totals[2].compareTo(BigDecimal.ZERO), "scope3");
+        assertScale4(response.getTotalEmission(), totals[3], "totalEmission");
+        assertScale4(preview.getTotalEmission(), totals[3], "预览体 totalEmission");
+    }
+
+    // ==================== 失败路径 ====================
+
+    @Test
+    @DisplayName("数值列填 abc：valid=false，不产出 emissionData，错误数 >= 1")
+    void importAndPreview_nonNumericCell_returnsInvalidWithoutEmissionData() throws IOException {
+        Map<String, String> values = standardPowgenValues();
+        values.put("rawCoalFc", "abc");
+        byte[] xlsx = fillTemplate(TemplateType.POWGEN_25, values);
+
+        TemplatePreviewResponse preview = service.importAndPreview(xlsxFile(xlsx));
+
+        assertFalse(preview.isValid());
+        assertNull(preview.getEmissionData());
+        assertNull(preview.getTotalEmission());
+        assertNull(preview.getSuggestedMeta());
+        assertFalse(preview.getErrors().isEmpty());
+        assertTrue(preview.getTotalErrors() >= 1);
+        ImportErrorItem first = preview.getErrors().get(0);
+        assertEquals("import.notNumber", first.errorCode());
+        assertEquals("A4", first.cell());
+    }
+
+    @Test
+    @DisplayName("量级越界（NCV 填 20.908）：恰好 1 条 magnitudeOutOfRange，且不调用公式")
+    void importAndPreview_magnitudeOutOfRange_doesNotCallFormula() throws IOException {
+        Map<String, String> values = standardPowgenValues();
+        values.put("rawCoalNcv", "20.908");
+        byte[] xlsx = fillTemplate(TemplateType.POWGEN_25, values);
+
+        TemplatePreviewResponse preview = service.importAndPreview(xlsxFile(xlsx));
+
+        assertFalse(preview.isValid());
+        assertNull(preview.getEmissionData());
+        assertEquals(1, preview.getTotalErrors());
+        assertEquals(1, preview.getErrors().size());
+        ImportErrorItem error = preview.getErrors().get(0);
+        assertEquals("import.magnitudeOutOfRange", error.errorCode());
+        assertEquals("B4", error.cell(), "rawCoalNcv 是第 2 列、数据首行是 Excel 第 4 行");
+
+        // 不进预览就不算数：公式服务一次都不该被调用。
+        verify(powerGenerationFormulaService, never()).calculate(any(PowerGenerationCalculationRequest.class));
+    }
+
+    @Test
+    @DisplayName("表头乱序但数据合法：valid=true，总量与标准顺序逐位相等")
+    void importAndPreview_reorderedHeaders_sameTotal() throws IOException {
+        byte[] standard = fillTemplate(TemplateType.POWGEN_25, standardPowgenValues());
+        byte[] reordered = swapColumns(standard, 0, 1);
+
+        TemplatePreviewResponse standardPreview = service.importAndPreview(xlsxFile(standard));
+        TemplatePreviewResponse reorderedPreview = service.importAndPreview(xlsxFile(reordered));
+
+        assertTrue(standardPreview.isValid());
+        assertTrue(reorderedPreview.isValid(), "识别只比较列名集合，顺序无关");
+        assertScale4(standardPreview.getTotalEmission(), reorderedPreview.getTotalEmission(),
+                "乱序文件总量");
+    }
+
+    @Test
+    @DisplayName("非 xlsx（.txt）：抛 BusinessException，原生码 1011")
+    void importAndPreview_nonXlsx_throwsFileTypeNotSupported() {
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "data.txt", "text/plain", "hello".getBytes());
+
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> service.importAndPreview(file));
+
+        assertEquals(1011, exception.getCode(), "FILE_TYPE_NOT_SUPPORTED");
+    }
+
+    @Test
+    @DisplayName("未知模板类型：generateTemplate 抛 CarbonException(3003)")
+    void generateTemplate_unknownType_throwsDataFormatError() {
+        CarbonException exception = assertThrows(CarbonException.class,
+                () -> service.generateTemplate("UNKNOWN"));
+
+        assertEquals(3003, exception.getCode(), "DATA_FORMAT_ERROR");
+    }
+
+    // ==================== 电网 ====================
+
+    @Test
+    @DisplayName("电网净电量为负：预览带出标志，总量只剩 SF6")
+    void importAndPreview_gridNegativeNetElectricity_setsFlag() throws IOException {
+        Map<String, String> values = standardGridValues();
+        values.put("generationVolume", "0");
+        values.put("soldElectricity", "1000");
+        byte[] xlsx = fillTemplate(TemplateType.POWERGRID_9, values);
+
+        TemplatePreviewResponse preview = service.importAndPreview(xlsxFile(xlsx));
+
+        assertTrue(preview.isValid());
+        assertTrue(preview.isNetElectricityNegative(), "前端必须能显式提示，而不是看到 0 排放");
+        assertEquals(Boolean.TRUE, preview.getSuggestedMeta().get("netElectricityNegative"));
+        assertScale4(new BigDecimal("717.0000"), preview.getTotalEmission(), "SF6 泄漏排放");
+    }
+
+    // ==================== suggestedMeta ====================
+
+    @Test
+    @DisplayName("suggestedMeta：accountingPeriod / title / calculationMethod / 数值型 outputQuantity")
+    void importAndPreview_suggestedMetaContainsFormPrefill() throws IOException {
+        byte[] xlsx = fillTemplate(TemplateType.POWGEN_25, standardPowgenValues());
+        TemplatePreviewResponse preview = service.importAndPreview(xlsxFile(xlsx));
+
+        Map<String, Object> meta = preview.getSuggestedMeta();
+        assertEquals("2024-Q4", meta.get("accountingPeriod"));
+        assertTrue(((String) meta.get("title")).contains("测试发电企业"));
+        assertTrue(((String) meta.get("title")).contains("2024"));
+        assertTrue(((String) meta.get("calculationMethod")).endsWith("（导入）"));
+        assertEquals("测试发电企业", meta.get("enterpriseName"));
+        assertEquals(2024, meta.get("reportingYear"));
+
+        Object outputQuantity = meta.get("outputQuantity");
+        assertTrue(outputQuantity instanceof BigDecimal,
+                "outputQuantity 必须是数值，不能把 Map<String,String> 的原始文本直接塞给前端");
+        assertScale4(new BigDecimal("45000"), (BigDecimal) outputQuantity, "outputQuantity");
+    }
+
+    @Test
+    @DisplayName("模板未填 outputQuantity 时，suggestedMeta 不放该键（不编造产量）")
+    void importAndPreview_missingOutputQuantity_omitsKey() throws IOException {
+        Map<String, String> values = standardPowgenValues();
+        values.remove("outputQuantity");
+        byte[] xlsx = fillTemplate(TemplateType.POWGEN_25, values);
+
+        TemplatePreviewResponse preview = service.importAndPreview(xlsxFile(xlsx));
+
+        assertTrue(preview.isValid());
+        assertFalse(preview.getSuggestedMeta().containsKey("outputQuantity"));
+    }
+
+    // ==================== 架构约束 ====================
+
+    @Test
+    @DisplayName("构造函数：无 Repository 依赖，且显式包含 UnitConversionService（量级检查未被绕过）")
+    void constructor_hasNoRepositoryAndIncludesUnitConversionService() {
+        Constructor<?>[] constructors = CarbonTemplateService.class.getConstructors();
+        assertEquals(1, constructors.length, "服务应只有一个构造注入点");
+
+        Class<?>[] parameterTypes = constructors[0].getParameterTypes();
+        assertEquals(4, parameterTypes.length);
+        assertTrue(Arrays.stream(parameterTypes)
+                        .noneMatch(type -> type.getName().contains("Repository")),
+                "预览路径不得持有任何 Repository");
+        List<Class<?>> types = Arrays.asList(parameterTypes);
+        assertTrue(types.contains(UnitConversionService.class));
+        assertTrue(types.contains(PowerGenerationFormulaService.class));
+        assertTrue(types.contains(PowerGridFormulaService.class));
+        assertTrue(types.contains(ObjectMapper.class));
+    }
+
+    // ==================== 测试夹具 ====================
+
+    private Map<String, String> standardPowgenValues() {
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("rawCoalFc", "10000");
+        values.put("rawCoalNcv", "20908");
+        values.put("rawCoalCc", "27.84");
+        values.put("rawCoalOf", "0.98");
+        values.put("carbonateConsumed", "120");
+        values.put("desulfEmissionFactor", "0.44");
+        values.put("desulfConversionRate", "0.95");
+        values.put("purchasedElectricity", "5000");
+        values.put("electricityEmissionFactor", "0.5810");
+        values.put("reportingYear", "2024");
+        values.put("enterpriseName", "测试发电企业");
+        values.put("outputQuantity", "45000");
+        return values;
+    }
+
+    private PowerGenerationCalculationRequest standardPowgenRequest() {
+        PowerGenerationCalculationRequest request = new PowerGenerationCalculationRequest();
+        request.setReportingYear(2024);
+        request.setEnterpriseName("测试发电企业");
+        request.setRawCoalFc(new BigDecimal("10000"));
+        request.setRawCoalNcv(new BigDecimal("20908"));
+        request.setRawCoalCc(new BigDecimal("27.84"));
+        request.setRawCoalOf(new BigDecimal("0.98"));
+        request.setCarbonateConsumed(new BigDecimal("120"));
+        request.setDesulfEmissionFactor(new BigDecimal("0.44"));
+        request.setDesulfConversionRate(new BigDecimal("0.95"));
+        request.setPurchasedElectricity(new BigDecimal("5000"));
+        request.setElectricityEmissionFactor(new BigDecimal("0.5810"));
+        return request;
+    }
+
+    private Map<String, String> standardGridValues() {
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("gridEmissionFactor", "0.5810");
+        values.put("generationVolume", "42000");
+        values.put("importedElectricity", "0");
+        values.put("exportedElectricity", "0");
+        values.put("soldElectricity", "36000");
+        values.put("recCapacity", "0");
+        values.put("recRecovery", "0");
+        values.put("repCapacity", "30");
+        values.put("repRecovery", "0");
+        values.put("reportingYear", "2024");
+        values.put("enterpriseName", "测试电网企业");
+        values.put("outputQuantity", "42000");
+        return values;
+    }
+
+    /**
+     * 在生成的标准模板里填入一行数据（数据从 POI 索引 3 / Excel 第 4 行开始）。
+     */
+    private byte[] fillTemplate(TemplateType type, Map<String, String> values) throws IOException {
+        byte[] base = TemplateGenerator.generate(type);
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(base));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = workbook.getSheetAt(0);
+            List<TemplateField> fields = TemplateFieldRegistry.fieldsOf(type);
+            int dataRowIndex = TemplateFieldRegistry.dataStartRow();
+            Row dataRow = sheet.getRow(dataRowIndex);
+            if (dataRow == null) {
+                dataRow = sheet.createRow(dataRowIndex);
+            }
+            for (int i = 0; i < fields.size(); i++) {
+                String value = values.get(fields.get(i).key());
+                if (value != null) {
+                    dataRow.createCell(i).setCellValue(value);
+                }
+            }
+            workbook.write(out);
+            return out.toByteArray();
+        }
+    }
+
+    /**
+     * 交换两列（表头 / 中文名 / 示例 / 数据一起换），模拟企业调整列顺序。
+     */
+    private byte[] swapColumns(byte[] source, int firstColumn, int secondColumn) throws IOException {
+        DataFormatter formatter = new DataFormatter();
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(source));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = workbook.getSheetAt(0);
+            for (int r = 0; r <= TemplateFieldRegistry.dataStartRow(); r++) {
+                Row row = sheet.getRow(r);
+                if (row == null) {
+                    continue;
+                }
+                Cell first = row.getCell(firstColumn);
+                Cell second = row.getCell(secondColumn);
+                String firstValue = first == null ? "" : formatter.formatCellValue(first);
+                String secondValue = second == null ? "" : formatter.formatCellValue(second);
+                row.createCell(firstColumn).setCellValue(secondValue);
+                row.createCell(secondColumn).setCellValue(firstValue);
+            }
+            workbook.write(out);
+            return out.toByteArray();
+        }
+    }
+
+    private MockMultipartFile xlsxFile(byte[] bytes) {
+        return new MockMultipartFile("file", "carbon-template.xlsx", XLSX_MIME, bytes);
+    }
+
+    private static void assertScale4(BigDecimal expected, BigDecimal actual, String label) {
+        BigDecimal normalizedExpected = expected.setScale(SCALE, ROUNDING);
+        BigDecimal normalizedActual = actual.setScale(SCALE, ROUNDING);
+        assertEquals(0, normalizedExpected.compareTo(normalizedActual),
+                label + " 不一致: expected=" + normalizedExpected + ", actual=" + normalizedActual);
+    }
+}
