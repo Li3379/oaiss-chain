@@ -19,8 +19,8 @@
  *     * POST   /api/v1/carbon/reports/{id}/submit -> submitReport() 提交报告进入初审
  *     * DELETE /api/v1/carbon/reports/{id}        -> deleteReport() 删除草稿
  *     * GET    /api/v1/carbon/reports/{id}        -> getReport() 获取报告详情
- *     * GET    /carbon/templates/{type}           -> downloadTemplate() 下载国标模板
- *     * POST   /carbon/reports/import             -> importTemplate() 导入并预览排放量
+ *     * GET    /api/v1/carbon/templates/{type}   -> downloadTemplate() 下载国标模板
+ *     * POST   /api/v1/carbon/reports/import     -> importTemplate() 导入并预览排放量
  *   - DigitalSignatureController:
  *     * GET    /api/v1/signature/keypair          -> getKeyPair() 查询RSA密钥状态
  *   - FileController:
