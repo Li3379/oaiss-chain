@@ -30,10 +30,12 @@ import java.math.BigDecimal;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.when;
 
 /**
@@ -257,6 +259,31 @@ class EndpointAuthorizationTest {
             ApiResponse<TemplatePreviewResponse> response = controller.importTemplate(xlsxFile());
             assertNotNull(response, "企业调用应正常返回");
             assertTrue(response.getData().isValid(), "预览应原样返回");
+        }
+    }
+
+    @Test
+    @DisplayName("导出报告Excel-四种授权角色均放行，未授权角色拒绝")
+    void exportReportExcel_roleAuthorization() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonTemplateService templateService = ctx.getBean(CarbonTemplateService.class);
+            when(templateService.exportReportExcel(any(), anyLong())).thenReturn(new byte[]{1, 2, 3});
+
+            CarbonController controller = ctx.getBean(CarbonController.class);
+
+            // 四种授权角色放行
+            for (String role : List.of("ENTERPRISE", "REVIEWER", "ADMIN", "THIRD_PARTY")) {
+                authenticateAs(role);
+                ResponseEntity<byte[]> response = controller.exportReportExcel(null, 1L);
+                assertNotNull(response, role + " 角色应被允许导出报告");
+                assertEquals(200, response.getStatusCode().value());
+            }
+
+            // 未授权角色拒绝
+            authenticateAs("USER");
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.exportReportExcel(null, 1L),
+                    "USER 角色不应能导出报告");
         }
     }
 

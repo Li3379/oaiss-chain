@@ -1,27 +1,38 @@
 package com.oaiss.chain.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
 import com.oaiss.chain.dto.PowerGenerationCalculationResponse;
 import com.oaiss.chain.dto.PowerGridCalculationRequest;
 import com.oaiss.chain.dto.PowerGridCalculationResponse;
 import com.oaiss.chain.dto.TemplatePreviewResponse;
+import com.oaiss.chain.entity.CarbonReport;
+import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.excel.EmissionDataMapper;
 import com.oaiss.chain.excel.ImportFileGuard;
 import com.oaiss.chain.excel.TemplateDetector;
+import com.oaiss.chain.excel.TemplateField;
+import com.oaiss.chain.excel.TemplateFieldRegistry;
 import com.oaiss.chain.excel.TemplateGenerator;
 import com.oaiss.chain.excel.TemplateParseResult;
 import com.oaiss.chain.excel.TemplateParser;
 import com.oaiss.chain.excel.TemplateType;
+import com.oaiss.chain.exception.AuthorizationException;
 import com.oaiss.chain.exception.CarbonException;
+import com.oaiss.chain.repository.CarbonReportRepository;
+import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.util.EmissionDataValidator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -65,6 +76,126 @@ public class CarbonTemplateService {
     private final PowerGridFormulaService powerGridFormulaService;
     private final UnitConversionService unitConversionService;
     private final ObjectMapper objectMapper;
+    private final CarbonReportRepository carbonReportRepository;
+    private final EnterpriseRepository enterpriseRepository;
+
+    /**
+     * 导出指定报告的标准国标 Excel 模板（带参填报模板）。
+     *
+     * <p>企业用户只能导出属于自己企业的报告；审核员、管理员、第三方监管机构可导出任意报告。</p>
+     *
+     * @param currentUser 当前登录用户
+     * @param reportId    报告 ID
+     * @return 填充了报告真实核算参数的 xlsx 字节流
+     */
+    @Transactional(readOnly = true)
+    public byte[] exportReportExcel(JwtUserDetails currentUser, Long reportId) {
+        CarbonReport report = carbonReportRepository.findByIdAndDeletedFalse(reportId)
+                .orElseThrow(() -> CarbonException.reportNotFound(reportId));
+
+        // 企业权限所有权校验（防止水平越权，per T-10-01）
+        assertEnterpriseOwnsReport(currentUser, report, "无权导出其他企业的碳报告");
+
+        TemplateType type = determineTemplateType(report);
+        Map<String, Object> values = extractReportFieldValues(report, type);
+        log.info("Export report Excel: reportId={}, type={}", reportId, type);
+        return TemplateGenerator.generateWithData(type, values);
+    }
+
+    /**
+     * 执行企业数据所有权隔离校验。
+     */
+    private void assertEnterpriseOwnsReport(JwtUserDetails currentUser, CarbonReport report, String denyMessage) {
+        List<String> roles = currentUser == null ? null : currentUser.getRoles();
+        boolean enterpriseOnly = roles != null
+                && (roles.contains("ENTERPRISE") || roles.contains("ROLE_ENTERPRISE"))
+                && !roles.contains("ADMIN")
+                && !roles.contains("ROLE_ADMIN");
+        if (!enterpriseOnly) {
+            return;
+        }
+        Enterprise enterprise = enterpriseRepository.findByUserId(currentUser.getUserId())
+                .orElseThrow(() -> AuthorizationException.permissionDenied("当前用户未关联企业"));
+        if (!enterprise.getId().equals(report.getEnterpriseId())) {
+            throw new AuthorizationException(denyMessage);
+        }
+    }
+
+    /**
+     * 判定报告采用的模板类型。
+     */
+    private TemplateType determineTemplateType(CarbonReport report) {
+        String emissionData = report.getEmissionData();
+        if (emissionData != null && !emissionData.isBlank()) {
+            try {
+                JsonNode root = objectMapper.readTree(emissionData);
+                if (root.has("nationalStandardInputs")) {
+                    JsonNode inputs = root.get("nationalStandardInputs");
+                    if (inputs.has("templateType")) {
+                        String typeCode = inputs.get("templateType").asText();
+                        return TemplateType.fromCode(typeCode);
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("Failed to parse templateType from emissionData for report {}: {}", report.getId(), e.getMessage());
+            }
+        }
+        return TemplateType.POWGEN_25;
+    }
+
+    /**
+     * 从 emissionData JSON 提取国标参数 Map（若包含 nationalStandardInputs 则解出其输入项，若为传统报告则组装基础元数据）。
+     */
+    private Map<String, Object> extractReportFieldValues(CarbonReport report, TemplateType type) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        String emissionData = report.getEmissionData();
+        if (emissionData != null && !emissionData.isBlank()) {
+            try {
+                JsonNode root = objectMapper.readTree(emissionData);
+                if (root.has("nationalStandardInputs")) {
+                    JsonNode inputs = root.get("nationalStandardInputs");
+                    List<TemplateField> fields = TemplateFieldRegistry.fieldsOf(type);
+                    for (TemplateField field : fields) {
+                        String key = field.key();
+                        if (inputs.has(key)) {
+                            JsonNode valNode = inputs.get(key);
+                            if (valNode.isNumber()) {
+                                values.put(key, valNode.numberValue());
+                            } else if (valNode.isTextual()) {
+                                values.put(key, valNode.asText());
+                            }
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("Failed to parse nationalStandardInputs for report {}: {}", report.getId(), e.getMessage());
+            }
+        }
+
+        // 补齐元数据
+        if (values.get("reportingYear") == null) {
+            if (report.getPeriodYear() != null) {
+                values.put("reportingYear", report.getPeriodYear());
+            } else if (report.getAccountingPeriod() != null) {
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?<!\\d)(20\\d{2}|19\\d{2})(?!\\d)").matcher(report.getAccountingPeriod());
+                if (m.find()) {
+                    try {
+                        values.put("reportingYear", Integer.parseInt(m.group(1)));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        }
+        if (values.get("outputQuantity") == null && report.getOutputQuantity() != null) {
+            values.put("outputQuantity", report.getOutputQuantity());
+        }
+        if (values.get("enterpriseName") == null && report.getEnterpriseId() != null) {
+            enterpriseRepository.findById(report.getEnterpriseId())
+                    .ifPresent(ent -> values.put("enterpriseName", ent.getEnterpriseName()));
+        }
+
+        return values;
+    }
 
     /**
      * 生成指定类型的国标填报模板。

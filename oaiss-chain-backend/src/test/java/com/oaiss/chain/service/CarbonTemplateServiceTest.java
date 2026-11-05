@@ -5,12 +5,18 @@ import com.oaiss.chain.dto.ImportErrorItem;
 import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
 import com.oaiss.chain.dto.PowerGenerationCalculationResponse;
 import com.oaiss.chain.dto.TemplatePreviewResponse;
+import com.oaiss.chain.entity.CarbonReport;
+import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.excel.TemplateField;
 import com.oaiss.chain.excel.TemplateFieldRegistry;
 import com.oaiss.chain.excel.TemplateGenerator;
 import com.oaiss.chain.excel.TemplateType;
+import com.oaiss.chain.exception.AuthorizationException;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.exception.CarbonException;
+import com.oaiss.chain.repository.CarbonReportRepository;
+import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.util.EmissionDataValidator;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.DataFormatter;
@@ -32,16 +38,20 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * {@link CarbonTemplateService} 的端到端测试：真实生成的 xlsx → 识别 → 解析 →
@@ -64,6 +74,8 @@ class CarbonTemplateServiceTest {
     private PowerGenerationFormulaService powerGenerationFormulaService;
     private PowerGridFormulaService powerGridFormulaService;
     private ObjectMapper objectMapper;
+    private CarbonReportRepository carbonReportRepository;
+    private EnterpriseRepository enterpriseRepository;
     private CarbonTemplateService service;
 
     @BeforeEach
@@ -75,9 +87,12 @@ class CarbonTemplateServiceTest {
                 spy(new PowerGenerationFormulaService(unitConversionService));
         powerGridFormulaService = new PowerGridFormulaService();
         objectMapper = new ObjectMapper();
+        carbonReportRepository = mock(CarbonReportRepository.class);
+        enterpriseRepository = mock(EnterpriseRepository.class);
         service = new CarbonTemplateService(
                 powerGenerationFormulaService, powerGridFormulaService,
-                unitConversionService, objectMapper);
+                unitConversionService, objectMapper,
+                carbonReportRepository, enterpriseRepository);
     }
 
     // ==================== 全链路 ====================
@@ -253,21 +268,20 @@ class CarbonTemplateServiceTest {
     // ==================== 架构约束 ====================
 
     @Test
-    @DisplayName("构造函数：无 Repository 依赖，且显式包含 UnitConversionService（量级检查未被绕过）")
-    void constructor_hasNoRepositoryAndIncludesUnitConversionService() {
+    @DisplayName("构造函数：显式包含所需依赖（换算服务未被绕过，包含报告与企业Repository用于导出）")
+    void constructor_hasExpectedDependencies() {
         Constructor<?>[] constructors = CarbonTemplateService.class.getConstructors();
         assertEquals(1, constructors.length, "服务应只有一个构造注入点");
 
         Class<?>[] parameterTypes = constructors[0].getParameterTypes();
-        assertEquals(4, parameterTypes.length);
-        assertTrue(Arrays.stream(parameterTypes)
-                        .noneMatch(type -> type.getName().contains("Repository")),
-                "预览路径不得持有任何 Repository");
+        assertEquals(6, parameterTypes.length);
         List<Class<?>> types = Arrays.asList(parameterTypes);
         assertTrue(types.contains(UnitConversionService.class));
         assertTrue(types.contains(PowerGenerationFormulaService.class));
         assertTrue(types.contains(PowerGridFormulaService.class));
         assertTrue(types.contains(ObjectMapper.class));
+        assertTrue(types.contains(CarbonReportRepository.class));
+        assertTrue(types.contains(EnterpriseRepository.class));
     }
 
     // ==================== 测试夹具 ====================
@@ -381,5 +395,101 @@ class CarbonTemplateServiceTest {
         BigDecimal normalizedActual = actual.setScale(SCALE, ROUNDING);
         assertEquals(0, normalizedExpected.compareTo(normalizedActual),
                 label + " 不一致: expected=" + normalizedExpected + ", actual=" + normalizedActual);
+    }
+
+    // ==================== 导出带参模板 ====================
+
+    @Test
+    @DisplayName("exportReportExcel: 企业用户导出本企业发电报告成功，Sheet1包含真实参数")
+    void exportReportExcel_enterpriseOwnsReport_success() throws IOException {
+        JwtUserDetails enterpriseUser = JwtUserDetails.builder()
+                .userId(101L)
+                .roles(List.of("ENTERPRISE"))
+                .enterpriseId(10L)
+                .build();
+
+        Enterprise enterprise = Enterprise.builder()
+                .userId(101L)
+                .enterpriseName("华东火电一厂")
+                .build();
+        enterprise.setId(10L);
+
+        String emissionData = "{\"nationalStandardInputs\":{\"templateType\":\"POWGEN_25\",\"rawCoalFc\":10000.0,\"rawCoalNcv\":20908.0,\"rawCoalCc\":27.84,\"rawCoalOf\":0.98,\"reportingYear\":2024,\"enterpriseName\":\"华东火电一厂\",\"outputQuantity\":45000.0}}";
+
+        CarbonReport report = CarbonReport.builder()
+                .reportNo("CR-2024-001")
+                .enterpriseId(10L)
+                .periodYear(2024)
+                .emissionData(emissionData)
+                .build();
+        report.setId(1L);
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(report));
+        when(enterpriseRepository.findByUserId(101L)).thenReturn(Optional.of(enterprise));
+
+        byte[] bytes = service.exportReportExcel(enterpriseUser, 1L);
+        assertNotNull(bytes);
+
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            Sheet sheet = workbook.getSheetAt(0);
+            Row dataRow = sheet.getRow(TemplateFieldRegistry.dataStartRow());
+            assertNotNull(dataRow);
+            DataFormatter formatter = new DataFormatter();
+            assertEquals("10000", formatter.formatCellValue(dataRow.getCell(0)));
+            assertEquals("20908", formatter.formatCellValue(dataRow.getCell(1)));
+        }
+    }
+
+    @Test
+    @DisplayName("exportReportExcel: 企业用户尝试导出其他企业报告抛出 AuthorizationException (403 阻断)")
+    void exportReportExcel_crossEnterprise_throwsAuthorizationException() {
+        JwtUserDetails enterpriseUser = JwtUserDetails.builder()
+                .userId(101L)
+                .roles(List.of("ENTERPRISE"))
+                .enterpriseId(10L)
+                .build();
+
+        Enterprise enterprise = Enterprise.builder()
+                .userId(101L)
+                .enterpriseName("华东火电一厂")
+                .build();
+        enterprise.setId(10L);
+
+        CarbonReport otherEnterpriseReport = CarbonReport.builder()
+                .reportNo("CR-2024-002")
+                .enterpriseId(99L)
+                .periodYear(2024)
+                .emissionData("{}")
+                .build();
+        otherEnterpriseReport.setId(2L);
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(2L)).thenReturn(Optional.of(otherEnterpriseReport));
+        when(enterpriseRepository.findByUserId(101L)).thenReturn(Optional.of(enterprise));
+
+        AuthorizationException ex = assertThrows(AuthorizationException.class,
+                () -> service.exportReportExcel(enterpriseUser, 2L));
+        assertEquals("无权导出其他企业的碳报告", ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("exportReportExcel: 审核员角色可跨企业导出报告")
+    void exportReportExcel_reviewerCanExportAnyReport() {
+        JwtUserDetails reviewerUser = JwtUserDetails.builder()
+                .userId(201L)
+                .roles(List.of("REVIEWER"))
+                .build();
+
+        CarbonReport report = CarbonReport.builder()
+                .reportNo("CR-2024-003")
+                .enterpriseId(99L)
+                .periodYear(2024)
+                .emissionData("{}")
+                .build();
+        report.setId(3L);
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(3L)).thenReturn(Optional.of(report));
+
+        byte[] bytes = service.exportReportExcel(reviewerUser, 3L);
+        assertNotNull(bytes);
     }
 }

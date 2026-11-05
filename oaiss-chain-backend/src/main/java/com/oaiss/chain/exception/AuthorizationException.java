@@ -12,6 +12,10 @@ import lombok.Getter;
 @Getter
 public class AuthorizationException extends BusinessException {
 
+    public AuthorizationException(String message) {
+        super(ErrorCode.PERMISSION_DENIED, message);
+    }
+
     public AuthorizationException(Integer code, String message) {
         super(code, message);
     }

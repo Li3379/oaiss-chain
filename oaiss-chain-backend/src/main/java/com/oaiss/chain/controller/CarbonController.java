@@ -459,4 +459,50 @@ public class CarbonController {
             case POWERGRID_9 -> "OAISS_电网企业碳核算模板.xlsx";
         };
     }
+
+    /**
+     * 【业务功能】：导出碳核算报告标准 Excel 模板（带参填报模板）
+     * 【对应前端页面】：views/enterprise/CarbonReportDetail.vue (/carbon/reports/:id)
+     * 【对应前端API】：api/carbon.ts -> exportReportExcel()
+     * 【可见UI操作】：点击详情页顶部「导出 Excel」按钮
+     * <p>
+     * 本端点返回二进制而非 {@code ApiResponse} 信封：xlsx 字节流不能被 JSON 包装。
+     * 文件名由服务端按固定规则生成，并同时写入 RFC 5987 的 {@code filename*}，
+     * 中文名在浏览器中稳定解析；{@code nosniff} 阻止 MIME 嗅探。
+     */
+    @AuditLog(module = "碳核算管理", action = "EXPORT_REPORT_EXCEL", description = "导出碳核算报告Excel")
+    @GetMapping("/reports/{reportId}/export/excel")
+    @Operation(
+            summary = "Export carbon report excel",
+            description = "Export carbon accounting report as a pre-filled standard Excel template binary.",
+            security = @SecurityRequirement(name = "Bearer Authentication")
+    )
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "200",
+                    description = "xlsx binary report template",
+                    content = @Content(mediaType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "403",
+                    description = "Forbidden - Enterprise ownership violation"
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "404",
+                    description = "Report not found"
+            )
+    })
+    @PreAuthorize("hasRole('ENTERPRISE') or hasRole('REVIEWER') or hasRole('ADMIN') or hasRole('THIRD_PARTY')")
+    public ResponseEntity<byte[]> exportReportExcel(
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
+            @PathVariable Long reportId) {
+        byte[] bytes = carbonTemplateService.exportReportExcel(currentUser, reportId);
+        String filename = URLEncoder.encode("碳核算报告_" + reportId + ".xlsx", StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .contentType(XLSX_MEDIA_TYPE)
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"" + filename + "\"; filename*=UTF-8''" + filename)
+                .header("X-Content-Type-Options", "nosniff")
+                .body(bytes);
+    }
 }

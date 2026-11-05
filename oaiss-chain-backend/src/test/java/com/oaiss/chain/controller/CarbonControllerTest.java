@@ -2,6 +2,7 @@ package com.oaiss.chain.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.dto.*;
+import com.oaiss.chain.exception.AuthorizationException;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
@@ -826,5 +827,48 @@ class CarbonControllerTest {
                 .andExpect(jsonPath("$.data.formulaReference").value("GB/T 32150-2015"));
 
         verify(powerGenerationFormulaService, times(1)).calculate(any(PowerGenerationCalculationRequest.class));
+    }
+
+    // ==================== Export Report Excel Tests ====================
+
+    @Test
+    @DisplayName("导出碳核算报告Excel成功")
+    void testExportReportExcelSuccess() throws Exception {
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        byte[] mockBytes = "mock excel content".getBytes();
+        when(carbonTemplateService.exportReportExcel(any(JwtUserDetails.class), eq(1L)))
+                .thenReturn(mockBytes);
+
+        mockMvc.perform(get("/carbon/reports/1/export/excel"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("attachment; filename=")))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(content().bytes(mockBytes));
+
+        verify(carbonTemplateService, times(1)).exportReportExcel(any(JwtUserDetails.class), eq(1L));
+    }
+
+    @Test
+    @DisplayName("导出碳核算报告Excel失败-水平越权拦截403")
+    void testExportReportExcelForbidden() throws Exception {
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        when(carbonTemplateService.exportReportExcel(any(JwtUserDetails.class), eq(999L)))
+                .thenThrow(new AuthorizationException("无权导出其他企业的碳报告"));
+
+        mockMvc.perform(get("/carbon/reports/999/export/excel"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(2004))
+                .andExpect(jsonPath("$.message").value("无权导出其他企业的碳报告"));
+
+        verify(carbonTemplateService, times(1)).exportReportExcel(any(JwtUserDetails.class), eq(999L));
     }
 }
