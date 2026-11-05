@@ -1,5 +1,8 @@
 package com.oaiss.chain.excel;
 
+import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
+import com.oaiss.chain.dto.PowerGridCalculationRequest;
+import com.oaiss.chain.service.UnitConversionService;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
@@ -9,12 +12,17 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 模板生成测试：双 sheet、三行表头、Sheet2 与 Sheet1 同源、生成→识别闭环。
@@ -145,6 +153,142 @@ class TemplateGeneratorTest {
                 assertEquals("企业名称", formatter.formatCellValue(workbook.getSheetAt(1).getRow(column + 1).getCell(1)));
             }
         }
+    }
+
+    @Test
+    @DisplayName("testGenerateWithData_powerGeneration: 写入 28 参真实值在 POI index 3，往返解析一致")
+    void testGenerateWithData_powerGeneration() throws IOException {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("rawCoalFc", 10000.0);
+        values.put("rawCoalNcv", 20908.0);
+        values.put("rawCoalCc", 27.84);
+        values.put("rawCoalOf", 0.98);
+
+        values.put("cleanedCoalFc", 500.0);
+        values.put("cleanedCoalNcv", 26344.0);
+        values.put("cleanedCoalCc", 26.1);
+        values.put("cleanedCoalOf", 0.98);
+
+        values.put("otherWashedCoalFc", 300.0);
+        values.put("otherWashedCoalNcv", 15000.0);
+        values.put("otherWashedCoalCc", 20.0);
+        values.put("otherWashedCoalOf", 0.97);
+
+        values.put("briquetteFc", 200.0);
+        values.put("briquetteNcv", 20000.0);
+        values.put("briquetteCc", 28.0);
+        values.put("briquetteOf", 0.96);
+
+        values.put("otherCoalFc", 100.0);
+        values.put("otherCoalNcv", 18000.0);
+        values.put("otherCoalCc", 25.0);
+        values.put("otherCoalOf", 0.95);
+
+        values.put("carbonateConsumed", 120.0);
+        values.put("desulfEmissionFactor", 0.44);
+        values.put("desulfConversionRate", 0.95);
+
+        values.put("purchasedElectricity", 5000.0);
+        values.put("electricityEmissionFactor", 0.5810);
+
+        values.put("reportingYear", 2024);
+        values.put("enterpriseName", "示例发电企业");
+        values.put("outputQuantity", 45000.0);
+
+        byte[] bytes = TemplateGenerator.generateWithData(TemplateType.POWGEN_25, values);
+        assertNotNull(bytes);
+
+        // 验证 Sheet1 第 4 行（POI index 3）数据写入
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            Sheet sheet = workbook.getSheetAt(0);
+            Row dataRow = sheet.getRow(TemplateFieldRegistry.dataStartRow());
+            assertNotNull(dataRow, "第 4 行数据区必须已创建");
+            DataFormatter formatter = new DataFormatter();
+            List<TemplateField> fields = TemplateFieldRegistry.fieldsOf(TemplateType.POWGEN_25);
+            for (int i = 0; i < fields.size(); i++) {
+                TemplateField field = fields.get(i);
+                Object expectedVal = values.get(field.key());
+                String cellText = formatter.formatCellValue(dataRow.getCell(i));
+                if (expectedVal instanceof Number num) {
+                    assertEquals(0, new BigDecimal(cellText).compareTo(new BigDecimal(num.toString())),
+                            field.key() + " 数值不匹配");
+                } else {
+                    assertEquals(String.valueOf(expectedVal), cellText, field.key() + " 文本不匹配");
+                }
+            }
+        }
+
+        // 验证往返解析一致
+        TemplateParseResult result = TemplateParser.parse(bytes, TemplateType.POWGEN_25, new UnitConversionService());
+        assertTrue(result.valid(), "解析应当成功无错误，实际错误: " + result.errors());
+        PowerGenerationCalculationRequest request = assertInstanceOf(PowerGenerationCalculationRequest.class, result.request());
+        assertEquals(0, new BigDecimal("10000").compareTo(request.getRawCoalFc()));
+        assertEquals(0, new BigDecimal("20908").compareTo(request.getRawCoalNcv()));
+        assertEquals(0, new BigDecimal("27.84").compareTo(request.getRawCoalCc()));
+        assertEquals(0, new BigDecimal("0.98").compareTo(request.getRawCoalOf()));
+        assertEquals(0, new BigDecimal("120").compareTo(request.getCarbonateConsumed()));
+        assertEquals(0, new BigDecimal("5000").compareTo(request.getPurchasedElectricity()));
+        assertEquals(Integer.valueOf(2024), request.getReportingYear());
+        assertEquals("示例发电企业", request.getEnterpriseName());
+        assertEquals(0, new BigDecimal("45000").compareTo(new BigDecimal(result.extraValues().get("outputQuantity"))));
+    }
+
+    @Test
+    @DisplayName("testGenerateWithData_powerGrid: 写入 12 参真实值在 POI index 3，往返解析一致")
+    void testGenerateWithData_powerGrid() throws IOException {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("gridEmissionFactor", 0.5810);
+        values.put("generationVolume", 42000.0);
+        values.put("importedElectricity", 100.0);
+        values.put("exportedElectricity", 200.0);
+        values.put("soldElectricity", 36000.0);
+        values.put("recCapacity", 10.0);
+        values.put("recRecovery", 8.0);
+        values.put("repCapacity", 30.0);
+        values.put("repRecovery", 25.0);
+        values.put("reportingYear", 2024);
+        values.put("enterpriseName", "示例电网企业");
+        values.put("outputQuantity", 42000.0);
+
+        byte[] bytes = TemplateGenerator.generateWithData(TemplateType.POWERGRID_9, values);
+        assertNotNull(bytes);
+
+        // 验证 Sheet1 第 4 行（POI index 3）数据写入
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            Sheet sheet = workbook.getSheetAt(0);
+            Row dataRow = sheet.getRow(TemplateFieldRegistry.dataStartRow());
+            assertNotNull(dataRow, "第 4 行数据区必须已创建");
+            DataFormatter formatter = new DataFormatter();
+            List<TemplateField> fields = TemplateFieldRegistry.fieldsOf(TemplateType.POWERGRID_9);
+            for (int i = 0; i < fields.size(); i++) {
+                TemplateField field = fields.get(i);
+                Object expectedVal = values.get(field.key());
+                String cellText = formatter.formatCellValue(dataRow.getCell(i));
+                if (expectedVal instanceof Number num) {
+                    assertEquals(0, new BigDecimal(cellText).compareTo(new BigDecimal(num.toString())),
+                            field.key() + " 数值不匹配");
+                } else {
+                    assertEquals(String.valueOf(expectedVal), cellText, field.key() + " 文本不匹配");
+                }
+            }
+        }
+
+        // 验证往返解析一致
+        TemplateParseResult result = TemplateParser.parse(bytes, TemplateType.POWERGRID_9, new UnitConversionService());
+        assertTrue(result.valid(), "解析应当成功无错误，实际错误: " + result.errors());
+        PowerGridCalculationRequest request = assertInstanceOf(PowerGridCalculationRequest.class, result.request());
+        assertEquals(0, new BigDecimal("0.5810").compareTo(request.getGridEmissionFactor()));
+        assertEquals(0, new BigDecimal("42000").compareTo(request.getGenerationVolume()));
+        assertEquals(0, new BigDecimal("100").compareTo(request.getImportedElectricity()));
+        assertEquals(0, new BigDecimal("200").compareTo(request.getExportedElectricity()));
+        assertEquals(0, new BigDecimal("36000").compareTo(request.getSoldElectricity()));
+        assertEquals(0, new BigDecimal("10").compareTo(request.getRecCapacity()));
+        assertEquals(0, new BigDecimal("8").compareTo(request.getRecRecovery()));
+        assertEquals(0, new BigDecimal("30").compareTo(request.getRepCapacity()));
+        assertEquals(0, new BigDecimal("25").compareTo(request.getRepRecovery()));
+        assertEquals(Integer.valueOf(2024), request.getReportingYear());
+        assertEquals("示例电网企业", request.getEnterpriseName());
+        assertEquals(0, new BigDecimal("42000").compareTo(new BigDecimal(result.extraValues().get("outputQuantity"))));
     }
 
     private static XSSFWorkbook open(TemplateType type) throws IOException {

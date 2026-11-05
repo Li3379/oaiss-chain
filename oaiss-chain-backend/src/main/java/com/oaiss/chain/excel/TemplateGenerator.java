@@ -9,6 +9,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 国标填报模板生成器：从 {@link TemplateFieldRegistry} 的同一份字段表写出 .xlsx 字节流。
@@ -40,12 +41,42 @@ public final class TemplateGenerator {
      * @return 可被 {@code new XSSFWorkbook(new ByteArrayInputStream(bytes))} 读回的 xlsx 字节
      */
     public static byte[] generate(TemplateType type) {
+        return generateWithData(type, null);
+    }
+
+    /**
+     * 生成指定类型的国标填报模板，并在数据区第 4 行写入给定数据（带参模板导出）。
+     *
+     * @param type   模板类型
+     * @param values 字段 key 到参数值的映射
+     * @return 可被 {@code new XSSFWorkbook(new ByteArrayInputStream(bytes))} 读回且被 {@code TemplateParser} 解析的 xlsx 字节
+     */
+    public static byte[] generateWithData(TemplateType type, Map<String, Object> values) {
         List<TemplateField> fields = TemplateFieldRegistry.fieldsOf(type);
         try (XSSFWorkbook workbook = new XSSFWorkbook();
              ByteArrayOutputStream out = new ByteArrayOutputStream()) {
 
             writeDataSheet(workbook, fields);
             writeDocumentationSheet(workbook, fields);
+
+            if (values != null && !values.isEmpty()) {
+                Sheet sheet = workbook.getSheet(DATA_SHEET_NAME);
+                Row row = sheet.createRow(TemplateFieldRegistry.dataStartRow());
+                for (int i = 0; i < fields.size(); i++) {
+                    TemplateField field = fields.get(i);
+                    Object val = values.get(field.key());
+                    if (val != null) {
+                        if (val instanceof Number num) {
+                            row.createCell(i).setCellValue(num.doubleValue());
+                        } else {
+                            String strVal = String.valueOf(val);
+                            if (!strVal.isEmpty()) {
+                                row.createCell(i).setCellValue(strVal);
+                            }
+                        }
+                    }
+                }
+            }
 
             workbook.write(out);
             return out.toByteArray();
