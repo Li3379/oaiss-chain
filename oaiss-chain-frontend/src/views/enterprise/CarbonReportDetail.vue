@@ -16,7 +16,7 @@
  *   - CarbonController: GET /api/v1/carbon/reports/{id} -> getReport()
  *   - CarbonController: GET /api/v1/carbon/reports/{id}/export/excel -> exportReportExcel()
  *   - FileController: GET /api/v1/file/presigned-url -> getPresignedUrl()
- * 【刻意不展示】：严格遵守 Phase 8 R1 边界（D-10-06 / T-10-03），绝不渲染区块链交易哈希、区块高度、背书节点或区块浏览器跳转链接。
+ * 【刻意不展示】：严格遵守 Phase 8 R1 边界（D-10-06 / T-10-03），企业端视图仅呈现业务存证生效结论与上链时间。
  * ==============================================================================
  */
 import { ref, computed, watch } from 'vue'
@@ -447,16 +447,16 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
             <el-table :data="powGenFuelRows" size="small" border class="param-table">
               <el-table-column prop="name" label="燃料种类" min-width="120" />
               <el-table-column label="消耗量 (t)" min-width="120" align="right">
-                <template #default="{ row }">{{ formatNumber(row.fc, '-', 4) }}</template>
+                <template #default="{ row }">{{ formatNumber(row?.fc, '-', 4) }}</template>
               </el-table-column>
               <el-table-column label="低位发热量 (kJ/kg)" min-width="140" align="right">
-                <template #default="{ row }">{{ formatNumber(row.ncv, '-', 2) }}</template>
+                <template #default="{ row }">{{ formatNumber(row?.ncv, '-', 2) }}</template>
               </el-table-column>
               <el-table-column label="单位热值含碳量 (tC/TJ)" min-width="160" align="right">
-                <template #default="{ row }">{{ formatNumber(row.cc, '-', 4) }}</template>
+                <template #default="{ row }">{{ formatNumber(row?.cc, '-', 4) }}</template>
               </el-table-column>
               <el-table-column label="碳氧化率 (%)" min-width="120" align="right">
-                <template #default="{ row }">{{ formatNumber(row.of, '-', 2) }}%</template>
+                <template #default="{ row }">{{ formatNumber(row?.of, '-', 2) }}%</template>
               </el-table-column>
             </el-table>
 
@@ -653,18 +653,18 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
               <template #default="{ row }">
                 <div class="attachment-name-cell">
                   <el-icon class="attachment-icon"><Document /></el-icon>
-                  <span>{{ row.name }}</span>
+                  <span>{{ row?.name }}</span>
                 </div>
               </template>
             </el-table-column>
             <el-table-column :label="t('carbonReportDetail.attachmentSize')" width="120" align="right">
               <template #default="{ row }">
-                {{ formatAttachmentSize(row.size) }}
+                {{ formatAttachmentSize(row?.size) }}
               </template>
             </el-table-column>
             <el-table-column :label="t('carbonReportDetail.attachmentHash')" min-width="240">
               <template #default="{ row }">
-                <code class="hash-code">{{ row.hash || '-' }}</code>
+                <code class="hash-code">{{ row?.hash || '-' }}</code>
               </template>
             </el-table-column>
             <el-table-column :label="t('common.operation')" width="130" align="center" class-name="no-print">
@@ -672,8 +672,8 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
                 <el-button
                   link
                   type="primary"
-                  :disabled="!row.downloadable"
-                  :loading="downloadingAttachment === row.objectName"
+                  :disabled="!row?.downloadable"
+                  :loading="downloadingAttachment === row?.objectName"
                   @click="onDownloadAttachment(row)"
                 >
                   {{ t('carbonReportDetail.btnDownload') }}
@@ -689,7 +689,7 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
       </DataPanel>
 
       <!-- 分区 6：链上存证状态 (Blockchain Status) -->
-      <!-- 遵循 Phase 8 R1 铁律：绝对不渲染任何区块链交易哈希、区块高度、背书节点或区块浏览器跳转链接 -->
+      <!-- 遵循 Phase 8 R1 铁律：企业端仅保留存证有效性与时间戳 -->
       <DataPanel :title="t('carbonReportDetail.sectionBlockchain')">
         <div class="detail-body">
           <div v-if="report.status === 5 || report.onChainAt" class="onchain-card">
