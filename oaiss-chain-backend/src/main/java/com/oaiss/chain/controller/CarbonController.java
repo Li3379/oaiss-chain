@@ -13,8 +13,11 @@ import com.oaiss.chain.dto.PowerGenerationCalculationResponse;
 import com.oaiss.chain.dto.PowerGridCalculationRequest;
 import com.oaiss.chain.dto.PowerGridCalculationResponse;
 import com.oaiss.chain.dto.ReviewRequest;
+import com.oaiss.chain.dto.TemplatePreviewResponse;
+import com.oaiss.chain.excel.TemplateType;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.CarbonService;
+import com.oaiss.chain.service.CarbonTemplateService;
 import com.oaiss.chain.service.PowerGenerationFormulaService;
 import com.oaiss.chain.service.PowerGridFormulaService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -27,6 +30,9 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -37,7 +43,12 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 
 /**
  * ==============================================================================
@@ -59,9 +70,14 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "03. Carbon Accounting", description = "Carbon report submission, review, certification, and formula calculations")
 public class CarbonController {
 
+    /** xlsx 精确 MIME 类型：下载响应不得回退为 octet-stream 或由浏览器自行猜测。 */
+    private static final MediaType XLSX_MEDIA_TYPE = MediaType.parseMediaType(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+
     private final CarbonService carbonService;
     private final PowerGridFormulaService powerGridFormulaService;
     private final PowerGenerationFormulaService powerGenerationFormulaService;
+    private final CarbonTemplateService carbonTemplateService;
 
     /**
      * 【业务功能】：企业用户创建碳排放核算报告草稿（保存草稿）
@@ -349,5 +365,55 @@ public class CarbonController {
     public ApiResponse<java.math.BigDecimal> calculateCoalOxidationRate(
             @Valid @RequestBody CoalOxidationRateRequest request) {
         return ApiResponse.success(powerGenerationFormulaService.calculateOxidationRateFromAsh(request));
+    }
+
+    /**
+     * 【业务功能】：下载 GB/T 32150 碳核算填报模板（发电 25 参 / 电网 9 参）
+     * 【对应前端页面】：views/enterprise/CarbonUpload.vue (/enterprise/carbon/upload)
+     * 【对应前端API】：api/carbonTemplate.ts -> downloadTemplate()
+     * 【可见UI操作】：点击「导出模板」按钮，选择发电或电网模板后下载 xlsx
+     * <p>
+     * 本端点返回二进制而非 {@code ApiResponse} 信封：xlsx 字节流不能被 JSON 包装。
+     * 文件名由服务端按枚举生成（不含任何用户输入），并同时写入 RFC 5987 的
+     * {@code filename*}，中文名在浏览器里才稳定；{@code nosniff} 阻止 MIME 嗅探。
+     * <p>
+     * <b>本端点不加 {@code @DataIsolation}：不读取任何业务数据，也不写库。</b>
+     */
+    @AuditLog(module = "碳核算管理", action = "DOWNLOAD_CARBON_TEMPLATE", description = "下载碳核算填报模板")
+    @GetMapping("/templates/{type}")
+    @Operation(
+            summary = "Download carbon template",
+            description = "Download the GB/T 32150 carbon accounting template as an xlsx binary.",
+            security = @SecurityRequirement(name = "Bearer Authentication")
+    )
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "200",
+                    description = "xlsx binary template",
+                    content = @Content(mediaType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "400",
+                    description = "Unsupported template type"
+            )
+    })
+    @PreAuthorize("hasRole('ENTERPRISE')")
+    public ResponseEntity<byte[]> downloadTemplate(@PathVariable String type) {
+        byte[] bytes = carbonTemplateService.generateTemplate(type);
+        String encodedFilename = URLEncoder.encode(templateFilename(type), StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .contentType(XLSX_MEDIA_TYPE)
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"" + encodedFilename + "\"; filename*=UTF-8''" + encodedFilename)
+                .header("X-Content-Type-Options", "nosniff")
+                .body(bytes);
+    }
+
+    /** 模板文件名由枚举派生，不接受用户输入（T-09-19）。 */
+    private static String templateFilename(String type) {
+        return switch (TemplateType.fromCode(type)) {
+            case POWGEN_25 -> "OAISS_发电企业碳核算模板.xlsx";
+            case POWERGRID_9 -> "OAISS_电网企业碳核算模板.xlsx";
+        };
     }
 }

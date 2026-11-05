@@ -6,6 +6,7 @@ import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.CarbonService;
+import com.oaiss.chain.service.CarbonTemplateService;
 import com.oaiss.chain.service.PowerGenerationFormulaService;
 import com.oaiss.chain.service.PowerGridFormulaService;
 import org.junit.jupiter.api.BeforeEach;
@@ -57,6 +58,9 @@ class CarbonControllerTest {
 
     @MockBean
     private PowerGenerationFormulaService powerGenerationFormulaService;
+
+    @MockBean
+    private CarbonTemplateService carbonTemplateService;
 
     @MockBean
     private JwtTokenProvider jwtTokenProvider;
