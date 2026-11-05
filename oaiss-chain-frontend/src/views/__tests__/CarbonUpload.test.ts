@@ -3,6 +3,15 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { h, cloneVNode, provide, inject } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
+const mockPush = vi.fn()
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return {
+    ...actual,
+    useRouter: vi.fn(() => ({ push: mockPush })),
+  }
+})
+
 vi.mock('../../api/carbon', () => ({
   getMyReports: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
   createReport: vi.fn(() => Promise.resolve()),
@@ -373,44 +382,30 @@ describe('CarbonUpload.vue', () => {
     wrapper.unmount()
   })
 
-  it('keeps the HISTORICAL_MOCK warning visible in the detail dialog', async () => {
-    vi.mocked(getReport).mockResolvedValueOnce({
-      id: 9,
-      status: 5,
-      chainMark: 'HISTORICAL_MOCK',
-      onChainAt: '2026-10-01T10:00:00',
-    } as never)
-
+  it('点击查看详情触发 router.push 并携带对应的报告 ID 参数（深链跳转）', async () => {
     const wrapper = mountComponent()
     await flushPromises()
 
-    await (wrapper.vm as unknown as { viewDetail: (row: { id: number; status: number }) => Promise<void> })
+    await (wrapper.vm as unknown as { viewDetail: (row: { id: number; status: number }) => void })
       .viewDetail({ id: 9, status: 5 })
-    await flushPromises()
 
-    // el-alert stub 不继承 class，按渲染后的告警文案断言
-    expect(wrapper.text()).toContain('这条存证的链上记录不可核验')
+    expect(mockPush).toHaveBeenCalledWith('/enterprise/carbon/reports/9')
     wrapper.unmount()
   })
 
-  it('HISTORICAL_MOCK 告警在没有 onChainAt 时也必须显示', async () => {
-    vi.mocked(getReport).mockResolvedValueOnce({
-      id: 10,
-      status: 5,
-      chainMark: 'HISTORICAL_MOCK',
-      onChainAt: null,
+  it('表格行双击或列表行操作统一调用 viewDetail 导航至深链路由', async () => {
+    vi.mocked(getMyReports).mockResolvedValueOnce({
+      items: [{ id: 42, title: '测试报告', status: 5 }] as never,
+      total: 1,
     } as never)
 
     const wrapper = mountComponent()
     await flushPromises()
 
-    await (wrapper.vm as unknown as { viewDetail: (row: { id: number; status: number }) => Promise<void> })
-      .viewDetail({ id: 10, status: 5 })
-    await flushPromises()
+    await (wrapper.vm as unknown as { viewDetail: (row: { id: number; status: number }) => void })
+      .viewDetail({ id: 42, status: 5 })
 
-    // 外层卡片条件是 chainMark === 'HISTORICAL_MOCK' || onChainAt，
-    // 只靠 onChainAt 才显示会把「链上没有、库里写着」的最危险情况藏起来
-    expect(wrapper.text()).toContain('这条存证的链上记录不可核验')
+    expect(mockPush).toHaveBeenCalledWith('/enterprise/carbon/reports/42')
     wrapper.unmount()
   })
 

@@ -28,6 +28,7 @@
  * ==============================================================================
  */
 import { reactive, ref, computed, watch, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, Clock, CopyDocument, Cpu, DataAnalysis, Document, Key, Link, Lock, Paperclip, Search, TrendCharts, Warning } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
@@ -50,6 +51,7 @@ import TermTip from '../../components/TermTip.vue'
 import EmptyHint from '../../components/EmptyHint.vue'
 
 const { t } = useI18n()
+const router = useRouter()
 
 // 准入证书门禁：无有效证书时禁止提交送审（后端以 7001 拒绝），
 // 创建草稿不拦——草稿不产生对外证据。
@@ -59,9 +61,11 @@ const aiAnalysisDialogVisible = ref(false)
 const aiAnalysisLoading = ref(false)
 const aiAnalysisData = ref<AiReportAnalysisResponse | null>(null)
 const aiAnalysisError = ref('')
+const aiReportTarget = ref<CarbonReportResponse | null>(null)
 
 const onGenerateAiAnalysis = async (report: CarbonReportResponse | null) => {
   if (!report) return
+  aiReportTarget.value = report
   aiAnalysisDialogVisible.value = true
   aiAnalysisLoading.value = true
   aiAnalysisData.value = null
@@ -140,9 +144,6 @@ const dialogVisible = ref(false)
 const editingReportId = ref<number | null>(null)
 const formRef = ref()
 const submitting = ref(false)
-const detailDialogVisible = ref(false)
-const detailData = ref<CarbonReportResponse | null>(null)
-const detailLoading = ref(false)
 const formModel = reactive({
   accountingPeriod: '',
   title: '',
@@ -173,15 +174,6 @@ async function computeFileSha256(file: File): Promise<string> {
   const hashBuffer = await crypto.subtle.digest('SHA-256', buffer)
   const hashArray = Array.from(new Uint8Array(hashBuffer))
   return hashArray.map(b => b.toString(16).padStart(2, '0')).join('')
-}
-
-function getReportStepIndex(status: number): number {
-  if (status === 0) return 0
-  if (status === 1) return 1
-  if (status === 3) return 2
-  if (status === 4) return 1
-  if (status === 5) return 4
-  return 0
 }
 
 const syncAttachments = () => {
@@ -867,19 +859,6 @@ const openReviseDialog = async (row: CarbonReportResponse) => {
   await openEditDialog(row)
 }
 
-/**
- * 从**详情抽屉**发起「修改重提」。
- *
- * 用户看完驳回意见后就在详情里，要求他关掉抽屉、回到列表、再找那一行是多余的；
- * 这里先关抽屉再走同一套确认与预填流程（AC-B10）。
- */
-const reviseFromDetail = async () => {
-  const row = detailData.value
-  if (!row || row.status !== 4) return
-  detailDialogVisible.value = false
-  await openReviseDialog(row)
-}
-
 const onDeleteReport = async (row: CarbonReportResponse) => {
   try {
     await ElMessageBox.confirm(t('carbonUpload.confirmDelete') + ' ' + row.reportNo + '？', t('common.confirm'), { type: 'warning' })
@@ -935,17 +914,8 @@ const overviewStats = computed(() => {
   ]
 })
 
-const viewDetail = async (row: CarbonReportResponse) => {
-  detailLoading.value = true
-  detailDialogVisible.value = true
-  try {
-    detailData.value = await getReport(row.id)
-  } catch {
-    ElMessage.error(t('carbonUpload.loadDetailFailed'))
-    detailDialogVisible.value = false
-  } finally {
-    detailLoading.value = false
-  }
+const viewDetail = (row: CarbonReportResponse) => {
+  router.push(`/enterprise/carbon/reports/${row.id}`)
 }
 
 onMounted(() => {
@@ -1352,94 +1322,6 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="detailDialogVisible" :title="t('carbonUpload.detailTitle')" width="720px" destroy-on-close>
-      <div v-loading="detailLoading">
-        <template v-if="detailData">
-          <!-- 区块链4步流转时间轴 (Stepper) -->
-          <div style="margin: 0 10px 24px;">
-            <el-steps :active="getReportStepIndex(detailData.status)" :process-status="detailData.status === 4 ? 'error' : 'process'" finish-status="success" align-center>
-              <el-step :title="t('carbonUpload.stepDraft')" :description="formatDateTime(detailData.createdAt)" />
-              <el-step :title="t('carbonUpload.stepReview')" :description="detailData.status >= 3 ? (detailData.reviewedAt ? formatDateTime(detailData.reviewedAt) : t('carbonUpload.stepDone')) : (detailData.status === 1 ? t('carbonUpload.stepReviewing') : '')" />
-              <el-step :title="t('carbonUpload.stepCertify')" :description="detailData.status === 5 ? (detailData.onChainAt ? formatDateTime(detailData.onChainAt) : t('carbonUpload.stepDone')) : ''" />
-              <el-step :title="t('carbonUpload.stepBlockchain')" :description="detailData.status === 5 ? t('carbonUpload.stepOnChainSuccess') : ''" />
-            </el-steps>
-          </div>
-
-          <!-- 存证状态卡片：只保留「数据完整性」信号，不再暴露哈希与链上原始快照 -->
-          <div
-            v-if="detailData.chainMark === 'HISTORICAL_MOCK' || detailData.onChainAt"
-            style="margin-bottom: 16px; padding: 12px 16px; background: var(--pen-success-soft); border: 1px solid var(--color-status-success-soft); border-radius: 6px;"
-          >
-            <div style="margin-bottom: 6px;">
-              <span style="font-weight: 600; color: var(--color-status-success); font-size: 13px; display: inline-flex; align-items: center; gap: 5px;">
-                <el-icon><Link /></el-icon>
-                {{ t('carbonUpload.blockchainCertifiedTitle') }}
-              </span>
-            </div>
-            <div v-if="detailData.onChainAt" style="font-size: 11px; color: var(--color-text-muted); margin-top: 4px;">
-              {{ t('carbonUpload.onChainAtLabel') }}: {{ formatDateTime(detailData.onChainAt) }}
-            </div>
-
-            <!-- 历史 Mock 欠账：哈希在库里、链上没有。必须显式告知，否则企业会误以为存证有效 -->
-            <el-alert
-              v-if="detailData.chainMark === 'HISTORICAL_MOCK'"
-              type="warning"
-              :closable="false"
-              :title="t('carbonUpload.chainMarkHistoricalMockTitle')"
-              :description="t('carbonUpload.chainMarkHistoricalMockBody')"
-            />
-          </div>
-
-          <el-descriptions :column="2" border>
-            <el-descriptions-item :label="t('carbonUpload.colReportNo')">{{ detailData.reportNo }}</el-descriptions-item>
-            <el-descriptions-item :label="t('carbonUpload.colReportTitle')">{{ detailData.title }}</el-descriptions-item>
-            <el-descriptions-item :label="t('carbonUpload.colAccountingPeriod')">{{ detailData.accountingPeriod }}</el-descriptions-item>
-            <el-descriptions-item :label="t('carbonUpload.colReportType')">{{ reportTypeLabel(detailData.reportType) }}</el-descriptions-item>
-            <el-descriptions-item :label="t('carbonUpload.colTotalEmission')">{{ formatNumber(detailData.totalEmission) }} tCO2e</el-descriptions-item>
-            <el-descriptions-item :label="t('common.status')">{{ detailData.statusText }}</el-descriptions-item>
-            <!-- 配额发放结果：审核通过后才有值。未发放时整行不显示——
-                 显示「0 吨」会被读成「发了 0 吨」，与「还没发」是两件事。 -->
-            <template v-if="detailData.quotaAllocatedAmount != null">
-              <el-descriptions-item :label="t('carbonUpload.detailQuotaAllocated')">
-                {{ formatNumber(detailData.quotaAllocatedAmount) }} tCO2e
-              </el-descriptions-item>
-              <el-descriptions-item :label="t('carbonUpload.detailQuotaJudgement')">
-                <el-tag :type="quotaTone(detailData.quotaJudgement)" size="small">
-                  {{ t(`carbonUpload.quotaJudgement.${detailData.quotaJudgement}`) }}
-                </el-tag>
-                <template v-if="detailData.quotaSurplusOrGap != null">
-                  （{{ detailData.quotaSurplusOrGap >= 0 ? '+' : '' }}{{ formatNumber(detailData.quotaSurplusOrGap) }} tCO2e）
-                </template>
-              </el-descriptions-item>
-            </template>
-            <el-descriptions-item :label="t('carbonUpload.detailEmissionData')" :span="2">
-              <EmissionDataPanel :data="detailData.emissionData" />
-            </el-descriptions-item>
-            <el-descriptions-item :label="t('carbonUpload.detailMethod')" :span="2">{{ detailData.calculationMethod || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="t('carbonUpload.colReviewer')">{{ detailData.reviewerName || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="t('carbonUpload.detailReviewComment')">{{ detailData.reviewComment || '-' }}</el-descriptions-item>
-            <el-descriptions-item :label="t('common.createTime')">{{ formatDateTime(detailData.createdAt) }}</el-descriptions-item>
-            <el-descriptions-item :label="t('carbonUpload.detailUpdateTime')">{{ formatDateTime(detailData.updatedAt) }}</el-descriptions-item>
-          </el-descriptions>
-        </template>
-      </div>
-      <template #footer>
-        <el-button @click="detailDialogVisible = false">{{ t('common.close') }}</el-button>
-        <!-- 被驳回的报告在详情页也要能直接改重提：用户往往是从详情看驳回意见，
-             只在列表提供入口会让「看完意见 → 去列表找那一行」成为多余一步（AC-B10）。 -->
-        <el-button
-          v-if="detailData?.status === 4"
-          type="warning"
-          plain
-          data-testid="detail-revise"
-          @click="reviseFromDetail"
-        >{{ t('carbonUpload.reviseAndResubmit') }}</el-button>
-        <el-button type="success" plain :icon="DataAnalysis" :loading="aiAnalysisLoading" @click="onGenerateAiAnalysis(detailData)">
-          {{ t('carbonUpload.btnAiAnalysis') }}
-        </el-button>
-      </template>
-    </el-dialog>
-
     <!-- AI 智能碳盘查与排放归因分析报告弹窗 -->
     <el-dialog
       v-model="aiAnalysisDialogVisible"
@@ -1530,7 +1412,7 @@ onMounted(() => {
       </div>
       <template #footer>
         <el-button @click="aiAnalysisDialogVisible = false">{{ t('common.close') }}</el-button>
-        <el-button @click="onGenerateAiAnalysis(detailData)" :loading="aiAnalysisLoading" :disabled="!detailData">
+        <el-button @click="onGenerateAiAnalysis(aiReportTarget)" :loading="aiAnalysisLoading" :disabled="!aiReportTarget">
           {{ t('carbonUpload.retryAiAnalysis') }}
         </el-button>
         <el-button
