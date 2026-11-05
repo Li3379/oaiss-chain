@@ -30,9 +30,11 @@ import { ArrowRight, Clock, CopyDocument, Cpu, DataAnalysis, Document, Key, Link
 import { useI18n } from 'vue-i18n'
 import { getMyReports, createReport, updateReport, deleteReport, submitReport, getReport, getAiReportAnalysis, type AiReportAnalysisResponse } from '../../api/carbon'
 import { getKeyPair } from '../../api/signature'
+import { downloadTemplate, importTemplate } from '../../api/carbonTemplate'
 import { useCertificateStatus } from '../../composables/useCertificateStatus'
 import { uploadFile } from '../../api/file'
 import type { CarbonReportResponse, RsaKeyPairResponse } from '../../types'
+import type { TemplatePreviewResponse, TemplateSuggestedMeta, TemplateType } from '../../types/carbonTemplate'
 import { formatDateTime, formatNumber } from '../../utils/format'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
@@ -336,7 +338,135 @@ function onSelectPreset(scopeKey: 'scope1' | 'scope2' | 'scope3', index: number,
   }
 }
 
-// 送审弹窗与数字证书状态
+/* ---------- 模板驱动填报：导出模板 / 导入数据（D-02 / D-08，与既有编辑器并存） ---------- */
+const TEMPLATE_FILE_NAMES: Record<TemplateType, string> = {
+  POWGEN_25: 'OAISS_发电企业碳核算模板',
+  POWERGRID_9: 'OAISS_电网企业碳核算模板',
+}
+
+const importing = ref(false)
+const importPreview = ref<TemplatePreviewResponse | null>(null)
+const importDialogVisible = ref(false)
+
+/**
+ * 导出模板：Blob → object URL → <a download> → 立即 revoke。
+ *
+ * 不 revoke 会把每次下载的 Blob 一直留在内存里；中文文件名依赖 <a download>，
+ * 不能把 object URL 直接当链接文案。
+ */
+const onDownloadTemplate = async (type: unknown) => {
+  if (type !== 'POWGEN_25' && type !== 'POWERGRID_9') return
+  const templateType: TemplateType = type
+  let objectUrl = ''
+  try {
+    const blob = await downloadTemplate(templateType)
+    objectUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = `${TEMPLATE_FILE_NAMES[templateType]}_${new Date().getFullYear()}.xlsx`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+  } catch {
+    ElMessage.error(t('carbonTemplate.downloadFailed'))
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl)
+  }
+}
+
+/**
+ * 上传模板：valid=false 也是 HTTP 200 的业务结果，因此同样打开弹窗，
+ * 由弹窗按 valid 分支渲染「预览明细」或「逐单元格错误清单」。
+ */
+const onImportFile = async (file: File) => {
+  if (!file || importing.value) return
+  importing.value = true
+  try {
+    importPreview.value = await importTemplate(file)
+    importDialogVisible.value = true
+  } catch {
+    ElMessage.error(t('carbonTemplate.importFailed'))
+  } finally {
+    importing.value = false
+  }
+}
+
+/** 从 `YYYY-Qn` 反解核算周期（suggestedMeta 缺 periodYear/periodQuarter 时兜底） */
+function parseAccountingPeriod(value: string | undefined): { year: number | null; quarter: number | null } {
+  if (!value) return { year: null, quarter: null }
+  const quarterMatch = /^(\d{4})-Q([1-4])$/.exec(value.trim())
+  if (quarterMatch) return { year: Number(quarterMatch[1]), quarter: Number(quarterMatch[2]) }
+  const yearMatch = /^(\d{4})$/.exec(value.trim())
+  return { year: yearMatch ? Number(yearMatch[1]) : null, quarter: null }
+}
+
+/**
+ * D-04：确认导入 → 立刻建草稿。
+ *
+ * emissionData 原样来自预览体，落库复用既有 POST /carbon/reports；
+ * 服务端会重跑 EmissionDataValidator，预览与落库因此不可能分裂。
+ * 不把结果反填 structuredScopes —— 国标 25 参不是「排放源 × 活动 × 因子」三列模型。
+ */
+async function onConfirmImport() {
+  const preview = importPreview.value
+  if (!preview || !preview.valid || importing.value) return
+  if (!formModel.unitType) {
+    // 机组类型模板里没有，必须由用户选；配额算不出来时审核必失败
+    ElMessage.error(t('carbonUpload.selectUnitType'))
+    return
+  }
+
+  const suggestedMeta: TemplateSuggestedMeta = preview.suggestedMeta ?? {}
+  const derivedPeriod = parseAccountingPeriod(suggestedMeta.accountingPeriod)
+  const rawOutputQuantity = formModel.outputQuantity ?? suggestedMeta.outputQuantity
+  // 统一 Number(...) 归一：避免 JSON 反序列化口径差异把字符串送进后端数值字段
+  const outputQuantity = rawOutputQuantity == null ? undefined : Number(rawOutputQuantity)
+  const periodYear = suggestedMeta.periodYear ?? derivedPeriod.year ?? undefined
+  const periodQuarter = suggestedMeta.periodQuarter ?? derivedPeriod.quarter ?? undefined
+
+  importing.value = true
+  try {
+    formModel.emissionData = preview.emissionData || ''
+    formModel.accountingPeriod = suggestedMeta.accountingPeriod ?? formModel.accountingPeriod
+    formModel.title = suggestedMeta.title ?? formModel.title
+    formModel.calculationMethod = suggestedMeta.calculationMethod ?? formModel.calculationMethod
+    formModel.periodYear = periodYear ?? null
+    formModel.periodQuarter = periodQuarter ?? null
+    formModel.outputQuantity = outputQuantity ?? null
+    emissionMode.value = 'json'
+
+    const report = await createReport({
+      accountingPeriod: formModel.accountingPeriod.trim(),
+      title: formModel.title.trim(),
+      reportType: formModel.reportType,
+      emissionData: preview.emissionData || '',
+      calculationMethod: formModel.calculationMethod || undefined,
+      attachments: formModel.attachments || undefined,
+      periodYear,
+      periodQuarter,
+      outputQuantity,
+      outputUnit: formModel.outputUnit,
+      unitType: formModel.unitType || undefined,
+    })
+
+    importDialogVisible.value = false
+    ElMessage.success(t('carbonTemplate.importApplied'))
+    await fetchData()
+    // 打开既有编辑弹窗：草稿仍可继续修改（D-04 / D-07）
+    if (report) await openEditDialog(report)
+  } catch (error: unknown) {
+    // 失败不关弹窗，用户可修正后重试
+    const backendMsg =
+      error && typeof error === 'object' && 'response' in error
+        ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
+        : undefined
+    ElMessage.error(backendMsg || t('carbonTemplate.importFailed'))
+  } finally {
+    importing.value = false
+  }
+}
+
+/* ---------- 送审弹窗与数字证书状态 ---------- */
 const submitConfirmVisible = ref(false)
 const pendingSubmitReport = ref<CarbonReportResponse | null>(null)
 const enterpriseKeyPair = ref<RsaKeyPairResponse | null>(null)
@@ -956,6 +1086,31 @@ onMounted(() => {
         </el-form-item>
         <el-form-item :label="t('carbonUpload.labelEmissionData')" prop="emissionData">
           <div class="emission-editor">
+            <!-- D-08：两个模板入口在既有编辑器旁并存，不替换任何既有录入方式 -->
+            <div class="template-toolbar">
+              <el-dropdown trigger="click" @command="onDownloadTemplate">
+                <el-button size="small" data-testid="template-export">
+                  {{ t('carbonTemplate.btnExport') }}
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="POWGEN_25">{{ t('carbonTemplate.exportPowgen') }}</el-dropdown-item>
+                    <el-dropdown-item command="POWERGRID_9">{{ t('carbonTemplate.exportPowergrid') }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+              <el-upload
+                :auto-upload="false"
+                :show-file-list="false"
+                accept=".xlsx"
+                :disabled="importing"
+                :on-change="(file: { raw: File }) => onImportFile(file.raw)"
+              >
+                <el-button size="small" :loading="importing" data-testid="template-import">
+                  {{ t('carbonTemplate.btnImport') }}
+                </el-button>
+              </el-upload>
+            </div>
             <el-radio-group v-model="emissionMode" size="small" class="emission-mode">
               <el-radio-button value="structured">{{ t('structuredForm.modeStructured') }}</el-radio-button>
               <el-radio-button value="json">{{ t('structuredForm.modeJson') }}</el-radio-button>
@@ -1366,6 +1521,13 @@ onMounted(() => {
 /* ---------- 排放数据结构化编辑器 ---------- */
 .emission-editor {
   width: 100%;
+}
+
+.template-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .emission-mode {
