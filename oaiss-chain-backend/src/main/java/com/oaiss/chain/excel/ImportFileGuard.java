@@ -20,7 +20,8 @@ import java.util.Set;
  * 笼统的系统异常，拿不到「改文件名」或「另存为 .xlsx」这类可操作提示。</p>
  *
  * <p><b>职责边界：</b>本类<b>不检查行数</b>。行数需要解析 sheet，属于内容校验，
- * 由 {@link TemplateParser} 在 5000 行处抛 {@code CarbonException.dataFormatError}。
+ * 由 {@link TemplateParser} 在检出第 2 个非空数据行时抛
+ * {@code CarbonException.dataFormatError}（一份模板只承载一份报告）。
  * 两处分工是刻意的：文件安检只回答「这个字节串能不能交给 POI」，
  * 内容校验回答「这份内容能不能入库」。此条写在此处，避免后来者误以为漏了一闸。</p>
  *
