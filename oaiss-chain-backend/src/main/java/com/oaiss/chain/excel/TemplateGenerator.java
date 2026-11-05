@@ -25,6 +25,10 @@ public final class TemplateGenerator {
     /** Sheet2 名称（D-06 逐字约定）。 */
     public static final String DOC_SHEET_NAME = "字段说明";
 
+    /** Sheet2 表头（D-06 逐字约定，五列）。 */
+    private static final List<String> DOC_SHEET_HEADERS = List.of(
+            "字段名", "中文名", "单位", "国标取值范围", "是否必填");
+
     private TemplateGenerator() {
         // 无状态工具类，禁止实例化
     }
@@ -41,6 +45,7 @@ public final class TemplateGenerator {
              ByteArrayOutputStream out = new ByteArrayOutputStream()) {
 
             writeDataSheet(workbook, fields);
+            writeDocumentationSheet(workbook, fields);
 
             workbook.write(out);
             return out.toByteArray();
@@ -67,6 +72,30 @@ public final class TemplateGenerator {
             labelRow.createCell(i).setCellValue(field.headerLabel());
             exampleRow.createCell(i).setCellValue(field.exampleValue());
             sheet.setColumnWidth(i, 20 * 256);
+        }
+    }
+
+    /**
+     * Sheet2「字段说明」：表头 1 行 + 每个字段 1 行，不加汇总行、不加空行。
+     *
+     * <p>行数必须等于 Sheet1 的列数 —— 两处同源于 {@link TemplateFieldRegistry}，
+     * 企业看到的说明与机器解析的列一一对应。</p>
+     */
+    private static void writeDocumentationSheet(XSSFWorkbook workbook, List<TemplateField> fields) {
+        Sheet sheet = workbook.createSheet(DOC_SHEET_NAME);
+        Row headerRow = sheet.createRow(0);
+        for (int i = 0; i < DOC_SHEET_HEADERS.size(); i++) {
+            headerRow.createCell(i).setCellValue(DOC_SHEET_HEADERS.get(i));
+        }
+
+        for (int r = 0; r < fields.size(); r++) {
+            TemplateField field = fields.get(r);
+            Row row = sheet.createRow(r + 1);
+            row.createCell(0).setCellValue(field.key());
+            row.createCell(1).setCellValue(field.cnName());
+            row.createCell(2).setCellValue(field.unit());
+            row.createCell(3).setCellValue(field.rangeText());
+            row.createCell(4).setCellValue(field.required() ? "是" : "否");
         }
     }
 }
