@@ -73,6 +73,24 @@ public final class TemplateParser {
     /** 量级检查的模板口径与内部口径换算倍率（GJ/t ×1000 = kJ/kg；tC/GJ ×1000 = tC/TJ）。 */
     private static final BigDecimal MAGNITUDE_DISPLAY_FACTOR = new BigDecimal("1000");
 
+    /**
+     * 五组燃料的跨字段条件必填关系（权威来源：{@code PowerGenerationFormulaService.calculateFuelEmission()}）。
+     *
+     * <p>消耗量为 null 或 0 时，其余三项不要求；消耗量 &gt; 0 而 NCV / CC / OF 为空时，
+     * 公式层会抛不带单元格地址的异常 —— 解析期必须在这里补上带坐标的 {@code import.required}。</p>
+     */
+    private static final List<FuelGroup> FUEL_GROUPS = List.of(
+            new FuelGroup("rawCoalFc", "rawCoalNcv", "rawCoalCc", "rawCoalOf"),
+            new FuelGroup("cleanedCoalFc", "cleanedCoalNcv", "cleanedCoalCc", "cleanedCoalOf"),
+            new FuelGroup("otherWashedCoalFc", "otherWashedCoalNcv", "otherWashedCoalCc", "otherWashedCoalOf"),
+            new FuelGroup("briquetteFc", "briquetteNcv", "briquetteCc", "briquetteOf"),
+            new FuelGroup("otherCoalFc", "otherCoalNcv", "otherCoalCc", "otherCoalOf")
+    );
+
+    /** 一组燃料的消耗量与其三项燃烧参数。 */
+    private record FuelGroup(String fcKey, String ncvKey, String ccKey, String ofKey) {
+    }
+
     private TemplateParser() {
         // 无状态工具类，禁止实例化
     }
@@ -122,6 +140,10 @@ public final class TemplateParser {
 
             Map<String, TemplateFieldRegistry.MagnitudeWindow> windows =
                     TemplateFieldRegistry.magnitudeWindows(type);
+            Map<String, TemplateField> fieldsByKey = new LinkedHashMap<>();
+            for (TemplateField field : fields) {
+                fieldsByKey.put(field.key(), field);
+            }
             DataFormatter formatter = new DataFormatter();
             ImportErrorCollector collector = new ImportErrorCollector();
             Object request = newRequest(type);
@@ -156,11 +178,18 @@ public final class TemplateParser {
                 }
 
                 Set<String> filledKeys = new HashSet<>();
+                Map<String, BigDecimal> validValues = new LinkedHashMap<>();
                 for (TemplateField field : fields) {
                     int col = columnIndexByKey.get(field.key());
                     processCell(field, rawValues.get(field.key()), r + 1,
                             CellAddress.address(r, col), collector, request, extraValues,
-                            windows, unitConversionService, filledKeys);
+                            windows, unitConversionService, filledKeys, validValues);
+                }
+
+                if (type == TemplateType.POWGEN_25
+                        && request instanceof PowerGenerationCalculationRequest) {
+                    appendConditionalRequired(collector, r, columnIndexByKey, filledKeys,
+                            validValues, fieldsByKey);
                 }
             }
 
@@ -233,7 +262,8 @@ public final class TemplateParser {
                                     Map<String, String> extraValues,
                                     Map<String, TemplateFieldRegistry.MagnitudeWindow> windows,
                                     UnitConversionService unitConversionService,
-                                    Set<String> filledKeys) {
+                                    Set<String> filledKeys,
+                                    Map<String, BigDecimal> validValues) {
         String expected = field.rangeText();
 
         if (raw.isEmpty()) {
@@ -302,7 +332,50 @@ public final class TemplateParser {
             extraValues.put(field.key(), raw);
             return;
         }
+        validValues.put(field.key(), value);
         assignNumeric(request, field.key(), value);
+    }
+
+    /**
+     * 跨字段条件必填（发电模板）：消耗量 &gt; 0 时，该燃料的 NCV / CC / OF 三项必须存在。
+     *
+     * <p>本检查在「逐格校验」之后执行。只有<b>空单元格</b>才补 {@code import.required}；
+     * 已填但值非法（如 {@code abc}、{-1}）的字段已经由逐格校验报过自己的错误，
+     * 再补一条 required 只会给企业制造重复噪音。</p>
+     */
+    private static void appendConditionalRequired(ImportErrorCollector collector, int rowIndex,
+                                                  Map<String, Integer> columnIndexByKey,
+                                                  Set<String> filledKeys,
+                                                  Map<String, BigDecimal> validValues,
+                                                  Map<String, TemplateField> fieldsByKey) {
+        for (FuelGroup group : FUEL_GROUPS) {
+            BigDecimal consumption = validValues.get(group.fcKey());
+            if (consumption == null || consumption.compareTo(BigDecimal.ZERO) <= 0) {
+                // 与 PowerGenerationFormulaService.calculateFuelEmission() 一致：
+                // fc 为 null 或 0 时不要求其余三项
+                continue;
+            }
+            appendMissingRequired(collector, rowIndex, group.ncvKey(), columnIndexByKey,
+                    filledKeys, fieldsByKey);
+            appendMissingRequired(collector, rowIndex, group.ccKey(), columnIndexByKey,
+                    filledKeys, fieldsByKey);
+            appendMissingRequired(collector, rowIndex, group.ofKey(), columnIndexByKey,
+                    filledKeys, fieldsByKey);
+        }
+    }
+
+    private static void appendMissingRequired(ImportErrorCollector collector, int rowIndex,
+                                              String key,
+                                              Map<String, Integer> columnIndexByKey,
+                                              Set<String> filledKeys,
+                                              Map<String, TemplateField> fieldsByKey) {
+        if (filledKeys.contains(key)) {
+            return;
+        }
+        TemplateField field = fieldsByKey.get(key);
+        collector.add(rowIndex + 1, field.cnName(),
+                CellAddress.address(rowIndex, columnIndexByKey.get(key)),
+                CODE_REQUIRED, field.rangeText());
     }
 
     /**
@@ -397,9 +470,21 @@ public final class TemplateParser {
                 case "electricityEmissionFactor" -> powgen.setElectricityEmissionFactor(value);
                 default -> throw unknownColumn(key);
             }
-        } else if (request instanceof PowerGridCalculationRequest) {
-            // 电网模板的 9 个数值列在 Task 2 补齐；Task 1 的切片只闭合发电模板。
-            throw unknownColumn(key);
+        } else if (request instanceof PowerGridCalculationRequest powergrid) {
+            switch (key) {
+                case "gridEmissionFactor" -> powergrid.setGridEmissionFactor(value);
+                case "generationVolume" -> powergrid.setGenerationVolume(value);
+                case "importedElectricity" -> powergrid.setImportedElectricity(value);
+                case "exportedElectricity" -> powergrid.setExportedElectricity(value);
+                // soldElectricity 在 DTO 上没有任何校验注解（T-09-11 / Trap 11），
+                // 其 >= 0 的唯一防线是 registry 的 min = 0 走上面的通用 belowMin 分支。
+                case "soldElectricity" -> powergrid.setSoldElectricity(value);
+                case "recCapacity" -> powergrid.setRecCapacity(value);
+                case "recRecovery" -> powergrid.setRecRecovery(value);
+                case "repCapacity" -> powergrid.setRepCapacity(value);
+                case "repRecovery" -> powergrid.setRepRecovery(value);
+                default -> throw unknownColumn(key);
+            }
         } else {
             throw unknownColumn(key);
         }

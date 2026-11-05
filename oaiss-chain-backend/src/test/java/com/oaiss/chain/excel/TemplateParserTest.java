@@ -1,40 +1,59 @@
 package com.oaiss.chain.excel;
 
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.dto.ImportErrorItem;
 import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
+import com.oaiss.chain.dto.PowerGridCalculationRequest;
+import com.oaiss.chain.exception.CarbonException;
 import com.oaiss.chain.service.UnitConversionService;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * TemplateParser 切片基底：Task 1 先闭合「合法行、单格错误地址、表头乱序」三条端到端路径，
- * Task 2 在同一个文件上扩充电网、跨字段、量级与 51 行上限的完整矩阵。
+ * TemplateParser 完整校验矩阵。
+ *
+ * <p>本文件锁定四类契约：
+ * <ul>
+ *   <li>坐标：错误的 {@code cell} 必须地理上指向出错的那一格（复用 {@link CellAddress}）；</li>
+ *   <li>累积与上限：51 行全错 → 明细 50 条、真实总数 51、truncated；</li>
+ *   <li>解析期补位：跨字段条件必填、电网电量负值、10 列煤质参数的单位量级；</li>
+ *   <li>列名优先：表头乱序的文件解析结果必须与标准顺序逐字段相同。</li>
+ * </ul>
  */
 class TemplateParserTest {
 
     private static final UnitConversionService CONVERSION = new UnitConversionService();
 
-    // ==================== Task 1：端到端切片 ====================
+    // ==================== 合法路径 ====================
 
     @Test
-    @DisplayName("合法发电单行 → valid 且各字段读回原值")
+    @DisplayName("合法发电全字段行 → valid 且 27 个 DTO 字段逐项读回原值")
     void parse_validPowgenRow_returnsDtoWithoutErrors() {
         TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25,
                 List.of(validPowgenRow())));
@@ -46,14 +65,64 @@ class TemplateParserTest {
 
         PowerGenerationCalculationRequest request = assertInstanceOf(
                 PowerGenerationCalculationRequest.class, result.request());
-        assertEquals(0, new BigDecimal("10000").compareTo(request.getRawCoalFc()));
-        assertEquals(0, new BigDecimal("20908").compareTo(request.getRawCoalNcv()));
-        assertEquals(0, new BigDecimal("27.84").compareTo(request.getRawCoalCc()));
-        assertEquals(0, new BigDecimal("0.98").compareTo(request.getRawCoalOf()));
-        assertEquals(2024, request.getReportingYear());
+        assertDecimal("10000", request.getRawCoalFc());
+        assertDecimal("20908", request.getRawCoalNcv());
+        assertDecimal("27.84", request.getRawCoalCc());
+        assertDecimal("0.98", request.getRawCoalOf());
+        assertDecimal("500", request.getCleanedCoalFc());
+        assertDecimal("26344", request.getCleanedCoalNcv());
+        assertDecimal("26.1", request.getCleanedCoalCc());
+        assertDecimal("0.98", request.getCleanedCoalOf());
+        assertDecimal("300", request.getOtherWashedCoalFc());
+        assertDecimal("15000", request.getOtherWashedCoalNcv());
+        assertDecimal("20", request.getOtherWashedCoalCc());
+        assertDecimal("0.97", request.getOtherWashedCoalOf());
+        assertDecimal("200", request.getBriquetteFc());
+        assertDecimal("20000", request.getBriquetteNcv());
+        assertDecimal("28", request.getBriquetteCc());
+        assertDecimal("0.96", request.getBriquetteOf());
+        assertDecimal("100", request.getOtherCoalFc());
+        assertDecimal("18000", request.getOtherCoalNcv());
+        assertDecimal("25", request.getOtherCoalCc());
+        assertDecimal("0.95", request.getOtherCoalOf());
+        assertDecimal("120", request.getCarbonateConsumed());
+        assertDecimal("0.44", request.getDesulfEmissionFactor());
+        assertDecimal("0.95", request.getDesulfConversionRate());
+        assertDecimal("5000", request.getPurchasedElectricity());
+        assertDecimal("0.5810", request.getElectricityEmissionFactor());
+        assertEquals(Integer.valueOf(2024), request.getReportingYear());
         assertEquals("测试发电企业", request.getEnterpriseName());
-        assertEquals("45000", result.extraValues().get("outputQuantity"));
+        assertEquals("45000", result.extraValues().get("outputQuantity"),
+                "outputQuantity 不进 DTO，必须出现在 extraValues");
     }
+
+    @Test
+    @DisplayName("合法电网全字段行 → valid 且 11 个 DTO 字段逐项读回原值")
+    void parse_validPowergridRow_returnsDtoWithoutErrors() {
+        TemplateParseResult result = parseGrid(workbook(TemplateType.POWERGRID_9,
+                List.of(validGridRow())));
+
+        assertTrue(result.valid(), "合法行不应产生错误，实际: " + result.errors());
+        assertEquals(0, result.totalErrors());
+        assertEquals(1, result.rowCount());
+
+        PowerGridCalculationRequest request = assertInstanceOf(
+                PowerGridCalculationRequest.class, result.request());
+        assertDecimal("0.5810", request.getGridEmissionFactor());
+        assertDecimal("42000", request.getGenerationVolume());
+        assertDecimal("100", request.getImportedElectricity());
+        assertDecimal("200", request.getExportedElectricity());
+        assertDecimal("36000", request.getSoldElectricity());
+        assertDecimal("10", request.getRecCapacity());
+        assertDecimal("8", request.getRecRecovery());
+        assertDecimal("30", request.getRepCapacity());
+        assertDecimal("25", request.getRepRecovery());
+        assertEquals(Integer.valueOf(2024), request.getReportingYear());
+        assertEquals("测试电网企业", request.getEnterpriseName());
+        assertEquals("42000", result.extraValues().get("outputQuantity"));
+    }
+
+    // ==================== 单格错误 ====================
 
     @Test
     @DisplayName("数值格改成 abc → 恰好 1 条 import.notNumber，cell 指向该格")
@@ -73,7 +142,326 @@ class TemplateParserTest {
     }
 
     @Test
-    @DisplayName("表头两列对调 → 两列仍按列名读回各自原值（按表头映射取值，而非按位置）")
+    @DisplayName("核算年份填 2024.5 → import.notInteger")
+    void parse_reportingYearWithFraction_reportsNotInteger() {
+        Map<String, String> data = row("reportingYear", "2024.5", "enterpriseName", "测试发电企业");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        assertEquals("import.notInteger", result.errors().get(0).errorCode());
+        assertEquals("Z4", result.errors().get(0).cell());
+    }
+
+    @Test
+    @DisplayName("核算年份填 abcd → import.notNumber")
+    void parse_reportingYearNotNumeric_reportsNotNumber() {
+        Map<String, String> data = row("reportingYear", "abcd", "enterpriseName", "测试发电企业");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        assertEquals("import.notNumber", result.errors().get(0).errorCode());
+        assertEquals("Z4", result.errors().get(0).cell());
+    }
+
+    @Test
+    @DisplayName("rawCoalOf = 1.5 → import.aboveMax，expected 为 0 ~ 1")
+    void parse_carbonOxidationRateAboveMax_reportsAboveMax() {
+        Map<String, String> data = validPowgenRow();
+        data.put("rawCoalOf", "1.5");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = result.errors().get(0);
+        assertEquals("import.aboveMax", error.errorCode());
+        assertEquals("D4", error.cell());
+        assertEquals("0 ~ 1", error.expected());
+    }
+
+    @Test
+    @DisplayName("reportingYear 为空 → import.required，cell 为 Z4")
+    void parse_missingReportingYear_reportsRequired() {
+        Map<String, String> data = row("enterpriseName", "测试发电企业");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        assertEquals("import.required", result.errors().get(0).errorCode());
+        assertEquals("Z4", result.errors().get(0).cell());
+    }
+
+    @Test
+    @DisplayName("enterpriseName 为空 → import.required，cell 为 AA4")
+    void parse_missingEnterpriseName_reportsRequired() {
+        Map<String, String> data = row("reportingYear", "2024");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        assertEquals("import.required", result.errors().get(0).errorCode());
+        assertEquals("AA4", result.errors().get(0).cell());
+    }
+
+    @Test
+    @DisplayName("enterpriseName 填数字文本 → 按文本接受，不报 notNumber")
+    void parse_numericTextInEnterpriseName_acceptedAsText() {
+        Map<String, String> data = row("reportingYear", "2024", "enterpriseName", "12345");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertTrue(result.valid(), "文本列不应做数值解析，实际: " + result.errors());
+        PowerGenerationCalculationRequest request = assertInstanceOf(
+                PowerGenerationCalculationRequest.class, result.request());
+        assertEquals("12345", request.getEnterpriseName());
+    }
+
+    // ==================== 跨字段条件必填 ====================
+
+    @Test
+    @DisplayName("消耗量 > 0 而 NCV/CC/OF 全空 → 恰好 3 条 required，三个 cell 互不相同")
+    void parse_positiveConsumptionWithMissingThreeFields_reportsThreeRequired() {
+        Map<String, String> data = row("rawCoalFc", "100",
+                "reportingYear", "2024", "enterpriseName", "测试发电企业");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(3, result.errors().size(), "三条必填缺失应各报一条，实际: " + result.errors());
+        assertEquals(3, result.totalErrors());
+        assertTrue(result.errors().stream()
+                        .allMatch(error -> "import.required".equals(error.errorCode())),
+                "三条都必须是 import.required");
+        Set<String> cells = result.errors().stream()
+                .map(ImportErrorItem::cell)
+                .collect(Collectors.toSet());
+        assertEquals(Set.of("B4", "C4", "D4"), cells, "三个缺失格必须各有一个独立地址");
+    }
+
+    @Test
+    @DisplayName("消耗量 = 0 而 NCV/CC/OF 全空 → 0 条错误（与公式语义一致）")
+    void parse_zeroConsumptionWithMissingThreeFields_noErrors() {
+        Map<String, String> data = row("rawCoalFc", "0",
+                "reportingYear", "2024", "enterpriseName", "测试发电企业");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertTrue(result.valid(), "消耗量为 0 时不要求其余三项，实际: " + result.errors());
+        assertEquals(0, result.totalErrors());
+    }
+
+    // ==================== 电网电量负值（DTO 缺注解的补位） ====================
+
+    @Test
+    @DisplayName("电网 soldElectricity = -5 → import.belowMin（DTO 缺 @DecimalMin，此层是唯一防线）")
+    void parse_gridSoldElectricityNegative_reportsBelowMin() {
+        Map<String, String> data = row("gridEmissionFactor", "0.5810",
+                "soldElectricity", "-5",
+                "reportingYear", "2024", "enterpriseName", "测试电网企业");
+
+        TemplateParseResult result = parseGrid(workbook(TemplateType.POWERGRID_9, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = result.errors().get(0);
+        assertEquals("import.belowMin", error.errorCode());
+        assertEquals("E4", error.cell());
+        assertEquals(">= 0", error.expected());
+        PowerGridCalculationRequest request = assertInstanceOf(
+                PowerGridCalculationRequest.class, result.request());
+        assertNull(request.getSoldElectricity(), "负值不得进入 DTO");
+    }
+
+    // ==================== 行数、空行与上限 ====================
+
+    @Test
+    @DisplayName("数据行之间夹整行空白 → 跳过且不计错误、不计行数")
+    void parse_blankRowsBetweenData_skippedAndNotCounted() {
+        // List.of 拒绝 null，整行缺失必须用 Arrays.asList 表达
+        List<Map<String, String>> rows = Arrays.asList(
+                validGridRow(), null, new LinkedHashMap<>(), validGridRow());
+
+        TemplateParseResult result = parseGrid(workbook(TemplateType.POWERGRID_9, rows));
+
+        assertTrue(result.valid(), "空白行不应产生错误，实际: " + result.errors());
+        assertEquals(2, result.rowCount(), "只计两个非空数据行");
+    }
+
+    @Test
+    @DisplayName("数据区没有任何行 → 1 条 import.noDataRows，row 为数据起始行")
+    void parse_noDataRows_reportsNoDataRows() {
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of()));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = result.errors().get(0);
+        assertEquals("import.noDataRows", error.errorCode());
+        assertEquals(4, error.row());
+        assertEquals(0, result.rowCount());
+        assertFalse(result.valid());
+    }
+
+    @Test
+    @DisplayName("51 行全错 → 明细 50 条、总数 51、truncated 为 true")
+    void parse_fiftyOneInvalidRows_truncatesAt50() {
+        List<Map<String, String>> rows = new ArrayList<>();
+        for (int i = 0; i < 51; i++) {
+            rows.add(row("rawCoalFc", "abc",
+                    "reportingYear", "2024", "enterpriseName", "测试企业" + i));
+        }
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, rows));
+
+        assertEquals(50, result.errors().size(), "明细必须封顶 50 条");
+        assertEquals(51, result.totalErrors(), "真实总数不被上限截断");
+        assertTrue(result.truncated());
+        assertEquals(51, result.rowCount());
+        assertFalse(result.valid());
+    }
+
+    @Test
+    @DisplayName("数据行超过 5000 → 抛 3003（文件级错误走异常，不进错误清单）")
+    void parse_moreThan5000Rows_throwsDataFormatError() {
+        List<Map<String, String>> rows = new ArrayList<>();
+        for (int i = 0; i < 5001; i++) {
+            rows.add(row("reportingYear", "2024", "enterpriseName", "测试企业"));
+        }
+        byte[] bytes = workbook(TemplateType.POWGEN_25, rows);
+
+        CarbonException exception = assertThrows(CarbonException.class,
+                () -> parsePowgen(bytes));
+
+        assertEquals(ErrorCode.DATA_FORMAT_ERROR, exception.getCode().intValue());
+        assertTrue(exception.getMessage().contains("5000"),
+                "消息必须写明 5000 行上限，实际: " + exception.getMessage());
+    }
+
+    // ==================== 配额参数 outputQuantity ====================
+
+    @Test
+    @DisplayName("outputQuantity 为负数 → import.belowMin，且不写入 extraValues")
+    void parse_outputQuantityNegative_reportsBelowMin() {
+        Map<String, String> data = row("reportingYear", "2024", "enterpriseName", "测试发电企业",
+                "outputQuantity", "-1");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        assertEquals("import.belowMin", result.errors().get(0).errorCode());
+        assertEquals("AB4", result.errors().get(0).cell());
+        assertFalse(result.extraValues().containsKey("outputQuantity"),
+                "非法值不得进入 extraValues");
+    }
+
+    @Test
+    @DisplayName("outputQuantity 填 abc → import.notNumber")
+    void parse_outputQuantityNotNumeric_reportsNotNumber() {
+        Map<String, String> data = row("reportingYear", "2024", "enterpriseName", "测试发电企业",
+                "outputQuantity", "abc");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        assertEquals("import.notNumber", result.errors().get(0).errorCode());
+        assertEquals("AB4", result.errors().get(0).cell());
+    }
+
+    // ==================== 量级自洽矩阵（BLOCKER 2） ====================
+
+    @Test
+    @DisplayName("NCV 把 GJ/t 当 kJ/kg 填（20.908）→ 1 条量级错误，且不赋值")
+    void parse_ncvFilledAsGjPerT_reportsMagnitudeOutOfRange() {
+        Map<String, String> data = validFuelGroup("rawCoal");
+        data.put("rawCoalNcv", "20.908");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = result.errors().get(0);
+        assertEquals("import.magnitudeOutOfRange", error.errorCode());
+        assertEquals("B4", error.cell());
+        assertTrue(error.expected().contains("kJ/kg"),
+                "expected 必须用模板口径（kJ/kg），实际: " + error.expected());
+        PowerGenerationCalculationRequest request = assertInstanceOf(
+                PowerGenerationCalculationRequest.class, result.request());
+        assertNull(request.getRawCoalNcv(), "量级越界时该字段不得赋值");
+    }
+
+    @Test
+    @DisplayName("CC 把 tC/GJ 当 tC/TJ 填（0.02784）→ 1 条量级错误，expected 含 tC/TJ")
+    void parse_ccFilledAsTcPerGj_reportsMagnitudeOutOfRange() {
+        Map<String, String> data = validFuelGroup("rawCoal");
+        data.put("rawCoalCc", "0.02784");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = result.errors().get(0);
+        assertEquals("import.magnitudeOutOfRange", error.errorCode());
+        assertEquals("C4", error.cell());
+        assertTrue(error.expected().contains("tC/TJ"),
+                "expected 必须用模板口径（tC/TJ），实际: " + error.expected());
+        PowerGenerationCalculationRequest request = assertInstanceOf(
+                PowerGenerationCalculationRequest.class, result.request());
+        assertNull(request.getRawCoalCc(), "量级越界时该字段不得赋值");
+    }
+
+    @Test
+    @DisplayName("正常量级（20908 / 27.84）不被误杀")
+    void parse_normalMagnitudes_noErrors() {
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25,
+                List.of(validFuelGroup("rawCoal"))));
+
+        assertTrue(result.valid(), "正常量级不应报错，实际: " + result.errors());
+    }
+
+    @Test
+    @DisplayName("闭区间边界（5000 / 40000 kJ/kg、12 / 45 tC/TJ）→ 0 条错误")
+    void parse_closedIntervalBoundaries_noErrors() {
+        List<Map<String, String>> rows = List.of(
+                fuelRow("rawCoal", "10000", "5000", "27.84", "0.98"),
+                fuelRow("rawCoal", "10000", "40000", "27.84", "0.98"),
+                fuelRow("rawCoal", "10000", "20908", "12", "0.98"),
+                fuelRow("rawCoal", "10000", "20908", "45", "0.98"));
+
+        for (Map<String, String> row : rows) {
+            TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(row)));
+            assertTrue(result.valid(), "边界值必须包含在窗口内，实际: " + result.errors());
+        }
+    }
+
+    @ParameterizedTest(name = "{1} = {2} → 量级错误 @ {3}")
+    @MethodSource("coalMagnitudeOutOfRangeCases")
+    @DisplayName("五组燃料各覆盖一次量级错误方向（证明 10 列全在范围内）")
+    void parse_eachFuelGroupMagnitudeOutOfRange_reportsErrorAtExactCell(
+            String prefix, String badKey, String badValue, String expectedCell) {
+        Map<String, String> data = validFuelGroup(prefix);
+        data.put(badKey, badValue);
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), badKey + " 应只报一条错误，实际: " + result.errors());
+        ImportErrorItem error = result.errors().get(0);
+        assertEquals("import.magnitudeOutOfRange", error.errorCode(), badKey);
+        assertEquals(expectedCell, error.cell(), badKey);
+        assertTrue(error.expected().contains(badKey.endsWith("Ncv") ? "kJ/kg" : "tC/TJ"),
+                badKey + " 的 expected 单位错误: " + error.expected());
+    }
+
+    @Test
+    @DisplayName("负值同时越量级（-1）→ 只报 import.belowMin，不报 magnitudeOutOfRange")
+    void parse_negativeValuePrefersBelowMinOverMagnitude() {
+        Map<String, String> data = validFuelGroup("rawCoal");
+        data.put("rawCoalNcv", "-1");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "负值只应报一条更明确的 belowMin，实际: " + result.errors());
+        assertEquals("import.belowMin", result.errors().get(0).errorCode());
+    }
+
+    // ==================== 列名优先（BLOCKER 1 方案 b） ====================
+
+    @Test
+    @DisplayName("表头两列对调 → 两列仍按列名读回各自原值")
     void parse_swappedColumns_readsValuesByHeaderMapping() {
         List<String> headers = new ArrayList<>(TemplateFieldRegistry.keysInOrder(TemplateType.POWGEN_25));
         Collections.swap(headers, 0, 1);
@@ -84,30 +472,72 @@ class TemplateParserTest {
         assertTrue(result.valid(), "表头乱序不应影响解析，实际: " + result.errors());
         PowerGenerationCalculationRequest request = assertInstanceOf(
                 PowerGenerationCalculationRequest.class, result.request());
-        assertEquals(0, new BigDecimal("10000").compareTo(request.getRawCoalFc()),
-                "rawCoalFc 必须仍取原煤消耗量列的值");
-        assertEquals(0, new BigDecimal("20908").compareTo(request.getRawCoalNcv()),
-                "rawCoalNcv 必须仍取原煤低位发热量列的值");
+        assertDecimal("10000", request.getRawCoalFc());
+        assertDecimal("20908", request.getRawCoalNcv());
     }
 
     @Test
-    @DisplayName("NCV 把 GJ/t 当 kJ/kg 填（20.908）→ 1 条 import.magnitudeOutOfRange，且不赋值")
-    void parse_ncvFilledAsGjPerT_reportsMagnitudeOutOfRange() {
-        Map<String, String> data = validPowgenRow();
-        data.put("rawCoalNcv", "20.908");
+    @DisplayName("三列连表头带数据整体交换 → 三个 getter 与标准顺序逐字相等")
+    void parse_swappedThreeColumns_readsValuesByHeaderMapping() {
+        List<String> headers = new ArrayList<>(TemplateFieldRegistry.keysInOrder(TemplateType.POWGEN_25));
+        Collections.swap(headers, 0, 1);
+        Collections.swap(headers, 1, 2);
 
-        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+        TemplateParseResult result = parsePowgen(workbookWithHeaders(headers,
+                List.of(validPowgenRow())));
 
-        assertEquals(1, result.errors().size(), "只应有一条量级错误，实际: " + result.errors());
-        ImportErrorItem error = result.errors().get(0);
-        assertEquals("import.magnitudeOutOfRange", error.errorCode());
-        assertEquals("B4", error.cell());
-        assertTrue(error.expected().contains("kJ/kg"),
-                "expected 必须用模板口径（kJ/kg），实际: " + error.expected());
-
+        assertTrue(result.valid(), "表头乱序不应影响解析，实际: " + result.errors());
         PowerGenerationCalculationRequest request = assertInstanceOf(
                 PowerGenerationCalculationRequest.class, result.request());
-        assertNull(request.getRawCoalNcv(), "量级越界时该字段不得赋值");
+        assertDecimal("10000", request.getRawCoalFc());
+        assertDecimal("20908", request.getRawCoalNcv());
+        assertDecimal("27.84", request.getRawCoalCc());
+    }
+
+    // ==================== 文件级异常 ====================
+
+    @Test
+    @DisplayName("空字节 / null → 抛 3003，不抛 NPE")
+    void parse_nullBytes_throwsDataFormatError() {
+        CarbonException empty = assertThrows(CarbonException.class,
+                () -> TemplateParser.parse(new byte[0], TemplateType.POWGEN_25, CONVERSION));
+        assertEquals(ErrorCode.DATA_FORMAT_ERROR, empty.getCode().intValue());
+
+        CarbonException nullBytes = assertThrows(CarbonException.class,
+                () -> TemplateParser.parse(null, TemplateType.POWGEN_25, CONVERSION));
+        assertEquals(ErrorCode.DATA_FORMAT_ERROR, nullBytes.getCode().intValue());
+    }
+
+    @Test
+    @DisplayName("表头缺一列 → 抛 3003，提示表头缺少列（调用顺序错误）")
+    void parse_headerMissingKey_throwsDataFormatError() {
+        List<String> headers = new ArrayList<>(TemplateFieldRegistry.keysInOrder(TemplateType.POWGEN_25));
+        headers.remove("rawCoalFc");
+
+        CarbonException exception = assertThrows(CarbonException.class,
+                () -> parsePowgen(workbookWithHeaders(headers, List.of(validPowgenRow()))));
+
+        assertEquals(ErrorCode.DATA_FORMAT_ERROR, exception.getCode().intValue());
+        assertTrue(exception.getMessage().contains("表头缺少列"),
+                "实际: " + exception.getMessage());
+    }
+
+    @Test
+    @DisplayName("workbook 无任何 sheet → 抛 3003")
+    void parse_workbookWithoutSheets_throwsDataFormatError() {
+        byte[] bytes = emptyWorkbook(false);
+
+        CarbonException exception = assertThrows(CarbonException.class, () -> parsePowgen(bytes));
+        assertEquals(ErrorCode.DATA_FORMAT_ERROR, exception.getCode().intValue());
+    }
+
+    @Test
+    @DisplayName("sheet 无 row0 → 抛 3003")
+    void parse_sheetWithoutHeaderRow_throwsDataFormatError() {
+        byte[] bytes = emptyWorkbook(true);
+
+        CarbonException exception = assertThrows(CarbonException.class, () -> parsePowgen(bytes));
+        assertEquals(ErrorCode.DATA_FORMAT_ERROR, exception.getCode().intValue());
     }
 
     @Test
@@ -125,10 +555,25 @@ class TemplateParserTest {
         assertEquals(0, result.totalErrors());
     }
 
+    // ==================== MethodSource ====================
+
+    static Stream<Arguments> coalMagnitudeOutOfRangeCases() {
+        return Stream.of(
+                Arguments.of("rawCoal", "rawCoalNcv", "20.908", "B4"),
+                Arguments.of("cleanedCoal", "cleanedCoalCc", "0.02784", "G4"),
+                Arguments.of("otherWashedCoal", "otherWashedCoalNcv", "20.908", "J4"),
+                Arguments.of("briquette", "briquetteCc", "0.02784", "O4"),
+                Arguments.of("otherCoal", "otherCoalNcv", "20.908", "R4"));
+    }
+
     // ==================== helpers ====================
 
     static TemplateParseResult parsePowgen(byte[] bytes) {
         return TemplateParser.parse(bytes, TemplateType.POWGEN_25, CONVERSION);
+    }
+
+    static TemplateParseResult parseGrid(byte[] bytes) {
+        return TemplateParser.parse(bytes, TemplateType.POWERGRID_9, CONVERSION);
     }
 
     static Map<String, String> validPowgenRow() {
@@ -141,6 +586,34 @@ class TemplateParserTest {
                 "carbonateConsumed", "120", "desulfEmissionFactor", "0.44", "desulfConversionRate", "0.95",
                 "purchasedElectricity", "5000", "electricityEmissionFactor", "0.5810",
                 "reportingYear", "2024", "enterpriseName", "测试发电企业", "outputQuantity", "45000");
+    }
+
+    static Map<String, String> validGridRow() {
+        return row(
+                "gridEmissionFactor", "0.5810", "generationVolume", "42000", "importedElectricity", "100",
+                "exportedElectricity", "200", "soldElectricity", "36000", "recCapacity", "10",
+                "recRecovery", "8", "repCapacity", "30", "repRecovery", "25",
+                "reportingYear", "2024", "enterpriseName", "测试电网企业", "outputQuantity", "42000");
+    }
+
+    static Map<String, String> validFuelGroup(String prefix) {
+        return switch (prefix) {
+            case "rawCoal" -> fuelRow(prefix, "10000", "20908", "27.84", "0.98");
+            case "cleanedCoal" -> fuelRow(prefix, "500", "26344", "26.1", "0.98");
+            case "otherWashedCoal" -> fuelRow(prefix, "300", "15000", "20", "0.97");
+            case "briquette" -> fuelRow(prefix, "200", "20000", "28", "0.96");
+            case "otherCoal" -> fuelRow(prefix, "100", "18000", "25", "0.95");
+            default -> throw new IllegalArgumentException("未知燃料组: " + prefix);
+        };
+    }
+
+    static Map<String, String> fuelRow(String prefix, String fc, String ncv, String cc, String of) {
+        Map<String, String> data = row("reportingYear", "2024", "enterpriseName", "测试发电企业");
+        data.put(prefix + "Fc", fc);
+        data.put(prefix + "Ncv", ncv);
+        data.put(prefix + "Cc", cc);
+        data.put(prefix + "Of", of);
+        return data;
     }
 
     static Map<String, String> row(String... pairs) {
@@ -191,5 +664,24 @@ class TemplateParserTest {
         } catch (IOException e) {
             throw new IllegalStateException("测试 workbook 构造失败", e);
         }
+    }
+
+    static byte[] emptyWorkbook(boolean withEmptySheet) {
+        try (XSSFWorkbook workbook = new XSSFWorkbook();
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            if (withEmptySheet) {
+                workbook.createSheet(TemplateGenerator.DATA_SHEET_NAME);
+            }
+            workbook.write(out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException("测试 workbook 构造失败", e);
+        }
+    }
+
+    private static void assertDecimal(String expected, BigDecimal actual) {
+        assertTrue(actual != null, "字段不应为 null，期望: " + expected);
+        assertEquals(0, new BigDecimal(expected).compareTo(actual),
+                "期望 " + expected + "，实际 " + actual);
     }
 }
