@@ -239,6 +239,28 @@ class TemplateParserTest {
     }
 
     @Test
+    @DisplayName("消耗量 > 0 而 NCV/CC/OF 显式填 0 → 3 条 required（0 不是有效因子）")
+    void parse_positiveConsumptionWithZeroThreeFields_reportsThreeRequired() {
+        // 量级检查刻意跳过 0（示例行用 0 表示未启用），所以「已填」不能只判非空：
+        // 否则「烧 100 吨煤、NCV=0」会通过全部校验并产出 0 燃烧排放的有效预览。
+        Map<String, String> data = row("rawCoalFc", "100",
+                "reportingYear", "2024", "enterpriseName", "测试发电企业",
+                "rawCoalNcv", "0", "rawCoalCc", "0", "rawCoalOf", "0");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(3, result.errors().size(), "三个 0 值因子应各报一条，实际: " + result.errors());
+        assertTrue(result.errors().stream()
+                        .allMatch(error -> "import.required".equals(error.errorCode())),
+                "0 在「消耗量 > 0」语境下等同缺值，必须是 import.required");
+        Set<String> cells = result.errors().stream()
+                .map(ImportErrorItem::cell)
+                .collect(Collectors.toSet());
+        assertEquals(Set.of("B4", "C4", "D4"), cells);
+        assertFalse(result.valid());
+    }
+
+    @Test
     @DisplayName("消耗量 = 0 而 NCV/CC/OF 全空 → 0 条错误（与公式语义一致）")
     void parse_zeroConsumptionWithMissingThreeFields_noErrors() {
         Map<String, String> data = row("rawCoalFc", "0",
@@ -274,16 +296,30 @@ class TemplateParserTest {
     // ==================== 行数、空行与上限 ====================
 
     @Test
-    @DisplayName("数据行之间夹整行空白 → 跳过且不计错误、不计行数")
-    void parse_blankRowsBetweenData_skippedAndNotCounted() {
+    @DisplayName("数据行前后夹整行空白 → 跳过且不计错误、不计行数")
+    void parse_blankRowsSurroundingData_skippedAndNotCounted() {
         // List.of 拒绝 null，整行缺失必须用 Arrays.asList 表达
         List<Map<String, String>> rows = Arrays.asList(
-                validGridRow(), null, new LinkedHashMap<>(), validGridRow());
+                null, new LinkedHashMap<>(), validGridRow(), null, new LinkedHashMap<>());
 
         TemplateParseResult result = parseGrid(workbook(TemplateType.POWERGRID_9, rows));
 
         assertTrue(result.valid(), "空白行不应产生错误，实际: " + result.errors());
-        assertEquals(2, result.rowCount(), "只计两个非空数据行");
+        assertEquals(1, result.rowCount(), "空白行不计入数据行数");
+    }
+
+    @Test
+    @DisplayName("两个非空数据行 → 文件级 3003（一份模板只承载一份报告）")
+    void parse_twoDataRows_throwsDataFormatError() {
+        List<Map<String, String>> rows = List.of(validGridRow(), validGridRow());
+        byte[] bytes = workbook(TemplateType.POWERGRID_9, rows);
+
+        CarbonException exception = assertThrows(CarbonException.class,
+                () -> parseGrid(bytes));
+
+        assertEquals(ErrorCode.DATA_FORMAT_ERROR, exception.getCode().intValue());
+        assertTrue(exception.getMessage().contains("一份报告"),
+                "消息必须说明只支持一份报告，实际: " + exception.getMessage());
     }
 
     @Test
@@ -300,28 +336,29 @@ class TemplateParserTest {
     }
 
     @Test
-    @DisplayName("51 行全错 → 明细 50 条、总数 51、truncated 为 true")
-    void parse_fiftyOneInvalidRows_truncatesAt50() {
-        List<Map<String, String>> rows = new ArrayList<>();
-        for (int i = 0; i < 51; i++) {
-            rows.add(row("rawCoalFc", "abc",
-                    "reportingYear", "2024", "enterpriseName", "测试企业" + i));
-        }
+    @DisplayName("单行多格全错 → 明细与总数一致，truncated 为 false")
+    void parse_singleRowManyErrors_notTruncated() {
+        // 一份模板只承载一行数据；50 条上限由 ImportErrorCollectorTest 独立覆盖，
+        // 这里只验证单行内多条错误不会被误判为截断。
+        Map<String, String> data = row("rawCoalFc", "abc",
+                "reportingYear", "不是年份", "enterpriseName", "");
 
-        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, rows));
+        TemplateParseResult result = parsePowgen(
+                workbook(TemplateType.POWGEN_25, List.of(data)));
 
-        assertEquals(50, result.errors().size(), "明细必须封顶 50 条");
-        assertEquals(51, result.totalErrors(), "真实总数不被上限截断");
-        assertTrue(result.truncated());
-        assertEquals(51, result.rowCount());
+        assertEquals(1, result.rowCount());
+        assertTrue(result.totalErrors() > 0, "必须有错误");
+        assertEquals(result.totalErrors(), result.errors().size(),
+                "单行错误数远低于 50，不应触发截断");
+        assertFalse(result.truncated());
         assertFalse(result.valid());
     }
 
     @Test
-    @DisplayName("数据行超过 5000 → 抛 3003（文件级错误走异常，不进错误清单）")
-    void parse_moreThan5000Rows_throwsDataFormatError() {
+    @DisplayName("数据行超过报告数上限 → 抛 3003（文件级错误走异常，不进错误清单）")
+    void parse_moreThanReportLimit_throwsDataFormatError() {
         List<Map<String, String>> rows = new ArrayList<>();
-        for (int i = 0; i < 5001; i++) {
+        for (int i = 0; i < 3; i++) {
             rows.add(row("reportingYear", "2024", "enterpriseName", "测试企业"));
         }
         byte[] bytes = workbook(TemplateType.POWGEN_25, rows);
@@ -330,8 +367,8 @@ class TemplateParserTest {
                 () -> parsePowgen(bytes));
 
         assertEquals(ErrorCode.DATA_FORMAT_ERROR, exception.getCode().intValue());
-        assertTrue(exception.getMessage().contains("5000"),
-                "消息必须写明 5000 行上限，实际: " + exception.getMessage());
+        assertTrue(exception.getMessage().contains("一份报告"),
+                "消息必须写明只支持一份报告，实际: " + exception.getMessage());
     }
 
     // ==================== 配额参数 outputQuantity ====================

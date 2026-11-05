@@ -46,8 +46,14 @@ import java.util.Set;
  */
 public final class TemplateParser {
 
-    /** 单次导入允许的最大非空数据行数。超出属文件级错误，走异常而非错误清单。 */
-    private static final int MAX_DATA_ROWS = 5000;
+    /**
+     * 一份模板承载的报告数上限。
+     *
+     * <p>模板一次只填一个核算期间，同企业同周期只能有一份报告（09-RESEARCH.md 已定稿）。
+     * 单行 DTO 在行循环外创建，允许多行会让后行静默覆盖前行，所以这里是硬性的 1。
+     * 它同时也是解析工作量的上界：第 2 个非空行就中止，比原先的 5000 行上限更强。</p>
+     */
+    private static final int MAX_REPORT_ROWS = 1;
 
     /** 错误码：必填缺失。 */
     private static final String CODE_REQUIRED = "import.required";
@@ -172,9 +178,14 @@ public final class TemplateParser {
                 }
 
                 rowCount++;
-                if (rowCount > MAX_DATA_ROWS) {
+                if (rowCount > MAX_REPORT_ROWS) {
+                    // 契约（09-RESEARCH.md 已定稿）：一份模板只承载一份报告，多行即报错。
+                    // 单行 DTO 在循环外创建，若继续解析，后行会静默覆盖前行，
+                    // 预览里最后只剩最后一行 —— 这比报错危险得多，因此这里直接拒绝整个文件。
+                    // 行号用 Excel 1-based，便于企业直接定位到多出来的那一行。
                     throw CarbonException.dataFormatError(
-                            "模板数据行数超过 " + MAX_DATA_ROWS + " 行上限，请拆分后分批导入。");
+                            "模板只支持一份报告，检出第 " + (r + 1) + " 行仍有多余数据；"
+                                    + "请只保留一行数据后重新导入。");
                 }
 
                 Set<String> filledKeys = new HashSet<>();
@@ -337,11 +348,16 @@ public final class TemplateParser {
     }
 
     /**
-     * 跨字段条件必填（发电模板）：消耗量 &gt; 0 时，该燃料的 NCV / CC / OF 三项必须存在。
+     * 跨字段条件必填（发电模板）：消耗量 &gt; 0 时，该燃料的 NCV / CC / OF 三项必须填正数。
      *
-     * <p>本检查在「逐格校验」之后执行。只有<b>空单元格</b>才补 {@code import.required}；
-     * 已填但值非法（如 {@code abc}、{-1}）的字段已经由逐格校验报过自己的错误，
-     * 再补一条 required 只会给企业制造重复噪音。</p>
+     * <p>本检查在「逐格校验」之后执行。补 {@code import.required} 的两种情况：
+     * <b>空单元格</b>，以及<b>显式填 0</b>。后者是必须单独处理的漏洞 —— 量级检查刻意
+     * 跳过 0（模板示例行用 0 表示该燃料未启用），若这里只认「非空」，那么
+     * 「消耗 10000 而 NCV=0」会通过全部校验并产出 0 燃烧排放的有效预览。
+     * 0 在「消耗量 &gt; 0」的语境下就是缺值，不是有效的因子。</p>
+     *
+     * <p>已填但值非法（如 {@code abc}、{-1}）的字段不在此重复报错：逐格校验已经报过
+     * 自己的 {@code notNumber} / {@code belowMin}，再补一条 required 只是噪音。</p>
      */
     private static void appendConditionalRequired(ImportErrorCollector collector, int rowIndex,
                                                   Map<String, Integer> columnIndexByKey,
@@ -356,11 +372,11 @@ public final class TemplateParser {
                 continue;
             }
             appendMissingRequired(collector, rowIndex, group.ncvKey(), columnIndexByKey,
-                    filledKeys, fieldsByKey);
+                    filledKeys, validValues, fieldsByKey);
             appendMissingRequired(collector, rowIndex, group.ccKey(), columnIndexByKey,
-                    filledKeys, fieldsByKey);
+                    filledKeys, validValues, fieldsByKey);
             appendMissingRequired(collector, rowIndex, group.ofKey(), columnIndexByKey,
-                    filledKeys, fieldsByKey);
+                    filledKeys, validValues, fieldsByKey);
         }
     }
 
@@ -368,9 +384,15 @@ public final class TemplateParser {
                                               String key,
                                               Map<String, Integer> columnIndexByKey,
                                               Set<String> filledKeys,
+                                              Map<String, BigDecimal> validValues,
                                               Map<String, TemplateField> fieldsByKey) {
         if (filledKeys.contains(key)) {
-            return;
+            BigDecimal value = validValues.get(key);
+            // 已填且值有效且非零 → 齐全；已填但值非法 → 逐格校验已报过，不重复；
+            // 已填但恰为 0 → 在「消耗量 > 0」语境下等同缺值，按 required 处理。
+            if (value == null || value.signum() != 0) {
+                return;
+            }
         }
         TemplateField field = fieldsByKey.get(key);
         collector.add(rowIndex + 1, field.cnName(),

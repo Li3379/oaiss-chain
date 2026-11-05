@@ -167,6 +167,28 @@ function createBusinessApiError<T>(response: AxiosResponse<ApiResponse<T>>): Bus
   return error
 }
 
+/**
+ * 二进制请求失败时，后端仍会返回 JSON 错误信封，但 axios 按 responseType 把它包成了 Blob。
+ * 不解包的话 `data?.message` 永远是 undefined，所有 blob 调用都只能显示通用「服务器错误」，
+ * 后端给的具体原因（如「模板只支持一份报告」）全部丢失。
+ *
+ * <p>解析失败一律回退到 null —— 错误提示不该因为响应体不是 JSON 而再抛一次异常。</p>
+ */
+async function unwrapBlobErrorPayload(
+  response: AxiosResponse<ApiResponse<null>>,
+): Promise<ApiResponse<null> | undefined> {
+  const body = response.data as unknown
+  if (typeof Blob === 'undefined' || !(body instanceof Blob)) {
+    return body as ApiResponse<null> | undefined
+  }
+  try {
+    const text = await body.text()
+    return text ? (JSON.parse(text) as ApiResponse<null>) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 let lastShownErrorMessage = ''
 let lastShownErrorTime = 0
 const ERROR_DEDUP_INTERVAL_MS = 2000
@@ -228,7 +250,8 @@ request.interceptors.response.use(
     }
 
     if (error.response) {
-      const { status, data } = error.response as AxiosResponse<ApiResponse<null>>
+      const { status } = error.response as AxiosResponse<ApiResponse<null>>
+      const data = await unwrapBlobErrorPayload(error.response)
       let msg = composeErrorMessage(data?.message, data?.data) || SERVER_ERROR_MESSAGE
       if (status === 502 || status === 503 || status === 504) {
         msg = '服务响应超时或正在启动中，请稍后刷新重试'

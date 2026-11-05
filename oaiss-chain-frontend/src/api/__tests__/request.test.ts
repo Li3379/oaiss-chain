@@ -87,6 +87,37 @@ describe('request response interceptor', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
+  it('reads the JSON envelope out of a Blob error body so the backend message survives', async () => {
+    // 二进制请求失败时 axios 把 JSON 错误信封也包成 Blob。不解包就只能弹通用「服务器错误」，
+    // 后端给出的具体原因（如「模板只支持一份报告」）会全部丢失。
+    const handler = getResponseRejectedHandler()
+    const body = new Blob([
+      JSON.stringify({ code: 3003, message: '模板只支持一份报告，检出第 5 行仍有多余数据', data: null }),
+    ])
+    const error = {
+      config: { responseType: 'blob' },
+      response: { status: 400, data: body },
+    }
+
+    await expect(handler(error)).rejects.toBe(error)
+
+    expect(ElMessage.error).toHaveBeenCalledWith(
+      expect.stringContaining('模板只支持一份报告'),
+    )
+  })
+
+  it('falls back to the generic message when a blob error body is not JSON', async () => {
+    const handler = getResponseRejectedHandler()
+    const error = {
+      config: { responseType: 'blob' },
+      response: { status: 500, data: new Blob(['<html>oops</html>']) },
+    }
+
+    await expect(handler(error)).rejects.toBe(error)
+
+    expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('Server error'))
+  })
+
   it('still shows business error toasts by default', async () => {
     const handler = getResponseFulfilledHandler()
     const response = {
