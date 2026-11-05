@@ -73,6 +73,20 @@ describe('request response interceptor', () => {
     expect(ElMessage.error).not.toHaveBeenCalled()
   })
 
+  it('returns the raw Blob for blob responses instead of treating it as an envelope', () => {
+    const handler = getResponseFulfilledHandler()
+    const blob = new Blob(['x'])
+    const response = {
+      data: blob,
+      config: { responseType: 'blob' },
+    } as AxiosResponse
+
+    const result = handler(response)
+
+    expect(result).toBe(blob)
+    expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
   it('still shows business error toasts by default', async () => {
     const handler = getResponseFulfilledHandler()
     const response = {

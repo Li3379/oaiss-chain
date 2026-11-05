@@ -186,6 +186,10 @@ function showDeduplicatedError(msg: string | null | undefined): void {
 // axios 类型要求 fulfilled 返回 AxiosResponse，此处显式 any 保留既有调用体验。
 request.interceptors.response.use(
   (response: AxiosResponse): any => {
+    // 二进制响应没有 ApiResponse 信封：Blob 上 `.code` 是 undefined，
+    // 若继续走下面的解构，会落进 reject 分支（模板下载永远失败）。
+    // api/file.ts 的 downloadFile 因非测试零调用从未暴露此缺陷，本行同时修好它。
+    if (response.config?.responseType === 'blob') return response.data
     const { code, message, data } = response.data as ApiResponse<unknown>
     if (SUCCESS_CODES.includes(code)) {
       // Transform Spring Data Page responses into the frontend paging shape.
