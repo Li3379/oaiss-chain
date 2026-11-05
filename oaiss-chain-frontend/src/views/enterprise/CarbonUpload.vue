@@ -11,6 +11,7 @@
  *   4. 历史填报报告列表：分页展示草稿、待初审、审核通过、已驳回、已上链状态
  *   5. 报告详情抽屉：穿透查看核算因数、上传材料、存证状态（不展示哈希）
  *   6. AI 减排诊断分析弹窗：调用 Copilot 大模型生成报告诊断与减排建议
+ *   7. 模板驱动填报的「导出模板」下拉（发电 25 参 / 电网 9 参）与「导入数据」预览弹窗
  * 【对应后端 Controller & API】：
  *   - CarbonController:
  *     * GET    /api/v1/carbon/my-reports          -> getMyReports() 查询历史报告
@@ -18,6 +19,8 @@
  *     * POST   /api/v1/carbon/reports/{id}/submit -> submitReport() 提交报告进入初审
  *     * DELETE /api/v1/carbon/reports/{id}        -> deleteReport() 删除草稿
  *     * GET    /api/v1/carbon/reports/{id}        -> getReport() 获取报告详情
+ *     * GET    /carbon/templates/{type}           -> downloadTemplate() 下载国标模板
+ *     * POST   /carbon/reports/import             -> importTemplate() 导入并预览排放量
  *   - DigitalSignatureController:
  *     * GET    /api/v1/signature/keypair          -> getKeyPair() 查询RSA密钥状态
  *   - FileController:

@@ -56,12 +56,13 @@ import java.nio.charset.StandardCharsets;
  * 【服务角色】：企业用户 (ENTERPRISE)、核查员 (REVIEWER)、系统管理员 (ADMIN)、监管机构 (THIRD_PARTY)
  * 【对应前端页面与路由】：
  *   - 企业端填报: views/enterprise/CarbonUpload.vue -> 路由: /enterprise/carbon/upload
+ *     （含模板导出/导入：下载国标模板、上传填好的 xlsx 并预览排放量）
  *   - 国标公式计算器: views/enterprise/CarbonFormulaCalculator.vue -> 路由: /enterprise/carbon-formula
  *   - 核查员初审列表: views/auditor/AuditList.vue -> 路由: /auditor/audit/list
  *   - 管理员终审上链: views/admin/VerifyList.vue -> 路由: /admin/verify/list
  *   - 管理员报告监管: views/admin/SystemCarbon.vue -> 路由: /admin/system/carbon
  *   - 监管看板穿透审计: views/third-party/Monitor.vue -> 路由: /third-party/monitor
- * 【调用前端 API 模块】：src/api/carbon.ts, src/api/carbonFormula.ts
+ * 【调用前端 API 模块】：src/api/carbon.ts, src/api/carbonFormula.ts, src/api/carbonTemplate.ts
  * ==============================================================================
  */
 @RestController
