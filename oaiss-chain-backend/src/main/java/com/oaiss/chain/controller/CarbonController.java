@@ -368,6 +368,48 @@ public class CarbonController {
     }
 
     /**
+     * 【业务功能】：导入并预览 GB/T 32150 碳核算填报模板（系统按表头自动识别发电/电网）
+     * 【对应前端页面】：views/enterprise/CarbonUpload.vue (/enterprise/carbon/upload)
+     * 【对应前端API】：api/carbonTemplate.ts -> importTemplate()
+     * 【可见UI操作】：点击「导入数据」选择填好的 xlsx，页面展示逐单元格错误或排放量预览
+     * <p>
+     * {@code valid=false}（模板能被识别但内容需修正）仍是 HTTP 200：
+     * 它是业务结果，不是请求错误，前端可直接渲染 {@code errors} 清单。
+     * <p>
+     * {@code recordParams = false}：{@code MultipartFile} 无法被审计切面序列化，
+     * 强行记录只会得到空串；文件名/类型/行数/错误数由 {@code CarbonTemplateService} 日志承担。
+     * <p>
+     * <b>本端点不加 {@code @DataIsolation}：预览不读库、不写库。</b>
+     */
+    @AuditLog(module = "碳核算管理", action = "IMPORT_CARBON_TEMPLATE",
+            recordParams = false, description = "导入碳核算填报模板")
+    @PostMapping(value = "/reports/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(
+            summary = "Import carbon template",
+            description = "Parse and validate an uploaded template, returning a preview with computed emissions.",
+            security = @SecurityRequirement(name = "Bearer Authentication")
+    )
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "200",
+                    description = "Preview returned (valid=false when cells need correction)",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = TemplatePreviewResponse.class))
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "400",
+                    description = "File type or size rejected"
+            )
+    })
+    @PreAuthorize("hasRole('ENTERPRISE')")
+    public ApiResponse<TemplatePreviewResponse> importTemplate(
+            @Parameter(description = "填报模板文件（.xlsx）", required = true)
+            @RequestPart("file") MultipartFile file) {
+        TemplatePreviewResponse preview = carbonTemplateService.importAndPreview(file);
+        return ApiResponse.success(preview, preview.isValid() ? "模板解析成功" : "模板存在待修正项");
+    }
+
+    /**
      * 【业务功能】：下载 GB/T 32150 碳核算填报模板（发电 25 参 / 电网 9 参）
      * 【对应前端页面】：views/enterprise/CarbonUpload.vue (/enterprise/carbon/upload)
      * 【对应前端API】：api/carbonTemplate.ts -> downloadTemplate()

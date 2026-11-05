@@ -1,5 +1,13 @@
 package com.oaiss.chain.controller;
 
+import com.oaiss.chain.constant.ErrorCode;
+import com.oaiss.chain.dto.ImportErrorItem;
+import com.oaiss.chain.dto.TemplatePreviewResponse;
+import com.oaiss.chain.exception.BusinessException;
+import com.oaiss.chain.constant.ErrorCode;
+import com.oaiss.chain.dto.ImportErrorItem;
+import com.oaiss.chain.dto.TemplatePreviewResponse;
+import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.exception.CarbonException;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.service.CarbonService;
@@ -13,12 +21,20 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -106,5 +122,81 @@ class CarbonTemplateControllerTest {
         mockMvc.perform(get("/carbon/templates/UNKNOWN"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(3003));
+    }
+
+    // ==================== Import Template Tests ====================
+
+    @Test
+    @DisplayName("导入模板成功-valid=true 返回可落库预览")
+    void importTemplate_validPreview_returnsSuccessEnvelope() throws Exception {
+        TemplatePreviewResponse preview = TemplatePreviewResponse.builder()
+                .valid(true)
+                .templateType("POWGEN_25")
+                .rowCount(2)
+                .totalEmission(new BigDecimal("1234.5000"))
+                .errors(List.of())
+                .totalErrors(0)
+                .truncated(false)
+                .emissionData("{\"scope1\":[],\"scope2\":{\"activity_data\":0}}")
+                .suggestedMeta(Map.of("accountingPeriod", "2024-Q4", "reportingYear", 2024))
+                .netElectricityNegative(false)
+                .build();
+        when(carbonTemplateService.importAndPreview(any())).thenReturn(preview);
+
+        mockMvc.perform(multipart("/carbon/reports/import").file(xlsxFile()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.message").value("模板解析成功"))
+                .andExpect(jsonPath("$.data.valid").value(true))
+                .andExpect(jsonPath("$.data.templateType").value("POWGEN_25"))
+                .andExpect(jsonPath("$.data.totalEmission").value(1234.5000))
+                .andExpect(jsonPath("$.data.emissionData").isNotEmpty())
+                .andExpect(jsonPath("$.data.suggestedMeta").isNotEmpty());
+
+        verify(carbonTemplateService).importAndPreview(any());
+    }
+
+    @Test
+    @DisplayName("导入模板-valid=false 仍是 200，错误五要素完整")
+    void importTemplate_invalidPreview_returnsHttp200WithErrors() throws Exception {
+        TemplatePreviewResponse preview = TemplatePreviewResponse.builder()
+                .valid(false)
+                .templateType("POWGEN_25")
+                .rowCount(1)
+                .errors(List.of(new ImportErrorItem(5, "rawCoalFc", "C5",
+                        "import.notNumber", ">= 0", List.of("abc"))))
+                .totalErrors(1)
+                .truncated(false)
+                .build();
+        when(carbonTemplateService.importAndPreview(any())).thenReturn(preview);
+
+        mockMvc.perform(multipart("/carbon/reports/import").file(xlsxFile()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.message").value("模板存在待修正项"))
+                .andExpect(jsonPath("$.data.valid").value(false))
+                .andExpect(jsonPath("$.data.errors").isArray())
+                .andExpect(jsonPath("$.data.errors[0].row").value(5))
+                .andExpect(jsonPath("$.data.errors[0].column").value("rawCoalFc"))
+                .andExpect(jsonPath("$.data.errors[0].cell").value("C5"))
+                .andExpect(jsonPath("$.data.errors[0].errorCode").value("import.notNumber"))
+                .andExpect(jsonPath("$.data.errors[0].expected").value(">= 0"))
+                .andExpect(jsonPath("$.data.emissionData").value(nullValue()));
+    }
+
+    @Test
+    @DisplayName("导入模板失败-文件类型被拒返回 1011")
+    void importTemplate_fileTypeRejected_returns1011() throws Exception {
+        when(carbonTemplateService.importAndPreview(any()))
+                .thenThrow(new BusinessException(ErrorCode.FILE_TYPE_NOT_SUPPORTED, "仅支持 .xlsx"));
+
+        mockMvc.perform(multipart("/carbon/reports/import").file(xlsxFile()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1011));
+    }
+
+    private MockMultipartFile xlsxFile() {
+        return new MockMultipartFile("file", "t.xlsx", XLSX_MIME,
+                new byte[]{0x50, 0x4B, 0x03, 0x04});
     }
 }
