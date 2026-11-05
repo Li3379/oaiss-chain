@@ -243,8 +243,8 @@ public class AdminController {
         java.util.Map<String, Object> config = new java.util.HashMap<>();
         config.put("systemName", "OAISS CHAIN 双碳链动系统");
         config.put("version", "1.0.0");
-        // 与 spring.servlet.multipart.max-file-size(100MB) 保持一致，避免配置页展示值与真实上限不符
-        config.put("maxUploadSize", "100MB");
+        // 与 spring.servlet.multipart.max-file-size(50MB) 保持一致，避免配置页展示值与真实上限不符
+        config.put("maxUploadSize", "50MB");
         config.put("sessionTimeout", 3600);
         config.put("enableCaptcha", true);
         config.put("enableBlockChain", true);

@@ -40,6 +40,14 @@ spring:
     serialization:
       write-dates-as-timestamps: false
 
+  # 上传体量上限：这对键控制的是 Spring MVC multipart 的解析上限，
+  # 与 minio.max-file-size（对象存储自身的限制）是不同层，二者互不覆盖。
+  # 取 50MB 与前端 api/file.ts 的附件预检对齐；模板导入的 5MB 上限由应用层 ImportFileGuard 单独执行（09-03）。
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 55MB
+
   # Redis Configuration
   data:
     redis:
