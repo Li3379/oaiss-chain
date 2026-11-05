@@ -147,7 +147,7 @@ watch(tradeId, () => { void loadTrade() }, { immediate: true })
         <div class="detail-body">
           <span v-if="reportId" class="report-link">
             <span>#{{ reportId }}</span>
-            <router-link :to="'/enterprise/carbon/upload'">{{ t('tradeDetail.reportLink') }}</router-link>
+            <router-link :to="`/enterprise/carbon/reports/${reportId}`">{{ t('tradeDetail.reportLink') }}</router-link>
           </span>
           <span v-else>-</span>
         </div>
