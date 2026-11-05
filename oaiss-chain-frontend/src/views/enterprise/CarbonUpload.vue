@@ -388,7 +388,10 @@ const onImportFile = async (file: File) => {
     importPreview.value = await importTemplate(file)
     importDialogVisible.value = true
   } catch {
-    ElMessage.error(t('carbonTemplate.importFailed'))
+    // 失败提示由 request.ts 响应拦截器统一弹出：它拿到的是后端原文
+    // （如「模板只支持一份报告，检出第 5 行仍有多余数据」）。
+    // 这里再弹一条通用「请检查文件格式与大小」只会盖掉那条更准确的信息，
+    // 而且在多行被拒时那句话本身是错的 —— 格式和大小都没有问题。
   } finally {
     importing.value = false
   }
