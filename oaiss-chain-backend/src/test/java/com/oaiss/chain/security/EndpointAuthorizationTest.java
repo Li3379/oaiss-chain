@@ -1,10 +1,16 @@
 package com.oaiss.chain.security;
 
+import com.oaiss.chain.controller.CarbonController;
 import com.oaiss.chain.controller.EmissionController;
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.EmissionRatingRequest;
+import com.oaiss.chain.dto.TemplatePreviewResponse;
 import com.oaiss.chain.service.CarbonPredictionService;
+import com.oaiss.chain.service.CarbonService;
+import com.oaiss.chain.service.CarbonTemplateService;
 import com.oaiss.chain.service.EmissionRatingService;
+import com.oaiss.chain.service.PowerGenerationFormulaService;
+import com.oaiss.chain.service.PowerGridFormulaService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -12,6 +18,8 @@ import org.mockito.Mockito;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -21,8 +29,12 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import java.math.BigDecimal;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
 /**
  * 端点级方法安全（@PreAuthorize）真实生效性测试。
@@ -63,6 +75,35 @@ class EndpointAuthorizationTest {
                                               CarbonPredictionService predictionService,
                                               com.oaiss.chain.repository.EnterpriseRepository enterpriseRepository) {
             return new EmissionController(ratingService, predictionService, enterpriseRepository);
+        }
+
+        @Bean
+        CarbonService carbonService() {
+            return Mockito.mock(CarbonService.class);
+        }
+
+        @Bean
+        PowerGridFormulaService powerGridFormulaService() {
+            return Mockito.mock(PowerGridFormulaService.class);
+        }
+
+        @Bean
+        PowerGenerationFormulaService powerGenerationFormulaService() {
+            return Mockito.mock(PowerGenerationFormulaService.class);
+        }
+
+        @Bean
+        CarbonTemplateService carbonTemplateService() {
+            return Mockito.mock(CarbonTemplateService.class);
+        }
+
+        @Bean
+        CarbonController carbonController(CarbonService carbonService,
+                                          PowerGridFormulaService powerGridFormulaService,
+                                          PowerGenerationFormulaService powerGenerationFormulaService,
+                                          CarbonTemplateService carbonTemplateService) {
+            return new CarbonController(carbonService, powerGridFormulaService,
+                    powerGenerationFormulaService, carbonTemplateService);
         }
     }
 
@@ -138,5 +179,90 @@ class EndpointAuthorizationTest {
             ApiResponse<?> response = controller.createRating(ratingRequest());
             assertNotNull(response, "管理员调用应正常返回");
         }
+    }
+
+    // ==================== Carbon template endpoints ====================
+
+    @Test
+    @DisplayName("下载模板-核查员角色被方法级安全拒绝")
+    void downloadTemplate_reviewerRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("REVIEWER");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.downloadTemplate("POWGEN_25"),
+                    "核查员不应能下载企业填报模板");
+        }
+    }
+
+    @Test
+    @DisplayName("下载模板-第三方监管角色被方法级安全拒绝")
+    void downloadTemplate_thirdPartyRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("THIRD_PARTY");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.downloadTemplate("POWGEN_25"),
+                    "第三方监管为只读核查角色，不应能下载企业填报模板");
+        }
+    }
+
+    @Test
+    @DisplayName("下载模板-企业角色放行")
+    void downloadTemplate_enterpriseRole_isAllowed() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonTemplateService templateService = ctx.getBean(CarbonTemplateService.class);
+            byte[] bytes = {0x50, 0x4B, 0x03, 0x04};
+            when(templateService.generateTemplate("POWGEN_25")).thenReturn(bytes);
+
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("ENTERPRISE");
+
+            ResponseEntity<byte[]> response = controller.downloadTemplate("POWGEN_25");
+            assertNotNull(response, "企业调用应正常返回");
+            assertArrayEquals(bytes, response.getBody(), "模板字节流应原样返回");
+        }
+    }
+
+    @Test
+    @DisplayName("导入模板-核查员角色被方法级安全拒绝")
+    void importTemplate_reviewerRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("REVIEWER");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.importTemplate(xlsxFile()),
+                    "核查员不应能导入企业填报模板");
+        }
+    }
+
+    @Test
+    @DisplayName("导入模板-企业角色放行")
+    void importTemplate_enterpriseRole_isAllowed() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonTemplateService templateService = ctx.getBean(CarbonTemplateService.class);
+            when(templateService.importAndPreview(any())).thenReturn(
+                    TemplatePreviewResponse.builder()
+                            .valid(true)
+                            .templateType("POWGEN_25")
+                            .rowCount(0)
+                            .build());
+
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("ENTERPRISE");
+
+            ApiResponse<TemplatePreviewResponse> response = controller.importTemplate(xlsxFile());
+            assertNotNull(response, "企业调用应正常返回");
+            assertTrue(response.getData().isValid(), "预览应原样返回");
+        }
+    }
+
+    private MockMultipartFile xlsxFile() {
+        return new MockMultipartFile("file", "t.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                new byte[]{0x50, 0x4B, 0x03, 0x04});
     }
 }
