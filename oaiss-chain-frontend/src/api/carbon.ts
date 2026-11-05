@@ -142,6 +142,17 @@ export function getReport(reportId: number): Promise<CarbonReportResponse> {
   return request.get(`/carbon/reports/${reportId}`)
 }
 
+/**
+ * 【业务功能】：导出 GB/T 32150 国标碳核算报告为带参标准 Excel 文件
+ * 【对应前端页面】：CarbonReportDetail.vue (/enterprise/carbon/reports/:id)
+ * 【界面触发操作】：点击页面右上角【导出 Excel 数据】按钮
+ * 【后端对应端点】：CarbonController -> GET /carbon/reports/{id}/export/excel
+ */
+export function exportReportExcel(reportId: number): Promise<Blob> {
+  if (!reportId) return Promise.reject(new Error('Report ID is required'))
+  return request.get(`/carbon/reports/${reportId}/export/excel`, { responseType: 'blob' })
+}
+
 export interface AiReportAnalysisResponse {
   report_id?: number | string
   summary: string

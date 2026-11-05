@@ -15,7 +15,15 @@ vi.mock('../request', () => ({
 }))
 
 import { ReportStatusEnum } from '../../types'
-import { certifyReport, createReport, deleteReport, getReport, reviewReport, submitReport } from '../carbon'
+import {
+  certifyReport,
+  createReport,
+  deleteReport,
+  exportReportExcel,
+  getReport,
+  reviewReport,
+  submitReport,
+} from '../carbon'
 
 describe('carbon api contract', () => {
   beforeEach(() => {
@@ -61,7 +69,18 @@ describe('carbon api contract', () => {
     await expect(submitReport(0)).rejects.toThrow('Report ID is required')
     await expect(deleteReport(0)).rejects.toThrow('Report ID is required')
     await expect(getReport(0)).rejects.toThrow('Report ID is required')
+    await expect(exportReportExcel(0)).rejects.toThrow('Report ID is required')
     await expect(reviewReport({ reportId: 0, approved: true, comment: '' })).rejects.toThrow('Report ID is required')
     await expect(certifyReport({ reportId: 0, approved: true, comment: '' })).rejects.toThrow('Report ID is required')
+  })
+
+  it('forwards exportReportExcel to correct endpoint with blob responseType', async () => {
+    requestMocks.getMock.mockResolvedValueOnce(new Blob(['mock-excel']))
+    const result = await exportReportExcel(42)
+
+    expect(requestMocks.getMock).toHaveBeenCalledWith('/carbon/reports/42/export/excel', {
+      responseType: 'blob',
+    })
+    expect(result).toBeInstanceOf(Blob)
   })
 })

@@ -36,6 +36,13 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '上传审核', roles: [ROLE.ENTERPRISE] },
       },
       {
+        // 报告详情由弹窗改为独立页面：链接可直接分享与深链访问（per D-10-01, REQ-R2-06）
+        path: 'enterprise/carbon/reports/:id',
+        name: 'EnterpriseCarbonReportDetail',
+        component: () => import('../views/enterprise/CarbonReportDetail.vue'),
+        meta: { title: '碳核算报告详情', roles: [ROLE.ENTERPRISE] },
+      },
+      {
         path: 'enterprise/orders/manage',
         name: 'EnterpriseOrdersManage',
         component: () => import('../views/enterprise/OrdersManage.vue'),
