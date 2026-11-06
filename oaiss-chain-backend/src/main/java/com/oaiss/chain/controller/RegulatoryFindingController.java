@@ -1,20 +1,28 @@
 package com.oaiss.chain.controller;
 
 import com.oaiss.chain.annotation.AuditLog;
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.dto.ApiResponse;
+import com.oaiss.chain.dto.EnterpriseInferenceResponse;
 import com.oaiss.chain.entity.RegulatoryFinding;
+import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.RegulatoryFindingService;
+import com.oaiss.chain.service.ml.EnterpriseInferenceService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+
+import java.time.LocalDate;
 
 /**
  * ==============================================================================
@@ -38,6 +46,11 @@ import org.springframework.web.bind.annotation.*;
 public class RegulatoryFindingController {
 
     private final RegulatoryFindingService findingService;
+    /**
+     * 由境况推断生成线索需要服务端**自己**重跑推断——绝不接受客户端传来的风险数值，
+     * 否则等于让系统为伪造的 {@code isAnomaly=true} 背书（T-12-09）。
+     */
+    private final EnterpriseInferenceService enterpriseInferenceService;
 
     /**
      * 【业务功能】：分页查询未处置线索（监管工作台主视图）
@@ -123,8 +136,63 @@ public class RegulatoryFindingController {
     }
 
     /**
+     * 【业务功能】：由企业境况推断生成监管线索（REQ-R3-06）。
+     *
+     * <p><b>授权只给 ADMIN（D-02）：</b>生成线索是业务写操作。本控制器路径含
+     * {@code findings}，而 {@code role-matrix-verify.mjs} 的白名单用**子串匹配**且已含
+     * {@code '/findings'}——任何新增在这里的写端点都会被门禁**静默豁免**。
+     * 门禁不会报警，但「THIRD_PARTY 没有任何业务写权限」这条原则会被破坏。
+     * 因此这里把授权收窄到最窄的 {@code hasRole('ADMIN')}，而不是去改白名单。
+     * THIRD_PARTY 侧只读结论 + 跳转线索列表（见前端 AiAssistantPanel）。</p>
+     *
+     * <p><b>不信任客户端（T-12-09）：</b>请求体只有 {@code enterpriseId}。
+     * 服务端重新执行推断并自行判定风险，客户端无法用一个编造的
+     * {@code isAnomaly=true} 让系统为假数据背书。</p>
+     *
+     * <p><b>错误码分层（T-12-25）：</b>企业存在性只在 service 判定一次（4001）。
+     * 本方法**不 catch、不重包**上游的 4001 / 3004——原样透出，前端按码分流时行为一致。
+     * 本层只新增一个码：{@code PARAM_ERROR(1001)}，语义是「推断成功但未命中风险」。</p>
+     *
+     * <p><b>周期口径：</b>{@code periodYear = 当前自然年}（观察周期 = 当前合规年度）。
+     * 这与 D-01 的「缺口年份 = 下一年度」是两件事，不要在这里 +1。</p>
+     */
+    @PostMapping("/findings/from-inference")
+    @PreAuthorize("hasRole('ADMIN')")
+    @AuditLog(module = "监管线索", action = "CREATE_FROM_INFERENCE", description = "监管线索 由境况推断生成")
+    @Operation(summary = "由企业境况推断生成线索",
+            description = "服务端重新执行推断并判定风险，命中则落库；同企业同周期幂等")
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "生成成功或返回既有线索"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "推断未命中风险 / 企业不存在 / 推断数据不足"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "无权限")
+    })
+    @SecurityRequirement(name = "Bearer Authentication")
+    public ApiResponse<RegulatoryFinding> createFromInference(
+            @Valid @RequestBody CreateFromInferenceRequest request,
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser) {
+        EnterpriseInferenceResponse inference =
+                enterpriseInferenceService.inferEnterprise(request.enterpriseId(), currentUser);
+        int periodYear = LocalDate.now().getYear();
+        RegulatoryFinding finding = findingService
+                .recordFromInference(request.enterpriseId(), inference, periodYear)
+                .orElseThrow(() -> new BusinessException(
+                        ErrorCode.PARAM_ERROR, "当前推断未命中风险，不生成监管线索"));
+        return ApiResponse.success(finding);
+    }
+
+    /**
      * 处置说明请求体。
      */
     public record ResolveRequest(String note) {
+    }
+
+    /**
+     * 生成线索请求体。
+     *
+     * <p><b>只有 enterpriseId。</b>绝不接收 {@code isAnomaly} / {@code complianceStatus} /
+     * {@code severity}——风险数值与严重级由服务端裁决。</p>
+     */
+    public record CreateFromInferenceRequest(
+            @NotNull(message = "企业ID不能为空") Long enterpriseId) {
     }
 }

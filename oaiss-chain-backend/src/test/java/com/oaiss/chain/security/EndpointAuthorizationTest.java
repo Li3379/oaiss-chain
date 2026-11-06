@@ -139,6 +139,26 @@ class EndpointAuthorizationTest {
                 CopilotContextService copilotContextService) {
             return new CopilotController(mlWebClient, copilotContextService);
         }
+
+        // ========== 12-03 追加：RegulatoryFindingController（不改动 12-01 的既有 Bean） ==========
+
+        @Bean
+        com.oaiss.chain.service.RegulatoryFindingService regulatoryFindingService() {
+            return Mockito.mock(com.oaiss.chain.service.RegulatoryFindingService.class);
+        }
+
+        @Bean
+        com.oaiss.chain.service.ml.EnterpriseInferenceService enterpriseInferenceService() {
+            return Mockito.mock(com.oaiss.chain.service.ml.EnterpriseInferenceService.class);
+        }
+
+        @Bean
+        com.oaiss.chain.controller.RegulatoryFindingController regulatoryFindingController(
+                com.oaiss.chain.service.RegulatoryFindingService regulatoryFindingService,
+                com.oaiss.chain.service.ml.EnterpriseInferenceService enterpriseInferenceService) {
+            return new com.oaiss.chain.controller.RegulatoryFindingController(
+                    regulatoryFindingService, enterpriseInferenceService);
+        }
     }
 
     private AnnotationConfigApplicationContext newContext() {
@@ -463,6 +483,84 @@ class EndpointAuthorizationTest {
             assertThrows(AccessDeniedException.class,
                     () -> controller.gapPlan(gapPlanRequest(), currentPrincipal()),
                     "第三方监管为只读核查角色，不应能调用企业年度缺口规划");
+        }
+    }
+
+    // ==================== POST /regulatory/findings/from-inference（D-02：仅 ADMIN 可写） ====================
+
+    private com.oaiss.chain.controller.RegulatoryFindingController.CreateFromInferenceRequest
+            fromInferenceRequest() {
+        return new com.oaiss.chain.controller.RegulatoryFindingController
+                .CreateFromInferenceRequest(1L);
+    }
+
+    /**
+     * 门禁盲区说明：该方法级路径是 {@code /findings/from-inference}，
+     * 而 role-matrix-verify.mjs 的子串白名单含 {@code '/findings'}——
+     * 门禁**不会**把这个端点报成「THIRD_PARTY 持有业务写权限」。
+     * 因此「监管不能生成线索」只能靠这里的方法级安全用例守住（T-12-08）。
+     */
+    @Test
+    @DisplayName("生成监管线索-第三方监管角色被方法级安全拒绝（D-02）")
+    void createFromInference_thirdPartyRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.RegulatoryFindingController controller =
+                    ctx.getBean(com.oaiss.chain.controller.RegulatoryFindingController.class);
+            authenticateAs("THIRD_PARTY");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.createFromInference(fromInferenceRequest(), currentPrincipal()),
+                    "第三方监管为只读核查角色，不应能生成监管线索");
+        }
+    }
+
+    @Test
+    @DisplayName("生成监管线索-企业角色被方法级安全拒绝")
+    void createFromInference_enterpriseRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.RegulatoryFindingController controller =
+                    ctx.getBean(com.oaiss.chain.controller.RegulatoryFindingController.class);
+            authenticateAs("ENTERPRISE");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.createFromInference(fromInferenceRequest(), currentPrincipal()),
+                    "企业角色不应能生成监管线索");
+        }
+    }
+
+    @Test
+    @DisplayName("生成监管线索-管理员角色放行")
+    void createFromInference_adminRole_isAllowed() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.RegulatoryFindingController controller =
+                    ctx.getBean(com.oaiss.chain.controller.RegulatoryFindingController.class);
+            com.oaiss.chain.service.ml.EnterpriseInferenceService inferenceService =
+                    ctx.getBean(com.oaiss.chain.service.ml.EnterpriseInferenceService.class);
+            com.oaiss.chain.service.RegulatoryFindingService findingService =
+                    ctx.getBean(com.oaiss.chain.service.RegulatoryFindingService.class);
+
+            com.oaiss.chain.dto.EnterpriseInferenceResponse atRisk =
+                    com.oaiss.chain.dto.EnterpriseInferenceResponse.builder()
+                            .enterpriseId(1L).complianceStatus("at_risk").isAnomaly(false)
+                            .riskFactors(List.of()).modelVersion("1.0.0").build();
+            Mockito.when(inferenceService.inferEnterprise(Mockito.eq(1L), Mockito.any()))
+                    .thenReturn(atRisk);
+            Mockito.when(findingService.recordFromInference(
+                            Mockito.eq(1L), Mockito.any(), Mockito.anyInt()))
+                    .thenReturn(java.util.Optional.of(com.oaiss.chain.entity.RegulatoryFinding.builder()
+                            .enterpriseId(1L)
+                            .ruleCode(com.oaiss.chain.entity.RegulatoryFinding.RULE_AI_COMPLIANCE_RISK)
+                            .severity(com.oaiss.chain.entity.RegulatoryFinding.SEVERITY_HIGH)
+                            .evidence("[AI_INFERENCE period=2026]")
+                            .resolved(false)
+                            .build()));
+
+            authenticateAs("ADMIN");
+
+            ApiResponse<?> response = controller.createFromInference(
+                    fromInferenceRequest(), currentPrincipal());
+            assertNotNull(response, "管理员调用应正常返回");
+            Mockito.verify(inferenceService).inferEnterprise(Mockito.eq(1L), Mockito.any());
         }
     }
 }
