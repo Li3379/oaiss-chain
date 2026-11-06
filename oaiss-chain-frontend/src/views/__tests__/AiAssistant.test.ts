@@ -246,6 +246,169 @@ describe('AiAssistant.vue', () => {
     expect(errEl.classes()).toContain('ai-error--insufficientData')
     expect(errEl.classes()).not.toContain('ai-error--genericError')
     expect(errEl.text()).toContain('该报告缺少可用排放量')
+    // 不足态必须带 insufficient_data 徽标（不是 model），且原因来自后端
+    const badge = errEl.find('[data-testid="ai-source-badge"]')
+    expect(badge.exists()).toBe(true)
+    expect(badge.attributes('data-source')).toBe('insufficient_data')
+    expect(badge.text()).toContain('aiSource.insufficient')
+    wrapper.unmount()
+  })
+
+  // ==================== 五个能力分支的来源徽标（REQ-R3-04/05/06） ====================
+
+  it('政策问答气泡带 model 徽标；规则引擎回答时为 rule', async () => {
+    const { runPolicyQa } = await import('../../api/aiAssistant')
+    vi.mocked(runPolicyQa)
+      .mockResolvedValueOnce({ answer: '由模型回答', relevant_standards: [], model_used: 'qwen-plus' } as never)
+      .mockResolvedValueOnce({ answer: '由规则回答', relevant_standards: [], model_used: 'builtin-rule-engine' } as never)
+
+    const wrapper = mountAs(ROLE.ENTERPRISE)
+    await flushPromises()
+
+    const panel = wrapper.findComponent({ name: 'AiAssistantPanel' })
+    const vm = panel.vm as unknown as {
+      question: string
+      sendQuestion: () => Promise<void>
+    }
+    vm.question = '第一个问题'
+    await vm.sendQuestion()
+    await flushPromises()
+    vm.question = '第二个问题'
+    await vm.sendQuestion()
+    await flushPromises()
+
+    const badges = wrapper.findAll('.ai-bubble .ai-source-badge')
+    // 每条 assistant 气泡恰好一枚（user 气泡不挂）
+    expect(badges).toHaveLength(2)
+    expect(badges[0].attributes('data-source')).toBe('model')
+    expect(badges[1].attributes('data-source')).toBe('rule')
+    wrapper.unmount()
+  })
+
+  it('报告诊断结果块有 model 徽标，且恰好一枚', async () => {
+    const { runReportAnalysis, getAiContext } = await import('../../api/aiAssistant')
+    vi.mocked(getAiContext).mockResolvedValueOnce({
+      entityType: 'REPORT',
+      entityId: 7,
+      label: 'RPT-1',
+      summary: { totalEmission: 100, scope1Emission: 60, scope2Emission: 40 },
+    } as never)
+    vi.mocked(runReportAnalysis).mockResolvedValueOnce({
+      summary: '诊断结论',
+      key_findings: [],
+      reduction_suggestions: [],
+      full_text: '',
+      analysis_hash: '',
+      model_used: 'qwen-plus',
+    } as never)
+
+    const wrapper = mountAs(ROLE.ENTERPRISE)
+    await flushPromises()
+    await wrapper.findAll('[data-testid="capability-card"]')[1].trigger('click')
+    await flushPromises()
+
+    const panel = wrapper.findComponent({ name: 'AiAssistantPanel' })
+    await (panel.vm as unknown as { analyseReport: () => Promise<void> }).analyseReport()
+    await flushPromises()
+
+    const result = wrapper.find('.ai-result')
+    const badges = result.findAll('[data-testid="ai-source-badge"]')
+    expect(badges).toHaveLength(1)
+    expect(badges[0].attributes('data-source')).toBe('model')
+    // 原始 model_used 仍必须可见
+    expect(result.text()).toContain('aiAssistant.modelUsed')
+    wrapper.unmount()
+  })
+
+  it('采购建议结果的徽标为 rule（后端 DualCarbon-Optimizer-v1.0 是规则引擎）', async () => {
+    const { getProcurementAdvice } = await import('../../api/auction')
+    vi.mocked(getProcurementAdvice).mockResolvedValueOnce({
+      shortfall_tons: 100,
+      risk_level: 'HIGH',
+      estimated_cost: 5000,
+      advice: '建议分批采购',
+      action_items: [],
+      model_used: 'DualCarbon-Optimizer-v1.0',
+    } as never)
+
+    const wrapper = mountAs(ROLE.ENTERPRISE)
+    await flushPromises()
+    // ENTERPRISE 矩阵顺序：政策问答 / 报告诊断 / 履约采购建议 / 市场行情预测
+    await wrapper.findAll('[data-testid="capability-card"]')[2].trigger('click')
+    await flushPromises()
+
+    const panel = wrapper.findComponent({ name: 'AiAssistantPanel' })
+    const vm = panel.vm as unknown as {
+      currentEmission: string
+      currentQuota: string
+      generateAdvice: () => Promise<void>
+    }
+    vm.currentEmission = '1000'
+    vm.currentQuota = '900'
+    await vm.generateAdvice()
+    await flushPromises()
+
+    const result = wrapper.find('.ai-result')
+    const badges = result.findAll('[data-testid="ai-source-badge"]')
+    expect(badges).toHaveLength(1)
+    expect(badges[0].attributes('data-source')).toBe('rule')
+    expect(badges[0].text()).toContain('aiSource.rule')
+    wrapper.unmount()
+  })
+
+  it('市场预测结果在 fallback 时为 insufficient_data，正常时为 model', async () => {
+    const { getMarketTrend } = await import('../../api/marketPrediction')
+    vi.mocked(getMarketTrend).mockResolvedValueOnce({
+      forecastDates: [],
+      forecastPrices: [],
+      lowerBound: [],
+      upperBound: [],
+      trend: 'insufficient-data',
+      modelVersion: 'fallback',
+    } as never)
+
+    const wrapper = mountAs(ROLE.ADMIN)
+    await flushPromises()
+    // ADMIN 矩阵顺序：政策问答 / 报告诊断 / 履约采购建议 / 市场行情预测 / 企业推断
+    await wrapper.findAll('[data-testid="capability-card"]')[3].trigger('click')
+    await flushPromises()
+
+    const panel = wrapper.findComponent({ name: 'AiAssistantPanel' })
+    const vm = panel.vm as unknown as { loadForecast: () => Promise<void> }
+    await vm.loadForecast()
+    await flushPromises()
+
+    expect(
+      wrapper.find('.ai-result [data-testid="ai-source-badge"]').attributes('data-source'),
+    ).toBe('insufficient_data')
+
+    vi.mocked(getMarketTrend).mockResolvedValueOnce({
+      forecastDates: ['2026-05-22', '2026-05-23'],
+      forecastPrices: [88.5, 89.1],
+      lowerBound: [80.2, 81],
+      upperBound: [96.8, 97.4],
+      trend: 'up',
+      modelVersion: '1.0.0',
+    } as never)
+    await vm.loadForecast()
+    await flushPromises()
+
+    expect(
+      wrapper.find('.ai-result [data-testid="ai-source-badge"]').attributes('data-source'),
+    ).toBe('model')
+    wrapper.unmount()
+  })
+
+  it('企业推断结果在 modelVersion=fallback 时为 insufficient_data，且该分支只有一枚徽标', async () => {
+    const wrapper = await openInference(ROLE.ADMIN, {
+      ...AT_RISK,
+      modelVersion: 'fallback',
+      complianceStatus: 'unknown',
+    })
+
+    const badges = wrapper.find('.ai-result').findAll('[data-testid="ai-source-badge"]')
+    expect(badges).toHaveLength(1)
+    expect(badges[0].attributes('data-source')).toBe('insufficient_data')
     wrapper.unmount()
   })
 

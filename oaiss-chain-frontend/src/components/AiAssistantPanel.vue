@@ -26,7 +26,9 @@ import type { AiReportAnalysisResponse } from '../api/carbon'
 import type { PolicyQaResponse } from '../api/carbonFormula'
 import type { CarbonReport } from '../types/carbon'
 import { isRiskHit } from '../utils/aiRisk'
+import { deriveAiSource, sourceFromVersion, type AiSource } from '../utils/aiSource'
 import AiContextChip from './AiContextChip.vue'
+import AiSourceBadge from './AiSourceBadge.vue'
 
 const props = defineProps<{
   role: RoleType
@@ -275,6 +277,42 @@ watch(
   { immediate: true },
 )
 
+/* ==================== 来源三态（五个能力分支各一枚徽标） ==================== */
+
+/**
+ * 判定顺序统一在 `deriveAiSource` 里写死，这里只负责把各端点字段喂进去。
+ * 徽标是**叠加信息**：原始 modelUsed / modelVersion 行继续渲染（T-12-13）。
+ */
+const reportSource = computed<AiSource>(() =>
+  deriveAiSource({ modelUsed: reportResult.value?.model_used, hasData: true }),
+)
+
+const procurementSource = computed<AiSource>(() =>
+  deriveAiSource({ modelUsed: procurementResult.value?.model_used, hasData: true }),
+)
+
+const marketSource = computed<AiSource>(() =>
+  sourceFromVersion(
+    forecast.value?.modelVersion,
+    (forecast.value?.forecastPrices?.length ?? 0) > 0,
+    forecast.value?.trend,
+  ),
+)
+
+/** 企业推断：降级版本或 complianceStatus=unknown（熔断）都算不足（Pitfall 6） */
+const inferenceSource = computed<AiSource>(() =>
+  sourceFromVersion(
+    inference.value?.modelVersion,
+    Boolean(inference.value) && inference.value?.complianceStatus !== 'unknown',
+    null,
+  ),
+)
+
+/** 气泡级来源：每条 assistant 消息各自带模型标识，不能共用一个 computed */
+function bubbleSource(msg: ChatMessage): AiSource {
+  return deriveAiSource({ modelUsed: msg.modelUsed, hasData: Boolean(msg.text) })
+}
+
 const canGenerateAdvice = computed(
   () =>
     contextReady.value &&
@@ -475,6 +513,7 @@ function goToFindings(): void {
             </p>
             <p v-if="msg.modelUsed" class="ai-bubble__meta">
               {{ t('aiAssistant.modelUsed') }}: {{ msg.modelUsed }}
+              <AiSourceBadge v-if="msg.role === 'assistant'" :source="bubbleSource(msg)" />
             </p>
           </div>
         </div>
@@ -512,7 +551,10 @@ function goToFindings(): void {
               <li v-for="(item, i) in reportResult.reduction_suggestions" :key="i">{{ item }}</li>
             </ul>
           </div>
-          <p class="ai-result__meta">{{ t('aiAssistant.modelUsed') }}: {{ reportResult.model_used }}</p>
+          <p class="ai-result__meta">
+            {{ t('aiAssistant.modelUsed') }}: {{ reportResult.model_used }}
+            <AiSourceBadge :source="reportSource" />
+          </p>
         </div>
       </template>
 
@@ -546,7 +588,10 @@ function goToFindings(): void {
               <li v-for="(item, i) in procurementResult.action_items" :key="i">{{ item }}</li>
             </ol>
           </div>
-          <p class="ai-result__meta">{{ t('aiAssistant.modelUsed') }}: {{ procurementResult.model_used }}</p>
+          <p class="ai-result__meta">
+            {{ t('aiAssistant.modelUsed') }}: {{ procurementResult.model_used }}
+            <AiSourceBadge :source="procurementSource" />
+          </p>
         </div>
       </template>
 
@@ -565,7 +610,13 @@ function goToFindings(): void {
             {{ t('aiAssistant.forecastRange') }}: {{ forecastRange }}
           </p>
           <p v-else class="ai-muted">{{ t('aiAssistant.fallbackNotice') }}</p>
-          <p class="ai-result__meta">{{ t('aiAssistant.modelUsed') }}: {{ forecast.modelVersion }}</p>
+          <p class="ai-result__meta">
+            {{ t('aiAssistant.modelUsed') }}: {{ forecast.modelVersion }}
+            <AiSourceBadge
+              :source="marketSource"
+              :reason="marketSource === 'insufficient_data' ? t('aiAssistant.insufficientData') : null"
+            />
+          </p>
         </div>
       </template>
 
@@ -619,6 +670,7 @@ function goToFindings(): void {
           <p class="ai-result__meta">
             {{ t('aiAssistant.anomaly') }}: {{ inference.isAnomaly ? '⚠' : '—' }} ·
             {{ t('aiAssistant.modelVersion') }}: {{ inference.modelVersion }}
+            <AiSourceBadge :source="inferenceSource" />
           </p>
           <div v-if="inference.riskFactors?.length" class="ai-result__block">
             <p class="ai-result__label">{{ t('aiAssistant.riskFactors') }}</p>
@@ -660,6 +712,7 @@ function goToFindings(): void {
         </p>
         <p v-else-if="errorState === 'insufficientData'" class="ai-error__text">
           {{ t('aiAssistant.insufficientData') }}
+          <AiSourceBadge source="insufficient_data" :reason="errorDetail || null" />
         </p>
         <p v-else class="ai-error__text">{{ t('aiAssistant.genericError') }}</p>
         <p v-if="errorDetail" class="ai-error__detail">
