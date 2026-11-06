@@ -28,7 +28,7 @@
  * ==============================================================================
  */
 import { reactive, ref, computed, watch, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, Clock, CopyDocument, Cpu, DataAnalysis, Document, Key, Link, Lock, Paperclip, Search, TrendCharts, Warning } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
@@ -52,6 +52,7 @@ import EmptyHint from '../../components/EmptyHint.vue'
 
 const { t } = useI18n()
 const router = useRouter()
+const route = useRoute()
 
 // 准入证书门禁：无有效证书时禁止提交送审（后端以 7001 拒绝），
 // 创建草稿不拦——草稿不产生对外证据。
@@ -918,8 +919,26 @@ const viewDetail = (row: CarbonReportResponse) => {
   router.push(`/enterprise/carbon/reports/${row.id}`)
 }
 
-onMounted(() => {
-  fetchData()
+/**
+ * 报告详情页「修改并重新提交」会带 `?revise=<reportId>` 跳回本页。
+ * 列表数据到位后按 id 找到该报告并直接打开编辑弹窗，省掉用户再找一次的步骤。
+ * 找不到（已删除 / 权限变化）时静默降级为普通列表页，不弹错误。
+ */
+const applyReviseQuery = async () => {
+  const raw = route.query.revise
+  const reviseId = Number(Array.isArray(raw) ? raw[0] : raw)
+  if (!Number.isFinite(reviseId) || reviseId <= 0) return
+  const target = tableData.value.find((item) => item.id === reviseId)
+  if (!target) return
+  await openEditDialog(target)
+  // 消费后清掉参数，避免刷新页面时反复弹窗
+  const { revise: _revise, ...rest } = route.query
+  await router.replace({ path: route.path, query: rest })
+}
+
+onMounted(async () => {
+  await fetchData()
+  await applyReviseQuery()
   const cachedDraft = localStorage.getItem('oaiss_prefilled_carbon_draft')
   if (cachedDraft) {
     try {

@@ -4,11 +4,14 @@ import { h, cloneVNode, provide, inject } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 const mockPush = vi.fn()
+const mockReplace = vi.fn()
+const mockRoute = { query: {} as Record<string, unknown>, path: '/enterprise/carbon/upload' }
 vi.mock('vue-router', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>()
   return {
     ...actual,
-    useRouter: vi.fn(() => ({ push: mockPush })),
+    useRouter: vi.fn(() => ({ push: mockPush, replace: mockReplace })),
+    useRoute: vi.fn(() => mockRoute),
   }
 })
 
@@ -406,6 +409,44 @@ describe('CarbonUpload.vue', () => {
       .viewDetail({ id: 42, status: 5 })
 
     expect(mockPush).toHaveBeenCalledWith('/enterprise/carbon/reports/42')
+    wrapper.unmount()
+  })
+
+  it('带 revise 查询参数进入时直接打开对应报告的编辑弹窗', async () => {
+    mockRoute.query = { revise: '42' }
+    vi.mocked(getMyReports).mockResolvedValueOnce({
+      items: [{ id: 42, title: '待修改报告', status: 4, accountingPeriod: '2024-Q4' }] as never,
+      total: 1,
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    // 弹窗已打开且处于编辑态
+    const vm = wrapper.vm as unknown as { dialogVisible: boolean; editingReportId: number | null }
+    expect(vm.dialogVisible).toBe(true)
+    expect(vm.editingReportId).toBe(42)
+    // 参数被消费后清掉，避免刷新重复弹窗
+    expect(mockReplace).toHaveBeenCalled()
+
+    mockRoute.query = {}
+    wrapper.unmount()
+  })
+
+  it('revise 指向不存在的报告时静默降级，不打开弹窗', async () => {
+    mockRoute.query = { revise: '999' }
+    vi.mocked(getMyReports).mockResolvedValueOnce({
+      items: [{ id: 42, title: '报告', status: 0 }] as never,
+      total: 1,
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as { dialogVisible: boolean }
+    expect(vm.dialogVisible).toBe(false)
+
+    mockRoute.query = {}
     wrapper.unmount()
   })
 
