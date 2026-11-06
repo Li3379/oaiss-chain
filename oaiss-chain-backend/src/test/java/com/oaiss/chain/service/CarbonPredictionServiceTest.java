@@ -13,6 +13,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -20,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -359,6 +361,48 @@ class CarbonPredictionServiceTest {
 
             assertThat(response).isNotNull();
             assertThat(response.getPredictions()).isEmpty();
+        }
+    }
+
+    @Nested
+    @DisplayName("dailyForecast - history query ordering")
+    class HistoryQueryOrderingTests {
+
+        @Test
+        @DisplayName("必须按 createdAt 倒序取最近 N 期，否则历史超限时会取到最旧数据")
+        void dailyForecast_requestsDescendingOrderByCreatedAt() {
+            List<CarbonReport> reports = List.of(
+                    buildReport(BigDecimal.valueOf(1000)),
+                    buildReport(BigDecimal.valueOf(900)));
+
+            when(carbonReportRepository.findByEnterpriseIdAndDeletedFalse(eq(1L), any(PageRequest.class)))
+                    .thenReturn(new PageImpl<>(reports));
+            when(mlServiceClient.predictEmission(any(EmissionForecastRequest.class)))
+                    .thenReturn(EmissionForecastResponse.builder()
+                            .enterpriseId(1L)
+                            .forecastDates(List.of("2026-01-01"))
+                            .forecastEmissions(List.of(1000.0))
+                            .trend("stable")
+                            .confidence(0.5)
+                            .modelVersion("1.0.0")
+                            .build());
+
+            carbonPredictionService.dailyForecast(1L, 6);
+
+            ArgumentCaptor<PageRequest> captor = ArgumentCaptor.forClass(PageRequest.class);
+            verify(carbonReportRepository)
+                    .findByEnterpriseIdAndDeletedFalse(eq(1L), captor.capture());
+
+            Sort sort = captor.getValue().getSort();
+            assertThat(sort.isSorted())
+                    .as("无排序的分页会让数据库自选顺序，超过上限时可能返回最旧的 N 期")
+                    .isTrue();
+            assertThat(sort.getOrderFor("createdAt"))
+                    .as("必须按 createdAt 排序")
+                    .isNotNull();
+            assertThat(sort.getOrderFor("createdAt").getDirection())
+                    .as("必须倒序，才能取到最近 N 期")
+                    .isEqualTo(Sort.Direction.DESC);
         }
     }
 }

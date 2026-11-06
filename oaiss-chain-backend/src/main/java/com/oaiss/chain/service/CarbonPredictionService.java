@@ -11,6 +11,7 @@ import com.oaiss.chain.service.ml.MlServiceClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -92,8 +93,13 @@ public class CarbonPredictionService {
     public EmissionForecastResponse dailyForecast(Long enterpriseId, Integer predictMonths) {
         // 获取企业历史报告（最近N期）。刻意沿用全历史口径（含草稿/驳回）以保持
         // predict 的既有语义不变；配额侧另有权威口径，见 EmissionGapPlanService 类注释。
+        // 必须显式按 createdAt 倒序：无排序的分页由数据库自选顺序，报告数超过
+        // MAX_HISTORY_REPORTS 时可能返回最旧的 N 期，Prophet 会从数年前起算，
+        // gap-plan 的 coverageDays 随之归零并静默降级为 insufficient_data。
         List<CarbonReport> reports = carbonReportRepository
-                .findByEnterpriseIdAndDeletedFalse(enterpriseId, PageRequest.of(0, MAX_HISTORY_REPORTS))
+                .findByEnterpriseIdAndDeletedFalse(
+                        enterpriseId,
+                        PageRequest.of(0, MAX_HISTORY_REPORTS, Sort.by(Sort.Direction.DESC, "createdAt")))
                 .getContent();
 
         if (reports.size() < MIN_DATA_POINTS) {
