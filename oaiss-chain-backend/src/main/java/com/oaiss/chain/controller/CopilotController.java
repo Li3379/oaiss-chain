@@ -3,7 +3,9 @@ package com.oaiss.chain.controller;
 import com.oaiss.chain.annotation.AuditLog;
 import com.oaiss.chain.annotation.RateLimit;
 import com.oaiss.chain.dto.ApiResponse;
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.dto.CopilotContextResponse;
+import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.CopilotContextService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -99,7 +101,14 @@ public class CopilotController {
         if (payload == null) {
             return Map.of();
         }
-        Long reportId = parseReportId(payload.get("report_id"));
+        Object rawReportId = payload.get("report_id");
+        Long reportId = parseReportId(rawReportId);
+        if (reportId == null && rawReportId != null) {
+            // 只接受「完全没有 report_id」的旧调用形态。带了 report_id 却不是数字
+            // （例如 "RPT-2024-0001"）必须拒绝——否则绕过归属校验与全部数值覆盖：
+            // ML 侧 report_id 声明为 Any，会把这类字符串原样吃下。
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "report_id 必须是数字报告 ID");
+        }
         if (reportId == null) {
             // 旧调用形态：不新增必填字段，原样转发
             return payload;
@@ -112,10 +121,14 @@ public class CopilotController {
         overrideOrRemove(sanitized, "total_emission", summary.get("totalEmission"));
         overrideOrRemove(sanitized, "scope1_emission", summary.get("scope1Emission"));
         overrideOrRemove(sanitized, "scope2_emission", summary.get("scope2Emission"));
+        // 脱硫排放存在 emissionData JSON 的 "desulf" 键里，不是实体字段，
+        // 但 ML 会把它直接写进诊断叙述。漏掉即等于允许浏览器伪造该口径。
+        overrideOrRemove(sanitized, "desulf_emission", summary.get("desulfEmission"));
         overrideOrRemove(sanitized, "enterprise_name", summary.get("enterpriseName"));
         overrideOrRemove(sanitized, "accounting_period", summary.get("accountingPeriod"));
-        // emission_details / desulf_emission 在实体上没有对应字段，保持原样不动，
-        // 编造会重演 Phase 5 的假数据问题。
+        // emission_details 是明细数组，服务端不下发同构结构；带 report_id 时一律摘除，
+        // 防止浏览器用自造明细污染诊断（数值口径已由上面四项覆盖）。
+        sanitized.remove("emission_details");
         return sanitized;
     }
 

@@ -280,8 +280,9 @@ class CopilotControllerTest {
         assertThat(forwarded.get("scope2_emission")).isEqualTo(new BigDecimal("434.5678"));
         assertThat(forwarded.get("enterprise_name")).isEqualTo("示例碳业");
         assertThat(forwarded.get("accounting_period")).isEqualTo("2024-Q1");
-        // 实体上没有对应字段 → 保持原样，不编造
-        assertThat(forwarded.get("emission_details")).isEqualTo(List.of(Map.of("forged", true)));
+        // CR-02：带 report_id 时明细一律摘除——服务端不下发同构结构，
+        // 留着就等于允许浏览器用自造明细污染诊断叙述。
+        assertThat(forwarded).doesNotContainKey("emission_details");
         assertThat(forwarded.get("report_id")).isEqualTo(100);
     }
 
@@ -303,6 +304,59 @@ class CopilotControllerTest {
                 .andExpect(content().string(not(containsString("RPT-SECRET-9999"))));
 
         verify(mlWebClient, never()).post();
+    }
+
+    @Test
+    @DisplayName("report-analysis 带非数字 report_id：拒绝且 ML 零调用（CR-01 绕过路径）")
+    void reportAnalysis_nonNumericReportId_isRejectedBeforeCallingMl() throws Exception {
+        stubMlForward("ok");
+        authenticateAs(enterpriseUser);
+
+        // ML 侧 report_id 声明为 Any，若不在这里拒绝，字符串形式会跳过
+        // 归属校验与全部数值覆盖，直接把伪造的 total_emission 送到 ML。
+        String body = "{\"report_id\":\"RPT-2024-0001\",\"total_emission\":999999}";
+
+        mockMvc.perform(post("/copilot/report-analysis")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001));
+
+        verify(mlWebClient, never()).post();
+        verifyNoInteractions(carbonReportRepository);
+    }
+
+    @Test
+    @DisplayName("report-analysis 带 report_id：desulf_emission 由服务端 emissionData 覆盖（CR-02）")
+    @SuppressWarnings("unchecked")
+    void reportAnalysis_overridesDesulfEmissionFromServerData() throws Exception {
+        Enterprise owner = enterprise(1L, 10L, "示例碳业");
+        owner.setId(1L);
+        CarbonReport own = report(101L, 1L, 3, "RPT-2024-0001");
+        own.setTotalEmission(new BigDecimal("100.0000"));
+        own.setScope1Emission(new BigDecimal("60.0000"));
+        own.setScope2Emission(new BigDecimal("40.0000"));
+        own.setEmissionData("{\"desulf\":12.3456,\"transmissionLoss\":1,\"sf6\":0}");
+        own.setAccountingPeriod("2024-Q1");
+
+        when(enterpriseRepository.findByUserId(10L)).thenReturn(Optional.of(owner));
+        when(carbonReportRepository.findByIdAndDeletedFalse(101L)).thenReturn(Optional.of(own));
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(owner));
+        stubMlForward("ok");
+        authenticateAs(enterpriseUser);
+
+        String body = "{\"report_id\":101,\"total_emission\":1,\"desulf_emission\":987654}";
+
+        mockMvc.perform(post("/copilot/report-analysis")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(bodySpec).bodyValue(captor.capture());
+        assertThat(captor.getValue().get("desulf_emission"))
+                .as("脱硫排放必须取服务端 emissionData.desulf，而非浏览器上报值")
+                .isEqualTo(new BigDecimal("12.3456"));
     }
 
     @Test

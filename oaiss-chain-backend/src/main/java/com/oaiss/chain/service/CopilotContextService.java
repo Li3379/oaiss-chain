@@ -23,6 +23,7 @@ import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.TradeAuditRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.security.JwtUserDetails;
+import com.oaiss.chain.util.EmissionDataValidator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -132,6 +133,10 @@ public class CopilotContextService {
         summary.put("totalEmission", report.getTotalEmission());
         summary.put("scope1Emission", report.getScope1Emission());
         summary.put("scope2Emission", report.getScope2Emission());
+        // 脱硫排放不在实体列上，藏在 emissionData JSON 的 "desulf" 键里。
+        // ML 诊断会把它当作企业自报口径写进叙述，因此必须由服务端取值覆盖浏览器上报。
+        summary.put("desulfEmission",
+                EmissionDataValidator.parseProcessEmissions(report.getEmissionData(), null)[0]);
         // 企业名取不到时省略该键，而不是填占位串
         enterpriseRepository.findById(report.getEnterpriseId())
                 .map(Enterprise::getEnterpriseName)
