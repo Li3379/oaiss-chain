@@ -401,7 +401,10 @@ onMounted(() => {
                   </el-descriptions-item>
                   <el-descriptions-item :label="t('emissionData.gapAllocatedQuota')">
                     <span>{{ gapCell(gapPlan.allocatedQuota) }}</span>
-                    <span v-if="gapPlan.baselineIsTarget === false" class="gap-note">
+                    <span
+                      v-if="gapPlan.baselineIsTarget === false && gapPlan.baselineYear != null"
+                      class="gap-note"
+                    >
                       {{ t('emissionData.gapBaselineFallback', { year: gapPlan.baselineYear }) }}
                     </span>
                   </el-descriptions-item>

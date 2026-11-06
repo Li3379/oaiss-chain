@@ -408,6 +408,8 @@ describe('EmissionData.vue', () => {
     expect(text).toContain('—')
     expect(text).toContain(`模型预测未覆盖 ${Y} 年度`)
     expect(wrapper.text()).not.toContain('购买配额')
+    // baselineYear 为 null 时不得渲染基线注记（否则会出现「最近已结算年 null」）
+    expect(wrapper.findAll('.gap-note').length).toBe(0)
     wrapper.unmount()
   })
 
