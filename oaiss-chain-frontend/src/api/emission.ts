@@ -8,7 +8,15 @@
  * ==============================================================================
  */
 import request from './request'
-import type { EmissionRating, EmissionRatingRequest, CarbonPredictionRequest, CarbonPredictionResponse, PageRequest } from '../types'
+import type {
+  EmissionRating,
+  EmissionRatingRequest,
+  CarbonPredictionRequest,
+  CarbonPredictionResponse,
+  EmissionGapPlanRequest,
+  EmissionGapPlanResponse,
+  PageRequest,
+} from '../types'
 import { t } from '@/i18n'
 
 /**
@@ -49,6 +57,18 @@ export function getIndustryRankings(year: number, params?: PageRequest): Promise
  */
 export function predictEmission(data: CarbonPredictionRequest): Promise<CarbonPredictionResponse> {
   return request.post('/emission/predict', data)
+}
+
+/**
+ * 【业务功能】：计算下一年度预计排放与已发配额的履约缺口（预测值按覆盖天数年化）
+ * 【对应前端页面】：EmissionData.vue (/enterprise/emission/data) 的「年度预计缺口」卡
+ * 【界面触发操作】：点击【执行排放量预测】时与 predictEmission 并行发起
+ * 【后端对应端点】：EmissionController -> POST /emission/gap-plan
+ *
+ * 注意：payload 不携带 enterpriseId——企业身份由后端从 JWT 解析，前端无权指定。
+ */
+export function predictGapPlan(data: EmissionGapPlanRequest): Promise<EmissionGapPlanResponse> {
+  return request.post('/emission/gap-plan', data)
 }
 
 /**

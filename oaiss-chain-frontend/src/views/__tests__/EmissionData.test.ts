@@ -8,11 +8,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
+const { routerPush } = vi.hoisted(() => ({ routerPush: vi.fn() }))
+
 vi.mock('../../api/emission', () => ({
   getMyRating: vi.fn(),
   getIndustryRankings: vi.fn(),
   predictEmission: vi.fn(),
+  predictGapPlan: vi.fn(),
 }))
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRouter: () => ({ push: routerPush }),
+  }
+})
 
 vi.mock('../../api/enterprise', () => ({
   getEnterpriseInfo: vi.fn(),
@@ -29,8 +40,68 @@ vi.mock('element-plus', async (importOriginal) => {
 
 import EmissionData from '../enterprise/EmissionData.vue'
 import { getEnterpriseInfo } from '../../api/enterprise'
-import { getIndustryRankings, getMyRating, predictEmission } from '../../api/emission'
+import {
+  getIndustryRankings,
+  getMyRating,
+  predictEmission,
+  predictGapPlan,
+} from '../../api/emission'
+import type { EmissionGapPlanResponse } from '../../types'
 import { ElMessage } from 'element-plus'
+
+/** 目标年按年相对生成，避免跨年后 fixture 过期（后端 D-01 同口径）。 */
+const Y = new Date().getFullYear() + 1
+
+const gapPlanFullCoverage: EmissionGapPlanResponse = {
+  enterpriseId: 1001,
+  forecastYear: Y,
+  coverageDays: 365,
+  windowDays: 365,
+  annualized: false,
+  predictedEmission: 5200,
+  baselineYear: Y,
+  baselineIsTarget: true,
+  allocatedQuota: 4000,
+  gap: 1200,
+  hasShortfall: true,
+  settledReportCount: 1,
+  skippedUnsettledReports: 0,
+  source: 'model',
+  insufficientDataReason: null,
+  modelVersion: '1.0.0',
+  confidence: 0.9,
+  generatedAt: '2026-05-31T09:30:00',
+}
+
+const gapPlanPartialCoverage: EmissionGapPlanResponse = {
+  ...gapPlanFullCoverage,
+  coverageDays: 164,
+  windowDays: 365,
+  annualized: true,
+  predictedEmission: 4000,
+  baselineYear: Y - 1,
+  baselineIsTarget: false,
+  allocatedQuota: 4300,
+  gap: -300,
+  hasShortfall: false,
+}
+
+const gapPlanInsufficient: EmissionGapPlanResponse = {
+  ...gapPlanFullCoverage,
+  predictedEmission: null,
+  baselineYear: null,
+  baselineIsTarget: false,
+  allocatedQuota: null,
+  gap: null,
+  hasShortfall: false,
+  annualized: false,
+  settledReportCount: 0,
+  skippedUnsettledReports: 2,
+  source: 'insufficient_data',
+  insufficientDataReason: `模型预测未覆盖 ${Y} 年度`,
+  modelVersion: 'fallback',
+  confidence: 0,
+}
 
 const ratingRows = [
   {
@@ -145,7 +216,9 @@ describe('EmissionData.vue', () => {
     vi.mocked(getEnterpriseInfo).mockResolvedValue({ id: 1001 } as never)
     vi.mocked(getMyRating).mockResolvedValue(ratingRows)
     vi.mocked(getIndustryRankings).mockResolvedValue(rankingRows)
-    vi.mocked(predictEmission).mockResolvedValue(predictionResponse)
+    vi.mocked(predictEmission).mockResolvedValue(predictionResponse as never)
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanFullCoverage)
+    routerPush.mockReset()
   })
 
   it('loads ratings, rankings, and enterprise context on mount', async () => {
@@ -189,6 +262,152 @@ describe('EmissionData.vue', () => {
     expect(vmOf(wrapper).predictResult).toEqual(predictionResponse)
     expect(ElMessage.success).toHaveBeenCalledWith('预测完成')
 
+    wrapper.unmount()
+  })
+
+  // ==================== 年度缺口卡（REQ-R3-04 / D-05 / D-06） ====================
+
+  it('fires predictEmission and predictGapPlan in parallel, clamping months to 12', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    // 页面允许 1-24，缺口端点 @Max(12)：必须钳制后再发。
+    vmOf(wrapper).predictForm.predictMonths = 24
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    expect(predictEmission).toHaveBeenCalledWith({ enterpriseId: 1001, predictMonths: 24 })
+    expect(predictGapPlan).toHaveBeenCalledWith({ predictMonths: 12 })
+    expect(vmOf(wrapper).gapPlan).toEqual(gapPlanFullCoverage)
+    wrapper.unmount()
+  })
+
+  it('renders forecastYear, predictedEmission, allocatedQuota and gap in the gap card', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain(String(Y))
+    expect(text).toContain('5200')
+    expect(text).toContain('4000')
+    expect(text).toContain('1200')
+    wrapper.unmount()
+  })
+
+  it('partial coverage stays on model source, shows numbers and the coverage note (D-05)', async () => {
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanPartialCoverage)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    const text = wrapper.text()
+    // 数值照常显示——绝不因 coverageDays < windowDays 降级成 '—'
+    expect(text).toContain('4000')
+    expect(text).not.toContain('模型预测未覆盖')
+    // 「部分覆盖（164/365 天）」：断言两个数字与「部分覆盖」，不锁整句措辞
+    expect(text).toContain('部分覆盖')
+    expect(text).toContain('164')
+    expect(text).toContain('365')
+    wrapper.unmount()
+  })
+
+  it('does not show the partial coverage note when annualized=false', async () => {
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanFullCoverage)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('部分覆盖')
+    wrapper.unmount()
+  })
+
+  it('annotates the quota row when baseline year falls back (D-06)', async () => {
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanPartialCoverage)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain(`基准年 ${Y - 1}`)
+    expect(text).toContain('最近已结算年')
+    wrapper.unmount()
+  })
+
+  it('does not annotate the baseline year when baselineIsTarget=true', async () => {
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanFullCoverage)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('最近已结算年')
+    wrapper.unmount()
+  })
+
+  it('buy-quota button pushes the gap to the trading market with direction 1', async () => {
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanFullCoverage)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    vmOf(wrapper).buyQuota()
+
+    expect(routerPush).toHaveBeenCalledWith({
+      path: '/enterprise/trading/market',
+      query: { quantity: '1200', direction: '1' },
+    })
+    wrapper.unmount()
+  })
+
+  it('surplus (hasShortfall=false) shows surplus copy and no buy button', async () => {
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanPartialCoverage)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('盈余')
+    expect(text).not.toContain('购买配额')
+    wrapper.unmount()
+  })
+
+  it('credit-offset button navigates to the carbon-neutral projects page (D-03)', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    vmOf(wrapper).viewCreditOffset()
+
+    expect(routerPush).toHaveBeenCalledWith('/enterprise/carbon-neutral/projects')
+    wrapper.unmount()
+  })
+
+  it('insufficient_data shows dashes and the backend reason, never 0', async () => {
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanInsufficient)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('—')
+    expect(text).toContain(`模型预测未覆盖 ${Y} 年度`)
+    expect(wrapper.text()).not.toContain('购买配额')
     wrapper.unmount()
   })
 

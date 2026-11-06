@@ -19,12 +19,18 @@
  * ==============================================================================
  */
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { Files, Medal, Odometer, Trophy } from '@element-plus/icons-vue'
-import { getIndustryRankings, getMyRating, predictEmission } from '../../api/emission'
+import { getIndustryRankings, getMyRating, predictEmission, predictGapPlan } from '../../api/emission'
 import { getEnterpriseInfo } from '../../api/enterprise'
-import type { CarbonPredictionResponse, EmissionRating, EnterpriseResponse } from '../../types'
+import type {
+  CarbonPredictionResponse,
+  EmissionGapPlanResponse,
+  EmissionRating,
+  EnterpriseResponse,
+} from '../../types'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
@@ -33,6 +39,7 @@ import TermTip from '../../components/TermTip.vue'
 import PageHint from '../../components/PageHint.vue'
 
 const { t } = useI18n()
+const router = useRouter()
 
 const activeTab = ref('ratings')
 
@@ -51,6 +58,9 @@ const predictForm = ref({
   enterpriseId: '',
   predictMonths: 6,
 })
+
+const gapPlan = ref<EmissionGapPlanResponse | null>(null)
+const gapPlanLoading = ref(false)
 
 const enterpriseIdNumber = computed(() => {
   const value = Number(predictForm.value.enterpriseId)
@@ -152,18 +162,55 @@ const onPredict = async () => {
     return
   }
 
-  try {
-    predictLoading.value = true
-    predictResult.value = await predictEmission({
+  predictLoading.value = true
+  gapPlanLoading.value = true
+
+  // 两个请求并行发起：缺口测算失败不得阻断预测展示，反之亦然。
+  // 缺口端点 @Max(12)，而本页输入框允许 1-24，故必须钳制后再发。
+  const [predictionResult, gapPlanResult] = await Promise.allSettled([
+    predictEmission({
       enterpriseId: enterpriseIdNumber.value,
       predictMonths: predictForm.value.predictMonths,
-    })
+    }),
+    predictGapPlan({ predictMonths: Math.min(predictForm.value.predictMonths, 12) }),
+  ])
+
+  if (predictionResult.status === 'fulfilled') {
+    predictResult.value = predictionResult.value
     ElMessage.success(t('emissionData.predictionComplete'))
-  } catch {
+  } else {
     ElMessage.error(t('emissionData.predictionFailed'))
-  } finally {
-    predictLoading.value = false
   }
+
+  if (gapPlanResult.status === 'fulfilled') {
+    gapPlan.value = gapPlanResult.value
+  } else {
+    gapPlan.value = null
+    ElMessage.error(t('emissionData.gapPlanFailed'))
+  }
+
+  predictLoading.value = false
+  gapPlanLoading.value = false
+}
+
+/** 缺口值展示：不足时显示 '—'，绝不把 null 渲染成 0。 */
+const gapCell = (value: number | null | undefined) => (value == null ? '—' : `${value} tCO2e`)
+
+const isGapInsufficient = computed(() => gapPlan.value?.source === 'insufficient_data')
+
+const hasGapShortfall = computed(() => gapPlan.value?.hasShortfall === true)
+
+const buyQuota = () => {
+  if (!gapPlan.value || gapPlan.value.gap == null) return
+  router.push({
+    path: '/enterprise/trading/market',
+    query: { quantity: String(Number(gapPlan.value.gap)), direction: '1' },
+  })
+}
+
+/** D-03：系统无碳信用采购通道，此出口只指向「抵扣 / 碳中和项目」，不含购买语义。 */
+const viewCreditOffset = () => {
+  router.push('/enterprise/carbon-neutral/projects')
 }
 
 const getRatingTag = (level?: string) => {
@@ -303,6 +350,61 @@ onMounted(() => {
               </el-descriptions-item>
             </el-descriptions>
 
+            <section v-if="gapPlan" class="gap-plan-panel" v-loading="gapPlanLoading">
+              <h3 class="gap-plan-title">
+                {{ t('emissionData.gapPlanTitle', { year: gapPlan.forecastYear }) }}
+              </h3>
+              <div class="gap-plan">
+                <el-descriptions :column="2" border class="gap-plan-result">
+                  <el-descriptions-item :label="t('emissionData.gapPredictedEmission')">
+                    {{ gapCell(gapPlan.predictedEmission) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item :label="t('emissionData.gapAllocatedQuota')">
+                    <span>{{ gapCell(gapPlan.allocatedQuota) }}</span>
+                    <span v-if="gapPlan.baselineIsTarget === false" class="gap-note">
+                      {{ t('emissionData.gapBaselineFallback', { year: gapPlan.baselineYear }) }}
+                    </span>
+                  </el-descriptions-item>
+                  <el-descriptions-item :label="t('emissionData.gapValue')">
+                    <span>{{ gapCell(gapPlan.gap) }}</span>
+                    <span
+                      v-if="gapPlan.source === 'model' && gapPlan.annualized === true"
+                      class="gap-note"
+                    >
+                      {{ t('emissionData.gapCoverageNote', { covered: gapPlan.coverageDays, total: gapPlan.windowDays }) }}
+                    </span>
+                  </el-descriptions-item>
+                  <el-descriptions-item :label="t('emissionData.gapCoverage')">
+                    {{ gapPlan.coverageDays }} / {{ gapPlan.windowDays }}
+                  </el-descriptions-item>
+                </el-descriptions>
+
+                <el-alert
+                  v-if="isGapInsufficient"
+                  :title="gapPlan.insufficientDataReason || t('emissionData.gapInsufficient')"
+                  type="warning"
+                  :closable="false"
+                  show-icon
+                  class="gap-plan-alert"
+                />
+
+                <div v-if="hasGapShortfall" class="gap-plan-actions">
+                  <el-button type="primary" :loading="gapPlanLoading" @click="buyQuota">
+                    {{ t('emissionData.gapBuyQuota') }}
+                  </el-button>
+                </div>
+                <p v-else-if="gapPlan.source === 'model'" class="gap-surplus">
+                  {{ t('emissionData.gapSurplus', { tons: Math.abs(Number(gapPlan.gap)) }) }}
+                </p>
+
+                <div class="gap-plan-actions">
+                  <el-button :loading="gapPlanLoading" @click="viewCreditOffset">
+                    {{ t('emissionData.gapViewCreditOffset') }}
+                  </el-button>
+                </div>
+              </div>
+            </section>
+
             <el-table
               v-if="predictResult?.predictions?.length"
               :data="predictResult.predictions"
@@ -346,5 +448,38 @@ onMounted(() => {
 
 .prediction-table {
   margin-top: var(--space-4);
+}
+
+.gap-plan-panel {
+  margin-top: var(--space-5);
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+}
+
+.gap-plan-title {
+  margin: 0 0 var(--space-3);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.gap-note {
+  margin-left: var(--space-2);
+  color: var(--text-secondary, #64748b);
+  font-size: 0.85em;
+}
+
+.gap-plan-alert {
+  margin-top: var(--space-3);
+}
+
+.gap-plan-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.gap-surplus {
+  margin: var(--space-3) 0 0;
+  color: var(--text-secondary, #64748b);
 }
 </style>
