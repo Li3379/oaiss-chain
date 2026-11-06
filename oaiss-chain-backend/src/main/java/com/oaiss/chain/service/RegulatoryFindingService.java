@@ -45,6 +45,24 @@ public class RegulatoryFindingService {
     /** 连续驳回观察窗口天数 */
     static final int REJECTION_WINDOW_DAYS = 30;
 
+    /**
+     * AI 推断线索的 evidence 前缀（含观察周期）。
+     *
+     * <p>这是**去重键的一部分**：格式一旦漂移，同周期的重复生成就会静默落库。
+     * 完整形态为 {@code [AI_INFERENCE period=YYYY] ...}，企业表不新增列。</p>
+     */
+    static final String AI_INFERENCE_EVIDENCE_PREFIX = "[AI_INFERENCE period=";
+
+    /**
+     * 降级模型版本标记（小写比较）。
+     *
+     * <p>熔断/降级时 ML 服务返回 {@code modelVersion=fallback} 且
+     * {@code complianceStatus=unknown}。把这种响应当成风险会对所有企业弹按钮，
+     * 当成合规又会掩盖真实风险——唯一正确的处理是**不产生任何结论**。</p>
+     */
+    private static final java.util.Set<String> DEGRADED_MODEL_VERSIONS =
+            java.util.Set.of("fallback", "unknown", "n/a", "");
+
     private final RegulatoryFindingRepository findingRepository;
     private final TradeAuditRepository tradeAuditRepository;
     private final CreditEventRepository creditEventRepository;
@@ -176,6 +194,112 @@ public class RegulatoryFindingService {
         finding.setResolvedAt(LocalDateTime.now());
         finding.setResolveNote(note);
         return findingRepository.save(finding);
+    }
+
+    /**
+     * 由企业境况推断结果生成监管线索（REQ-R3-06）。
+     *
+     * <p><b>错误码分层（T-12-25）：</b>企业存在性与 4001 只在本方法判定一次。
+     * {@code EnterpriseInferenceService#inferEnterprise} 已确立 4001 为「企业不存在」，
+     * 同批推断入口对外必须报同一码，否则前端按码分流时会分裂。
+     * 控制器**不重复判定、也不捕获改写**本方法抛出的异常。</p>
+     *
+     * <p><b>并发守卫（T-12-24）：</b>先对企业行加悲观写锁
+     * （{@link EnterpriseRepository#findByIdForUpdate}），锁持有到事务提交，
+     * 因此「读去重表 → 判定 → 落库」整体原子。ADMIN 手动触发天然可能双击或双标签并发；
+     * {@code synchronized} 只在单 JVM 内有效，故不使用。</p>
+     *
+     * <p><b>去重语义（T-12-11）：</b>同企业 + 同规则 + 同观察周期返回既有记录，
+     * <b>含已处置记录</b>。既有 {@code existsByEnterpriseIdAndRuleCodeAndResolvedFalse}
+     * 不含周期且已处置后不再拦截，会漏掉「同周期重复生成」，故不采用。</p>
+     *
+     * <p><b>降级排除（T-12-10）：</b>modelVersion 属于 fallback / unknown / N/A / 空
+     * 时一律返回空——把熔断响应当成风险或合规都会误导监管。</p>
+     *
+     * @param enterpriseId {@code Enterprise} 表主键
+     * @param inference    服务端刚取得的真实推断结果（绝不来自客户端）
+     * @param periodYear   观察周期（当前合规年度）
+     * @return 命中的线索；降级或未命中风险时为空
+     */
+    @Transactional
+    public java.util.Optional<RegulatoryFinding> recordFromInference(
+            Long enterpriseId,
+            com.oaiss.chain.dto.EnterpriseInferenceResponse inference,
+            int periodYear) {
+
+        // 1) 存在性校验 + 并发守卫：悲观写锁持有到事务提交（见方法注释）
+        enterpriseRepository.findByIdForUpdate(enterpriseId)
+                .filter(e -> !Boolean.TRUE.equals(e.getDeleted()))
+                .orElseThrow(() -> new com.oaiss.chain.exception.BusinessException(
+                        4001, "企业不存在: " + enterpriseId));
+
+        // 2) 降级判定：模型版本异常时不产出任何结论
+        if (inference == null) {
+            return java.util.Optional.empty();
+        }
+        String modelVersion = inference.getModelVersion() == null
+                ? "" : inference.getModelVersion().trim();
+        String degradedKey = modelVersion.toLowerCase(java.util.Locale.ROOT);
+        if (DEGRADED_MODEL_VERSIONS.contains(degradedKey)) {
+            log.info("境况推断为降级响应，不生成监管线索: enterprise={}, modelVersion={}",
+                    enterpriseId, modelVersion);
+            return java.util.Optional.empty();
+        }
+
+        // 3) 风险判定
+        boolean anomaly = Boolean.TRUE.equals(inference.getIsAnomaly());
+        String status = inference.getComplianceStatus() == null
+                ? "" : inference.getComplianceStatus().trim().toLowerCase(java.util.Locale.ROOT);
+        boolean atRisk = "at_risk".equals(status);
+        boolean nonCompliant = "non_compliant".equals(status);
+        boolean risky = anomaly || atRisk || nonCompliant;
+        if (!risky) {
+            return java.util.Optional.empty();
+        }
+
+        // 4) 严重级：后端裁决，前端不参与
+        String severity;
+        if (nonCompliant) {
+            severity = RegulatoryFinding.SEVERITY_CRITICAL;
+        } else if (atRisk) {
+            severity = RegulatoryFinding.SEVERITY_HIGH;
+        } else {
+            severity = RegulatoryFinding.SEVERITY_MEDIUM;
+        }
+
+        // 5) 周期去重：此读在持有企业行写锁之内，与 save 同属一个原子块
+        String marker = AI_INFERENCE_EVIDENCE_PREFIX + periodYear + "]";
+        for (RegulatoryFinding existing : findingRepository
+                .findByEnterpriseIdAndRuleCodeAndDeletedFalseOrderByCreatedAtDesc(
+                        enterpriseId, RegulatoryFinding.RULE_AI_COMPLIANCE_RISK)) {
+            String evidence = existing.getEvidence();
+            if (evidence != null && evidence.startsWith(marker)) {
+                log.info("同周期线索已存在，返回既有记录: enterprise={}, period={}, findingId={}",
+                        enterpriseId, periodYear, existing.getId());
+                return java.util.Optional.of(existing);
+            }
+        }
+
+        // 6) evidence：可解释优先，带实际数值，且前缀可被程序解析
+        List<String> riskFactors = inference.getRiskFactors() == null
+                ? List.of() : inference.getRiskFactors();
+        String evidence = marker
+                + " complianceStatus=" + status
+                + ", isAnomaly=" + anomaly
+                + ", modelVersion=" + modelVersion
+                + ", riskFactors=" + String.join(" / ", riskFactors)
+                + "; 生成人=ADMIN 手动触发";
+
+        RegulatoryFinding saved = findingRepository.save(RegulatoryFinding.builder()
+                .enterpriseId(enterpriseId)
+                .ruleCode(RegulatoryFinding.RULE_AI_COMPLIANCE_RISK)
+                .severity(severity)
+                .evidence(evidence)
+                .resolved(false)
+                .build());
+        log.info("由境况推断生成监管线索: enterprise={}, period={}, severity={}",
+                enterpriseId, periodYear, severity);
+        return java.util.Optional.of(saved);
     }
 
     // ==================== 内部方法 ====================

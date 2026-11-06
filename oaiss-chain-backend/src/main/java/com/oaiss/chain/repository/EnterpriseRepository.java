@@ -1,9 +1,11 @@
 package com.oaiss.chain.repository;
 
 import com.oaiss.chain.entity.Enterprise;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -75,4 +77,18 @@ public interface EnterpriseRepository extends JpaRepository<Enterprise, Long> {
     Page<Enterprise> searchForCounterparty(@Param("kw") String kw,
                                            @Param("selfId") Long selfId,
                                            Pageable pageable);
+
+    /**
+     * 按主键取企业并加**悲观写锁**（{@code SELECT ... FOR UPDATE}）。
+     *
+     * <p>用途：AI 推断线索的周期去重并发守卫。同一企业的并发调用在此串行化，
+     * 锁持有到事务提交——「读去重表 → 判定 → 落库」因此成为一个原子块。
+     * 锁粒度是企业行，跨节点有效；{@code synchronized} 只在单 JVM 内生效，故不采用。</p>
+     *
+     * <p>注意：本方法**不过滤**逻辑删除。调用方需要看到已删除企业并按其返回
+     * 「企业不存在」，而不是把两种情形混成一个不可区分的空值。</p>
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT e FROM Enterprise e WHERE e.id = :id")
+    Optional<Enterprise> findByIdForUpdate(@Param("id") Long id);
 }

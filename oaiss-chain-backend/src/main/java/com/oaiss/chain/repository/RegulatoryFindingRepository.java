@@ -46,4 +46,16 @@ public interface RegulatoryFindingRepository extends JpaRepository<RegulatoryFin
      * 某企业的线索总数（含已处置，用于企业画像）
      */
     long countByEnterpriseIdAndDeletedFalse(Long enterpriseId);
+
+    /**
+     * 按「企业 + 规则」取全部线索（含已处置，按创建时间倒序）。
+     *
+     * <p>用途：AI 推断线索的**周期去重**。既有的
+     * {@link #existsByEnterpriseIdAndRuleCodeAndResolvedFalse} 只拦未处置项且不含周期，
+     * 无法回答「这个观察周期是否已经生成过」——已处置的同周期线索会被漏判并重复落库。
+     * 去重键由 evidence 的 {@code [AI_INFERENCE period=YYYY]} 前缀提供，
+     * 因此这里必须取回全部历史行由调用方逐条比对前缀。</p>
+     */
+    List<RegulatoryFinding> findByEnterpriseIdAndRuleCodeAndDeletedFalseOrderByCreatedAtDesc(
+            Long enterpriseId, String ruleCode);
 }

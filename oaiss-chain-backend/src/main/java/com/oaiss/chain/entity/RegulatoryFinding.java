@@ -44,6 +44,14 @@ public class RegulatoryFinding extends BaseEntity {
     public static final String RULE_CREDIT_PLUNGE = "CREDIT_PLUNGE";
     /** 洗售拦截：撮合引擎曾拦截该企业的自成交 */
     public static final String RULE_WASH_TRADING_BLOCKED = "WASH_TRADING_BLOCKED";
+    /**
+     * 企业境况推断命中风险：由 {@code EnterpriseInferenceService} 的推断结果触发，
+     * 与规则引擎扫描出的线索同表同语义（同为监管的「发现」，不改变任何业务状态）。
+     *
+     * <p>本规则**不新增字段**：观察周期以 evidence 的可解析前缀
+     * {@code [AI_INFERENCE period=YYYY]} 承载，去重按「同企业 + 同规则 + 同周期」判定。</p>
+     */
+    public static final String RULE_AI_COMPLIANCE_RISK = "AI_COMPLIANCE_RISK";
 
     // ==================== 严重等级 ====================
 

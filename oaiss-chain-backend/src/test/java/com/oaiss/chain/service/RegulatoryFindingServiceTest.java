@@ -66,6 +66,11 @@ class RegulatoryFindingServiceTest {
         when(findingRepository.save(any(RegulatoryFinding.class))).thenAnswer(i -> i.getArgument(0));
         when(findingRepository.existsByEnterpriseIdAndRuleCodeAndResolvedFalse(anyLong(), anyString()))
                 .thenReturn(false);
+        // recordFromInference 走悲观写锁版本的存在性校验；默认指向同一家企业
+        when(enterpriseRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(enterprise));
+        // 周期去重查询：默认无历史线索，避免 NPE
+        when(findingRepository.findByEnterpriseIdAndRuleCodeAndDeletedFalseOrderByCreatedAtDesc(
+                anyLong(), anyString())).thenReturn(List.of());
     }
 
     @Test
@@ -192,5 +197,168 @@ class RegulatoryFindingServiceTest {
 
         assertTrue(result.containsKey(10L));
         assertEquals(1, result.get(10L).size() >= 1 ? 1 : 0);
+    }
+
+    // ==================== recordFromInference（REQ-R3-06） ====================
+
+    private com.oaiss.chain.dto.EnterpriseInferenceResponse inference(
+            String modelVersion, String complianceStatus, Boolean isAnomaly, List<String> riskFactors) {
+        return com.oaiss.chain.dto.EnterpriseInferenceResponse.builder()
+                .enterpriseId(10L)
+                .complianceStatus(complianceStatus)
+                .isAnomaly(isAnomaly)
+                .riskFactors(riskFactors)
+                .modelVersion(modelVersion)
+                .build();
+    }
+
+    private RegulatoryFinding existingFinding(String evidence) {
+        return RegulatoryFinding.builder()
+                .enterpriseId(10L)
+                .ruleCode(RegulatoryFinding.RULE_AI_COMPLIANCE_RISK)
+                .severity(RegulatoryFinding.SEVERITY_HIGH)
+                .evidence(evidence)
+                .resolved(false)
+                .build();
+    }
+
+    @Test
+    @DisplayName("规则常量 AI_COMPLIANCE_RISK 存在且不超过 rule_code 32 字限长")
+    void ruleAiComplianceRisk_constantIsValid() {
+        assertEquals("AI_COMPLIANCE_RISK", RegulatoryFinding.RULE_AI_COMPLIANCE_RISK);
+        assertTrue(RegulatoryFinding.RULE_AI_COMPLIANCE_RISK.length() <= 32);
+    }
+
+    @Test
+    @DisplayName("at_risk 推断命中：severity=HIGH，evidence 以 [AI_INFERENCE period=2026] 开头")
+    void recordFromInference_atRisk_createsHighFinding() {
+        var result = service.recordFromInference(10L,
+                inference("1.0.0", "at_risk", false, List.of("credit_score_low")), 2026);
+
+        assertTrue(result.isPresent(), "at_risk 应命中风险");
+        RegulatoryFinding f = result.get();
+        assertEquals(RegulatoryFinding.RULE_AI_COMPLIANCE_RISK, f.getRuleCode());
+        assertEquals(RegulatoryFinding.SEVERITY_HIGH, f.getSeverity());
+        assertTrue(f.getEvidence().startsWith("[AI_INFERENCE period=2026]"),
+                "evidence 必须以可解析前缀开头，实际: " + f.getEvidence());
+        verify(findingRepository).save(any(RegulatoryFinding.class));
+    }
+
+    @Test
+    @DisplayName("non_compliant 推断命中：severity=CRITICAL")
+    void recordFromInference_nonCompliant_createsCriticalFinding() {
+        var result = service.recordFromInference(10L,
+                inference("1.0.0", "non_compliant", false, List.of()), 2026);
+
+        assertTrue(result.isPresent());
+        assertEquals(RegulatoryFinding.SEVERITY_CRITICAL, result.get().getSeverity());
+    }
+
+    @Test
+    @DisplayName("仅 isAnomaly=true 且 complianceStatus=compliant：仍算命中，severity=MEDIUM")
+    void recordFromInference_anomalyOnly_createsMediumFinding() {
+        var result = service.recordFromInference(10L,
+                inference("1.0.0", "compliant", true, List.of()), 2026);
+
+        assertTrue(result.isPresent(), "isAnomaly=true 本身即为风险信号");
+        assertEquals(RegulatoryFinding.SEVERITY_MEDIUM, result.get().getSeverity());
+    }
+
+    @Test
+    @DisplayName("降级模型版本（fallback / unknown / N/A / 空）一律不产生线索")
+    void recordFromInference_degradedModelVersion_producesNothing() {
+        for (String degraded : List.of("fallback", "unknown", "N/A", "  ", "FallBack")) {
+            var result = service.recordFromInference(10L,
+                    inference(degraded, "unknown", true, List.of()), 2026);
+            assertTrue(result.isEmpty(),
+                    "降级模型版本 '" + degraded + "' 不得产生线索（isAnomaly=true 也不行）");
+        }
+        verify(findingRepository, never()).save(any(RegulatoryFinding.class));
+    }
+
+    @Test
+    @DisplayName("isAnomaly=null 且 complianceStatus=unknown：不命中")
+    void recordFromInference_nullAnomalyUnknownStatus_noHit() {
+        var result = service.recordFromInference(10L,
+                inference("1.0.0", "unknown", null, List.of()), 2026);
+
+        assertTrue(result.isEmpty());
+        verify(findingRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("同企业同周期已有线索（含已处置）：返回既有记录，不再 save")
+    void recordFromInference_samePeriodExisting_returnsExisting() {
+        RegulatoryFinding resolved = existingFinding("[AI_INFERENCE period=2026] 旧线索");
+        resolved.setResolved(true);
+        when(findingRepository.findByEnterpriseIdAndRuleCodeAndDeletedFalseOrderByCreatedAtDesc(
+                10L, RegulatoryFinding.RULE_AI_COMPLIANCE_RISK)).thenReturn(List.of(resolved));
+
+        var result = service.recordFromInference(10L,
+                inference("1.0.0", "at_risk", false, List.of()), 2026);
+
+        assertTrue(result.isPresent());
+        assertSame(resolved, result.get(), "已处置的同周期线索同样算「已生成」，原样返回");
+        verify(findingRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("同企业不同周期（2026 vs 2027）：各建一条，不互相去重")
+    void recordFromInference_differentPeriod_createsSeparateFindings() {
+        RegulatoryFinding period2026 = existingFinding("[AI_INFERENCE period=2026] 旧线索");
+        when(findingRepository.findByEnterpriseIdAndRuleCodeAndDeletedFalseOrderByCreatedAtDesc(
+                10L, RegulatoryFinding.RULE_AI_COMPLIANCE_RISK)).thenReturn(List.of(period2026));
+
+        var result2027 = service.recordFromInference(10L,
+                inference("1.0.0", "at_risk", false, List.of()), 2027);
+
+        assertTrue(result2027.isPresent(), "2027 周期尚无线索，应新建");
+        assertNotSame(period2026, result2027.get());
+        assertTrue(result2027.get().getEvidence().startsWith("[AI_INFERENCE period=2027]"));
+        verify(findingRepository, times(1)).save(any(RegulatoryFinding.class));
+    }
+
+    @Test
+    @DisplayName("企业不存在：code=4001（不是 1002），且不 save")
+    void recordFromInference_missingEnterprise_throws4001() {
+        when(enterpriseRepository.findByIdForUpdate(999L)).thenReturn(Optional.empty());
+
+        var ex = assertThrows(com.oaiss.chain.exception.BusinessException.class,
+                () -> service.recordFromInference(999L,
+                        inference("1.0.0", "at_risk", false, List.of()), 2026));
+
+        assertEquals(4001, ex.getCode(), "企业不存在应与 EnterpriseInferenceService 同码（4001）");
+        verify(findingRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("逻辑删除的企业视为不存在：同样 4001")
+    void recordFromInference_deletedEnterprise_throws4001() {
+        Enterprise deleted = new Enterprise();
+        deleted.setId(11L);
+        deleted.setDeleted(true);
+        when(enterpriseRepository.findByIdForUpdate(11L)).thenReturn(Optional.of(deleted));
+
+        var ex = assertThrows(com.oaiss.chain.exception.BusinessException.class,
+                () -> service.recordFromInference(11L,
+                        inference("1.0.0", "at_risk", false, List.of()), 2026));
+
+        assertEquals(4001, ex.getCode());
+        verify(findingRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("并发守卫：去重读取发生在企业行悲观写锁之内（先 findByIdForUpdate 后查询）")
+    void recordFromInference_readsDedupeAfterAcquiringLock() {
+        var order = org.mockito.Mockito.inOrder(enterpriseRepository, findingRepository);
+
+        service.recordFromInference(10L,
+                inference("1.0.0", "at_risk", false, List.of()), 2026);
+
+        order.verify(enterpriseRepository).findByIdForUpdate(10L);
+        order.verify(findingRepository)
+                .findByEnterpriseIdAndRuleCodeAndDeletedFalseOrderByCreatedAtDesc(
+                        10L, RegulatoryFinding.RULE_AI_COMPLIANCE_RISK);
+        order.verify(findingRepository).save(any(RegulatoryFinding.class));
     }
 }
