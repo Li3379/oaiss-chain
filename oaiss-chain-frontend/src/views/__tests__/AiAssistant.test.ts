@@ -167,6 +167,67 @@ describe('AiAssistant.vue', () => {
     wrapper.unmount()
   })
 
+  it('报告诊断 502：显示「服务不可用」而非数据不足', async () => {
+    const { runReportAnalysis, getAiContext } = await import('../../api/aiAssistant')
+    vi.mocked(getAiContext).mockResolvedValueOnce({
+      entityType: 'REPORT',
+      entityId: 7,
+      label: 'RPT-1',
+      summary: { totalEmission: 100, scope1Emission: 60, scope2Emission: 40 },
+    } as never)
+    vi.mocked(runReportAnalysis).mockRejectedValueOnce({
+      response: { status: 502, data: { code: 502, message: 'ML down' } },
+    })
+
+    const wrapper = mountAs(ROLE.ENTERPRISE)
+    await flushPromises()
+
+    await wrapper.findAll('[data-testid="capability-card"]')[1].trigger('click')
+    await flushPromises()
+    // el-button 在本文件被 stub 成原生 button，trigger('click') 不会走组件的 @click；
+    // 直接调用面板方法，锁的是错误分态逻辑本身。
+    const panel = wrapper.findComponent({ name: 'AiAssistantPanel' })
+    await (panel.vm as unknown as { analyseReport: () => Promise<void> }).analyseReport()
+    await flushPromises()
+
+    const err = wrapper.find('[data-testid="ai-error"]')
+    expect(err.exists()).toBe(true)
+    expect(err.text()).toContain('aiAssistant.serviceUnavailable')
+    expect(err.text()).not.toContain('aiAssistant.insufficientData')
+    wrapper.unmount()
+  })
+
+  it('报告诊断 insufficient_data：显示数据不足与后端原因，而非服务不可用', async () => {
+    const { runReportAnalysis, getAiContext } = await import('../../api/aiAssistant')
+    vi.mocked(getAiContext).mockResolvedValueOnce({
+      entityType: 'REPORT',
+      entityId: 7,
+      label: 'RPT-1',
+      summary: { totalEmission: 100, scope1Emission: 60, scope2Emission: 40 },
+    } as never)
+    vi.mocked(runReportAnalysis).mockResolvedValueOnce({
+      insufficient_data: true,
+      insufficient_data_reason: '该报告缺少可用排放量',
+    } as never)
+
+    const wrapper = mountAs(ROLE.ENTERPRISE)
+    await flushPromises()
+
+    await wrapper.findAll('[data-testid="capability-card"]')[1].trigger('click')
+    await flushPromises()
+    const panel = wrapper.findComponent({ name: 'AiAssistantPanel' })
+    await (panel.vm as unknown as { analyseReport: () => Promise<void> }).analyseReport()
+    await flushPromises()
+
+    const errEl = wrapper.find('[data-testid="ai-error"]')
+    // 用分态 class 断言，不用文案子串——insufficientDataReason 标签在
+    // 任何分态下都会渲染，纯文案断言会把 genericError 也判成通过。
+    expect(errEl.classes()).toContain('ai-error--insufficientData')
+    expect(errEl.classes()).not.toContain('ai-error--genericError')
+    expect(errEl.text()).toContain('该报告缺少可用排放量')
+    wrapper.unmount()
+  })
+
   it('role 为空时渲染空态而不是崩溃', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)

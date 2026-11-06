@@ -453,7 +453,7 @@ async function runInference(): Promise<void> {
       <!-- ========== 报告诊断：必须先有上下文 ========== -->
       <template v-else-if="selected === AI_CAPABILITY.REPORT_ANALYSIS">
         <div class="ai-row">
-          <el-button type="primary" :disabled="!contextReady || running" :loading="running" @click="analyseReport">
+          <el-button type="primary" data-testid="analyse-report" :disabled="!contextReady || running" :loading="running" @click="analyseReport">
             {{ t('aiAssistant.runOnContext') }}
           </el-button>
           <span v-if="!contextReady" class="ai-muted">{{ t('aiAssistant.selectEntityFirst') }}</span>
@@ -590,7 +590,7 @@ async function runInference(): Promise<void> {
       </template>
 
       <!-- 错误三态：服务不可用（可重试） / 数据不足（原因） / 其它 -->
-      <div v-if="errorState" class="ai-error" :class="`ai-error--${errorState}`">
+      <div v-if="errorState" class="ai-error" :class="`ai-error--${errorState}`" data-testid="ai-error">
         <p v-if="errorState === 'serviceUnavailable'" class="ai-error__text">
           {{ t('aiAssistant.serviceUnavailable') }}
         </p>
