@@ -27,7 +27,7 @@
  *     * POST   /api/v1/file/upload                -> uploadFile() 上传核算凭据材料
  * ==============================================================================
  */
-import { reactive, ref, computed, watch, onMounted } from 'vue'
+import { reactive, ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, Clock, CopyDocument, Cpu, DataAnalysis, Document, Key, Link, Lock, Paperclip, Search, TrendCharts, Warning } from '@element-plus/icons-vue'
@@ -49,10 +49,15 @@ import EmissionComposition from '../../components/EmissionComposition.vue'
 import EmissionDataPanel from '../../components/EmissionDataPanel.vue'
 import TermTip from '../../components/TermTip.vue'
 import EmptyHint from '../../components/EmptyHint.vue'
+import AiAssistantFab from '../../components/AiAssistantFab.vue'
+import { useAppStore } from '../../store'
+import { useAiContext } from '../../composables/useAiContext'
 
 const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
+const appStore = useAppStore()
+const { setAiContext, clearAiContext } = useAiContext()
 
 // 准入证书门禁：无有效证书时禁止提交送审（后端以 7001 拒绝），
 // 创建草稿不拦——草稿不产生对外证据。
@@ -67,6 +72,9 @@ const aiReportTarget = ref<CarbonReportResponse | null>(null)
 const onGenerateAiAnalysis = async (report: CarbonReportResponse | null) => {
   if (!report) return
   aiReportTarget.value = report
+  // 本页表格只有 row-dblclick，没有 selection-change：上下文只挂在这两条既有操作路径上，
+  // 不为了 AI 而新增选择列（会改变列结构并波及既有页面测试）。
+  setAiContext({ page: 'carbon-upload', entityType: 'REPORT', entityId: report.id })
   aiAnalysisDialogVisible.value = true
   aiAnalysisLoading.value = true
   aiAnalysisData.value = null
@@ -916,6 +924,8 @@ const overviewStats = computed(() => {
 })
 
 const viewDetail = (row: CarbonReportResponse) => {
+  // 进详情前也写一次上下文：详情页返回列表后浮层仍能就当前报告提问。
+  setAiContext({ page: 'carbon-upload', entityType: 'REPORT', entityId: row.id })
   router.push(`/enterprise/carbon/reports/${row.id}`)
 }
 
@@ -958,6 +968,10 @@ onMounted(async () => {
     }
   }
 })
+
+// 离开页面时清掉上下文：否则下一个进入的页面（或同一浏览器会话里的另一角色）
+// 会带着上一张报告的主键去请求 /copilot/context。
+onUnmounted(() => clearAiContext())
 </script>
 
 <template>
@@ -1497,6 +1511,8 @@ onMounted(async () => {
         </el-button>
       </template>
     </el-dialog>
+
+    <AiAssistantFab :role="appStore.role" page="carbon-upload" entity-type="REPORT" />
   </section>
 </template>
 

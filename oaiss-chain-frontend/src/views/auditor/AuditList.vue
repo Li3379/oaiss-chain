@@ -21,7 +21,7 @@
  *     * GET  /api/v1/reviewer/qualification/my -> getMyReviewerQualification() 执业资质
  * ==============================================================================
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { CircleCheck, CircleClose, Cpu, Key, Odometer, Warning } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -48,8 +48,13 @@ import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
 import TermTip from '../../components/TermTip.vue'
 import EmissionDataPanel from '../../components/EmissionDataPanel.vue'
+import AiAssistantFab from '../../components/AiAssistantFab.vue'
+import { useAppStore } from '../../store'
+import { useAiContext } from '../../composables/useAiContext'
 
 const { t } = useI18n()
+const appStore = useAppStore()
+const { setAiContext, clearAiContext } = useAiContext()
 
 type ReviewerTableRow = CarbonReportResponse & {
   enterprise?: string
@@ -347,6 +352,8 @@ function openReviewDialog(row: ReviewerTableRow): void {
   if (!canReviewRow(row)) return
 
   reviewingRow.value = row
+  // 审核对象就是当前上下文实体：打开弹窗即锁定，关闭即释放。
+  setAiContext({ page: 'audit-list', entityType: 'REPORT', entityId: row.id })
   reviewForm.value = {
     reportId: row.id,
     approved: true,
@@ -358,6 +365,8 @@ function openReviewDialog(row: ReviewerTableRow): void {
 function closeReviewDialog(): void {
   reviewDialogVisible.value = false
   reviewingRow.value = null
+  // 关闭弹窗必须清空：否则下一张报告会沿用上一张的主键去请求 /copilot/context。
+  clearAiContext()
   reviewSubmitting.value = false
   reviewForm.value = { ...EMPTY_REVIEW_FORM }
 }
@@ -490,6 +499,8 @@ onMounted(() => {
   void fetchStatistics()
   void fetchReviewerInfo()
 })
+
+onUnmounted(() => clearAiContext())
 </script>
 
 <template>
@@ -706,6 +717,10 @@ onMounted(() => {
         >{{ t('common.submit') }}</el-button>
       </template>
     </el-dialog>
+
+    <!-- 角色取 store 而不是写死 REVIEWER：路由 meta.roles 含 ADMIN，
+         写死会让管理员看到一张空面板（ADMIN 在矩阵里同样拥有 REPORT_ANALYSIS）。 -->
+    <AiAssistantFab :role="appStore.role" page="audit-list" entity-type="REPORT" />
   </section>
 </template>
 

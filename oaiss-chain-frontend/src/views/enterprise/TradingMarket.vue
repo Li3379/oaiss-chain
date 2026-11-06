@@ -21,7 +21,7 @@
  *     * GET  /api/v1/carbon-coin/account -> getMyAccount() 获取碳币钱包资产
  * ==============================================================================
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, Cpu, Histogram, InfoFilled, PriceTag, Wallet } from '@element-plus/icons-vue'
@@ -45,8 +45,13 @@ import StatusTag from '../../components/StatusTag.vue'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
+import AiAssistantFab from '../../components/AiAssistantFab.vue'
+import { useAppStore } from '../../store'
+import { useAiContext } from '../../composables/useAiContext'
 
 const { t } = useI18n()
+const appStore = useAppStore()
+const { setAiContext, clearAiContext } = useAiContext()
 
 // 准入证书门禁：无有效证书时不得发起挂单（后端会以 7001 拒绝）。
 // 前端据此禁用入口按钮并给出原因，避免用户点了才被拒。
@@ -204,6 +209,9 @@ const onMatchPageChange = (current: number) => {
 const onTabChange = () => {
   page.value = 1
   matchPage.value = 1
+  // 切 tab 即换数据源：match tab 渲染成交明细（无挂单实体），其余 tab 的勾选也已被清空，
+  // 一律清掉上下文，等用户在目标表格重新勾选，避免把上个 tab 的挂单带进面板。
+  clearAiContext()
   fetchData()
 }
 
@@ -220,6 +228,12 @@ const goToOrders = () => {
 
 const onSelectionChange = (rows: AuctionOrderResponse[]) => {
   selectedRows.value = rows
+  // 只有「恰好选中一条」才有明确的实体可问；多选与清空都归零。
+  if (rows.length === 1) {
+    setAiContext({ page: 'trading-market', entityType: 'AUCTION_ORDER', entityId: rows[0].id })
+  } else {
+    clearAiContext()
+  }
 }
 
 const onSizeChange = (size: number) => {
@@ -350,6 +364,8 @@ onMounted(() => {
   fetchData()
   loadUserAssets().then(() => loadProcurementAdvice())
 })
+
+onUnmounted(() => clearAiContext())
 
 /** 页头右上角主操作：创建挂单（索引 0） */
 const onHeaderAction = (_index: number) => {
@@ -671,6 +687,8 @@ const marketStats = computed(() => [
         <el-button type="primary" :loading="submitting" @click="onSave">{{ t('tradingMarket.btnSubmit') }}</el-button>
       </template>
     </el-dialog>
+
+    <AiAssistantFab :role="appStore.role" page="trading-market" entity-type="AUCTION_ORDER" />
   </section>
 </template>
 
