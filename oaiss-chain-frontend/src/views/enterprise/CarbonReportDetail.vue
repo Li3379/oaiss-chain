@@ -714,10 +714,21 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
       <!-- 遵循 Phase 8 R1 铁律：企业端仅保留存证有效性与时间戳 -->
       <DataPanel :title="t('carbonReportDetail.sectionBlockchain')">
         <div class="detail-body">
-          <div v-if="report.status === 5 || report.onChainAt" class="onchain-card">
+          <!-- 守卫必须包含 chainMark：HISTORICAL_MOCK 意味着哈希只在库里、链上没有，
+               是最需要告警的情形；只按 status/onChainAt 判断会把它整块藏起来。 -->
+          <div
+            v-if="report.chainMark === 'HISTORICAL_MOCK' || report.status === 5 || report.onChainAt"
+            class="onchain-card"
+          >
             <div class="onchain-header">
-              <el-tag type="success" size="large" effect="dark">
-                {{ t('carbonReportDetail.chainCertified') }}
+              <el-tag
+                :type="report.chainMark === 'HISTORICAL_MOCK' ? 'warning' : 'success'"
+                size="large"
+                effect="dark"
+              >
+                {{ report.chainMark === 'HISTORICAL_MOCK'
+                  ? t('carbonReportDetail.chainMockNotVerifiable')
+                  : t('carbonReportDetail.chainCertified') }}
               </el-tag>
               <span v-if="report.onChainAt" class="onchain-time">
                 {{ t('carbonReportDetail.onChainAt') }}: {{ formatDateTime(report.onChainAt) }}

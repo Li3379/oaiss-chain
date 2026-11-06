@@ -227,6 +227,27 @@ describe('CarbonReportDetail.vue', () => {
     wrapper.unmount()
   })
 
+  // Phase 10 重构时这条用例随弹窗一起被删过，导致守卫退化为 status/onChainAt，
+  // 「库里写着哈希、链上并没有」的最危险情形被整块藏起。此用例锁定该边界。
+  it('用例 3b: HISTORICAL_MOCK 在既非 status 5 也无 onChainAt 时仍必须告警', async () => {
+    vi.mocked(getReport).mockResolvedValueOnce({
+      ...mockReport,
+      status: 4,
+      chainMark: 'HISTORICAL_MOCK',
+      onChainAt: null,
+    } as never)
+
+    const wrapper = mountDetail()
+    await flush()
+
+    expect(wrapper.find('.historical-mock-alert').exists()).toBe(true)
+    expect(wrapper.text()).toContain('这条存证的链上记录不可核验')
+    // 不能一边告警一边挂绿色「存证已生效」徽标
+    expect(wrapper.text()).not.toContain('区块链存证已生效')
+
+    wrapper.unmount()
+  })
+
   it('用例 4 (REQ-R2-08 导出交互): 触发 Excel 导出与 PDF 打印', async () => {
     vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
     vi.mocked(exportReportExcel).mockResolvedValueOnce(new Blob(['mock-excel']))

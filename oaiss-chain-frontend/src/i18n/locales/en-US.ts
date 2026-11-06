@@ -592,6 +592,7 @@ export default {
     recRecovery: 'Decommissioned Equipment SF6 Recovery (kg)',
     outputQuantityPower: 'Power Supply (MWh)',
     reviseAndResubmit: 'Revise & Resubmit',
+    chainMockNotVerifiable: 'Attestation Unverifiable (Historical Local Test Data)',
   },
   tradingP2P: {
     breadcrumbTrading: 'Carbon Trading',

@@ -592,6 +592,7 @@ export default {
     recRecovery: '退役设备 SF6 回收量 (kg)',
     outputQuantityPower: '供电量 (MWh)',
     reviseAndResubmit: '修改并重新提交',
+    chainMockNotVerifiable: '存证不可核验（历史本地测试数据）',
   },
   tradingP2P: {
     identityFilterLabel: '\u8eab\u4efd',
