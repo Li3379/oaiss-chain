@@ -12,6 +12,7 @@ import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.CarbonPredictionService;
 import com.oaiss.chain.service.EmissionGapPlanService;
 import com.oaiss.chain.service.EmissionRatingService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -28,10 +29,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -74,6 +77,15 @@ class EmissionControllerTest {
         emissionRating.setRatingLevel("A");
         emissionRating.setTotalEmission(new BigDecimal("10000.00"));
         emissionRating.setEmissionIntensity(new BigDecimal("0.01"));
+    }
+
+    /**
+     * predict 的归属解析会读取 SecurityContext 中的 principal；用例之间必须隔离，
+     * 否则上一条 ENTERPRISE 用例的认证会污染 ADMIN / 未认证用例（T-12-16）。
+     */
+    @AfterEach
+    void clearSecurityContext() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -206,13 +218,41 @@ class EmissionControllerTest {
         verify(ratingService).getIndustryRanking("2024");
     }
 
-    @Test
-    @DisplayName("AI碳排放预测成功")
-    void testPredictSuccess() throws Exception {
-        CarbonPredictionRequest request = new CarbonPredictionRequest();
-        request.setEnterpriseId(1L);
-        request.setPredictMonths(3);
+    /** 预测端点的企业归属解析依赖 SecurityContext 中的 ENTERPRISE principal（D-04）。 */
+    private void authenticateAsEnterprise(long userId) {
+        JwtUserDetails principal = JwtUserDetails.builder()
+                .userId(userId)
+                .username("enterprise_user")
+                .userType(1)
+                .roles(List.of("ENTERPRISE"))
+                .enterpriseId(1L)
+                .enabled(true)
+                .build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE"))));
+    }
 
+    private void authenticateAsAdmin(long userId) {
+        JwtUserDetails principal = JwtUserDetails.builder()
+                .userId(userId)
+                .username("admin_user")
+                .userType(4)
+                .roles(List.of("ADMIN"))
+                .enabled(true)
+                .build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+    }
+
+    private Enterprise enterprise(long id) {
+        Enterprise enterprise = new Enterprise();
+        enterprise.setId(id);
+        return enterprise;
+    }
+
+    private CarbonPredictionResponse stubPredictionResponse(long enterpriseId) {
         CarbonPredictionResponse.PredictionPoint point1 = CarbonPredictionResponse.PredictionPoint.builder()
                 .period("M+1")
                 .predictedEmission(new BigDecimal("9000.00"))
@@ -222,13 +262,25 @@ class EmissionControllerTest {
                 .predictedEmission(new BigDecimal("8500.00"))
                 .build();
 
-        CarbonPredictionResponse response = CarbonPredictionResponse.builder()
-                .enterpriseId(1L)
+        return CarbonPredictionResponse.builder()
+                .enterpriseId(enterpriseId)
                 .predictions(List.of(point1, point2))
                 .confidence(0.85)
                 .build();
+    }
 
-        when(predictionService.predict(any(CarbonPredictionRequest.class))).thenReturn(response);
+    @Test
+    @DisplayName("AI碳排放预测成功")
+    void testPredictSuccess() throws Exception {
+        authenticateAsEnterprise(1L);
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L))
+                .thenReturn(Optional.of(enterprise(1L)));
+        when(predictionService.predict(any(CarbonPredictionRequest.class)))
+                .thenReturn(stubPredictionResponse(1L));
+
+        CarbonPredictionRequest request = new CarbonPredictionRequest();
+        request.setEnterpriseId(1L);
+        request.setPredictMonths(3);
 
         mockMvc.perform(post("/emission/predict")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -238,6 +290,75 @@ class EmissionControllerTest {
                 .andExpect(jsonPath("$.data.enterpriseId").value(1))
                 .andExpect(jsonPath("$.data.confidence").value(0.85));
 
-        verify(predictionService).predict(any(CarbonPredictionRequest.class));
+        // predictMonths 必须原样透传，不能被归属解析吞掉
+        verify(predictionService).predict(argThat(r ->
+                r.getEnterpriseId().equals(1L) && Integer.valueOf(3).equals(r.getPredictMonths())));
+    }
+
+    @Test
+    @DisplayName("AI碳排放预测-企业用户传他人企业ID时被 token 企业覆盖（D-04）")
+    void predict_enterpriseOverridesBodyEnterpriseId() throws Exception {
+        authenticateAsEnterprise(1L);
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L))
+                .thenReturn(Optional.of(enterprise(1L)));
+        when(predictionService.predict(any(CarbonPredictionRequest.class)))
+                .thenReturn(stubPredictionResponse(1L));
+
+        CarbonPredictionRequest request = new CarbonPredictionRequest();
+        request.setEnterpriseId(999L);
+        request.setPredictMonths(3);
+
+        mockMvc.perform(post("/emission/predict")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 关键断言：service 收到的 enterpriseId 只能是 token 关联企业，而非请求体的 999
+        verify(predictionService).predict(argThat(r ->
+                r.getEnterpriseId().equals(1L) && Integer.valueOf(3).equals(r.getPredictMonths())));
+    }
+
+    @Test
+    @DisplayName("AI碳排放预测-企业用户无关联企业返回 4004 且不调用 service")
+    void predict_enterpriseWithoutEnterprise_returns4004() throws Exception {
+        authenticateAsEnterprise(77L);
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(77L)).thenReturn(Optional.empty());
+
+        CarbonPredictionRequest request = new CarbonPredictionRequest();
+        request.setEnterpriseId(999L);
+        request.setPredictMonths(3);
+
+        mockMvc.perform(post("/emission/predict")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(4004));
+
+        verifyNoInteractions(predictionService);
+    }
+
+    @Test
+    @DisplayName("AI碳排放预测-管理员保留请求体企业ID（可跨企业）")
+    void predict_adminKeepsBodyEnterpriseId() throws Exception {
+        authenticateAsAdmin(4L);
+        when(predictionService.predict(any(CarbonPredictionRequest.class)))
+                .thenReturn(stubPredictionResponse(999L));
+
+        CarbonPredictionRequest request = new CarbonPredictionRequest();
+        request.setEnterpriseId(999L);
+        request.setPredictMonths(3);
+
+        mockMvc.perform(post("/emission/predict")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.enterpriseId").value(999));
+
+        verify(predictionService).predict(argThat(r ->
+                r.getEnterpriseId().equals(999L) && Integer.valueOf(3).equals(r.getPredictMonths())));
+        // 管理员不应触发企业归属查询
+        verifyNoInteractions(enterpriseRepository);
     }
 }
