@@ -64,6 +64,7 @@ jobs:
           run_gate scripts/gates/doc-verify.mjs
           run_gate scripts/gates/i18n-verify.mjs
           run_gate scripts/gates/role-matrix-verify.mjs
+          run_gate scripts/gates/ai-capability-verify.mjs
           run_gate scripts/gates/closure-audit.mjs
           run_gate scripts/gates/workflow-verify.mjs
           run_gate scripts/gates/jpa-schema-verify.mjs
