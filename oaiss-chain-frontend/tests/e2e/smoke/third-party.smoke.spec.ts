@@ -14,8 +14,13 @@ test.describe('Role: Third Party - Smoke', () => {
     await page.goto('/third-party/monitor')
     await page.waitForLoadState('networkidle')
     const layout = new Layout(page)
-    await layout.expectSidebar(['监管中心', '区块链', '搜索查询'])
-    await layout.expectRailCount(3)
+    // Phase 11 新增「智能助手」入口，按 menu.ts 声明顺序位于「区块链」之后、「搜索查询」之前。
+    await layout.expectSidebar(['监管中心', '区块链', '智能助手', '搜索查询'])
+    await layout.expectRailCount(4)
+    // 监管端同时新增「数据智能」顶栏页签（monitor / intel / search 三枚）。
+    // 本规格暂不锁定页签数，避免与菜单顺序解耦后频繁误报；
+    // 页签数量由 reviewer / admin 两份规格的 expectTopTabCount 承担。
+
   })
 
   test('user info displayed', async ({ page }) => {

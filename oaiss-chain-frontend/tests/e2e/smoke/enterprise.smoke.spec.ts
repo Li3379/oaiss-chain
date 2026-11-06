@@ -19,8 +19,9 @@ test.describe('Role: Enterprise - Smoke', () => {
     await page.goto('/enterprise/carbon/upload')
     await page.waitForLoadState('networkidle')
     const layout = new Layout(page)
-    // pen 图标栏：11 个入口，可访问名用完整菜单名（短标签只在视觉层）
+    // pen 图标栏：12 个入口，可访问名用完整菜单名（短标签只在视觉层）
     // 区块浏览器已移交 ADMIN / THIRD_PARTY，企业端不再渲染该入口。
+    // Phase 11 新增「智能助手」入口（位于「AI智能预测」之后、「搜索查询」之前）。
     await layout.expectSidebar([
       '碳核算',
       'P2P订单管理',
@@ -31,10 +32,11 @@ test.describe('Role: Enterprise - Smoke', () => {
       '碳币账户',
       '碳中和',
       'AI智能预测',
+      '智能助手',
       '搜索查询',
       '个人中心',
     ])
-    await layout.expectRailCount(11)
+    await layout.expectRailCount(12)
   })
 
   test('user info displayed', async ({ page }) => {
