@@ -132,7 +132,19 @@ function httpStatus(err: unknown): number | undefined {
   return response?.status
 }
 
+/**
+ * 取后端给出的业务原因。AxiosError 的 `.message` 是
+ * "Request failed with status code 403" 这类英文传输层文案，
+ * 真正的拒绝原因在 `response.data.message`。两者都要试，业务原因优先。
+ */
 function errorMessageOf(err: unknown): string {
+  if (err && typeof err === 'object' && 'response' in err) {
+    const response = (err as { response?: { data?: { message?: unknown } } }).response
+    const backendMessage = response?.data?.message
+    if (typeof backendMessage === 'string' && backendMessage.trim()) {
+      return backendMessage.trim()
+    }
+  }
   if (err instanceof Error && err.message) return err.message
   return ''
 }

@@ -271,11 +271,15 @@ request.interceptors.response.use(
       } else if (status === 403) {
         // 证书门禁：透传后端给出的具体原因（含吊销/过期说明），
         // 其余 403 仍用通用「无权限」文案，避免泄露内部细节。
-        const code = Number(data?.code)
-        if (CERT_GATE_ERROR_CODES.has(code) && msg) {
-          showDeduplicatedError(msg)
-        } else {
-          showDeduplicatedError(FORBIDDEN_MESSAGE)
+        // 调用方声明 suppressErrorMessage 时一律不弹全局 toast，
+        // 由调用方自己把 reason 渲染到就近位置（AI 面板即此场景）。
+        if (!config?.suppressErrorMessage) {
+          const code = Number(data?.code)
+          if (CERT_GATE_ERROR_CODES.has(code) && msg) {
+            showDeduplicatedError(msg)
+          } else {
+            showDeduplicatedError(FORBIDDEN_MESSAGE)
+          }
         }
       } else if (status === 404) {
         if (!config?.suppressErrorMessage) {

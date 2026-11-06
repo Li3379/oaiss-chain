@@ -185,6 +185,18 @@ describe('request response interceptor', () => {
       '该审核员没有有效的审核资格证（未签发、已吊销或已过期），暂不可执行审核，请联系平台管理员',
     )
 
+    // 调用方声明 suppressErrorMessage 时，403 也不得弹全局 toast——
+    // 否则 AI 面板「把后端拒绝原因渲染到就近位置」的设计会被一条浮层盖掉。
+    vi.clearAllMocks()
+    await expect(rejected({
+      response: {
+        status: 403,
+        data: { code: 2004, message: '无权读取其他企业的碳报告' },
+      },
+      config: { suppressErrorMessage: true },
+    })).rejects.toBeTruthy()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
     vi.clearAllMocks()
 
     await expect(rejected({
