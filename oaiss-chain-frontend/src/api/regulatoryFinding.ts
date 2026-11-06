@@ -23,6 +23,8 @@ export const FINDING_RULES = {
   QUOTA_OVERDRAFT: 'QUOTA_OVERDRAFT',
   CREDIT_PLUNGE: 'CREDIT_PLUNGE',
   WASH_TRADING_BLOCKED: 'WASH_TRADING_BLOCKED',
+  /** 企业境况推断命中风险（REQ-R3-06），由 ADMIN 手动触发 */
+  AI_COMPLIANCE_RISK: 'AI_COMPLIANCE_RISK',
 } as const
 
 export interface RegulatoryFindingRecord {
@@ -64,4 +66,19 @@ export function listFindings(query: FindingQuery): Promise<PageResponse<Regulato
 export function resolveFinding(findingId: number, note?: string): Promise<RegulatoryFindingRecord> {
   if (!findingId) return Promise.reject(new Error('线索ID不能为空'))
   return request.put(`/regulatory/findings/${findingId}/resolve`, { note: note ?? null })
+}
+
+/**
+ * 【业务功能】：由企业境况推断生成监管线索（REQ-R3-06）。
+ *
+ * 【对应后端端点】：POST /regulatory/findings/from-inference（仅 ADMIN）
+ *
+ * **请求体只有 enterpriseId**：风险数值与严重级由服务端重新推断后裁决。
+ * 前端传 `isAnomaly` / `severity` 会被忽略——这是刻意的，避免客户端为假数据背书。
+ */
+export function createFindingFromInference(enterpriseId: number): Promise<RegulatoryFindingRecord> {
+  if (!enterpriseId || enterpriseId <= 0) {
+    return Promise.reject(new Error('企业ID不能为空'))
+  }
+  return request.post('/regulatory/findings/from-inference', { enterpriseId })
 }

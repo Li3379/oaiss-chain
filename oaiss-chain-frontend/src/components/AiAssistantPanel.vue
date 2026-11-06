@@ -10,6 +10,8 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { ROLE, type RoleType } from '../config/menu'
 import { capabilitiesFor, AI_CAPABILITY, type AiCapability } from '../config/aiCapabilities'
 import { getAiContext, getEnterpriseInference, runPolicyQa, runReportAnalysis, type AiContextSummary } from '../api/aiAssistant'
@@ -18,10 +20,12 @@ import { getProcurementAdvice, type ProcurementAdviceResponse } from '../api/auc
 import { getMarketTrend } from '../api/marketPrediction'
 import { searchEnterprises } from '../api/enterprise'
 import { getCarbonReports } from '../api/thirdParty'
+import { createFindingFromInference, type RegulatoryFindingRecord } from '../api/regulatoryFinding'
 import type { MarketForecastResponse, EnterpriseInferenceResponse } from '../types/ai'
 import type { AiReportAnalysisResponse } from '../api/carbon'
 import type { PolicyQaResponse } from '../api/carbonFormula'
 import type { CarbonReport } from '../types/carbon'
+import { isRiskHit } from '../utils/aiRisk'
 import AiContextChip from './AiContextChip.vue'
 
 const props = defineProps<{
@@ -30,6 +34,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const router = useRouter()
 
 /* ==================== 能力列表（唯一来源：矩阵） ==================== */
 
@@ -389,9 +394,44 @@ onMounted(() => {
 async function runInference(): Promise<void> {
   if (!selectedEnterpriseId.value) return
   inference.value = null
+  createdFinding.value = null
   await withRun(async () => {
     inference.value = await getEnterpriseInference(selectedEnterpriseId.value as number)
   })
+}
+
+/* ==================== 生成监管线索（仅 ADMIN；D-02） ==================== */
+
+/**
+ * 命中风险的判定与后端 `recordFromInference` 同口径（含降级排除）。
+ * 未命中时**不渲染**生成按钮——disabled 也不行：不命中就没有入口。
+ */
+const riskHit = computed(() => isRiskHit(inference.value))
+
+const createdFinding = ref<RegulatoryFindingRecord | null>(null)
+
+/**
+ * ADMIN 才有写入口（D-02）。THIRD_PARTY 侧只读结论 + 跳转线索列表，见模板分支。
+ */
+const canCreateFinding = computed(
+  () => props.role === ROLE.ADMIN && riskHit.value && !running.value,
+)
+
+/**
+ * 成功反馈用 `ElMessage.success`，不用 `contextNotice`。
+ * 后者的语义是「上下文不可用」，拿来做成功反馈会误导用户去排查一个并不存在的问题。
+ */
+async function createFinding(): Promise<void> {
+  if (!selectedEnterpriseId.value) return
+  await withRun(async () => {
+    createdFinding.value = await createFindingFromInference(selectedEnterpriseId.value as number)
+    ElMessage.success(t('aiAssistant.findingCreated'))
+  })
+}
+
+/** THIRD_PARTY 的只读出口：去看监管线索列表 */
+function goToFindings(): void {
+  void router.push('/third-party/monitor')
 }
 </script>
 
@@ -586,6 +626,30 @@ async function runInference(): Promise<void> {
               <li v-for="(item, i) in inference.riskFactors" :key="i">{{ item }}</li>
             </ul>
           </div>
+
+          <!-- 生成线索入口：只有 ADMIN 且命中风险时出现；THIRD_PARTY 只读 + 跳转 -->
+          <div v-if="canCreateFinding" class="ai-row">
+            <el-button
+              type="primary"
+              data-testid="create-finding"
+              :loading="running"
+              @click="createFinding"
+            >
+              {{ t('aiAssistant.createFinding') }}
+            </el-button>
+          </div>
+          <div v-else-if="props.role === ROLE.THIRD_PARTY" class="ai-row">
+            <el-button link type="primary" data-testid="view-findings" @click="goToFindings">
+              {{ t('aiAssistant.viewFindings') }}
+            </el-button>
+          </div>
+
+          <p v-if="createdFinding" class="ai-result__meta" data-testid="finding-created">
+            {{ t('aiAssistant.findingCreatedDetail', {
+              rule: createdFinding.ruleCode,
+              severity: createdFinding.severity,
+            }) }}
+          </p>
         </div>
       </template>
 

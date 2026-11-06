@@ -305,4 +305,35 @@ describe('Monitor.vue', () => {
     expect(vm.delistEnterprise).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('AI 推断线索显示本地化规则标签，而不是裸 AI_COMPLIANCE_RISK', async () => {
+    const findingApi = await import('../../api/regulatoryFinding')
+    vi.mocked(findingApi.listFindings).mockResolvedValueOnce({
+      items: [
+        {
+          id: 2,
+          enterpriseId: 10,
+          ruleCode: 'AI_COMPLIANCE_RISK',
+          severity: 'HIGH',
+          evidence: '[AI_INFERENCE period=2026] complianceStatus=at_risk',
+          resolved: false,
+        },
+      ],
+      total: 1,
+      page: 1,
+      size: 10,
+      totalPages: 1,
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const ruleLabel = (wrapper.vm as unknown as { ruleLabel: (code: string) => string }).ruleLabel
+    // 本文件 i18n mock 原样返回 key——「不等于裸规则代码」就是标签已本地化的证据
+    expect(ruleLabel('AI_COMPLIANCE_RISK')).toBe('monitor.ruleAiComplianceRisk')
+    expect(ruleLabel('AI_COMPLIANCE_RISK')).not.toBe('AI_COMPLIANCE_RISK')
+    // 未映射的规则代码仍原样透出（不静默吞掉）
+    expect(ruleLabel('SOME_FUTURE_RULE')).toBe('SOME_FUTURE_RULE')
+    wrapper.unmount()
+  })
 })

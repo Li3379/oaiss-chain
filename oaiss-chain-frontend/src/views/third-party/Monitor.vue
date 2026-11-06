@@ -341,6 +341,7 @@ const ruleLabel = (ruleCode: string) => {
     QUOTA_OVERDRAFT: t('monitor.ruleQuotaOverdraft'),
     CREDIT_PLUNGE: t('monitor.ruleCreditPlunge'),
     WASH_TRADING_BLOCKED: t('monitor.ruleWashTrading'),
+    AI_COMPLIANCE_RISK: t('monitor.ruleAiComplianceRisk'),
   }
   return map[ruleCode] ?? ruleCode
 }

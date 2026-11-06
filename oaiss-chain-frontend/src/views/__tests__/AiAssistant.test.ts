@@ -18,9 +18,11 @@ vi.mock('vue-i18n', () => ({
 }))
 
 const routeQuery = { value: {} as Record<string, string> }
+const routerPush = vi.fn(() => Promise.resolve())
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: routeQuery.value }),
+  useRouter: () => ({ push: routerPush }),
 }))
 
 vi.mock('../../api/aiAssistant', () => ({
@@ -68,6 +70,24 @@ vi.mock('../../api/marketPrediction', () => ({
   getMarketTrend: vi.fn(() => Promise.resolve({})),
 }))
 
+vi.mock('../../api/regulatoryFinding', () => ({
+  FINDING_RULES: { AI_COMPLIANCE_RISK: 'AI_COMPLIANCE_RISK' },
+  createFindingFromInference: vi.fn(() =>
+    Promise.resolve({
+      id: 1,
+      enterpriseId: 1,
+      ruleCode: 'AI_COMPLIANCE_RISK',
+      severity: 'HIGH',
+      resolved: false,
+    }),
+  ),
+}))
+
+/**
+ * `ElMessage.success` 与 `ElMessage.error` 都必须在这里定义：
+ * AiAssistantPanel 生成线索成功后调用 `ElMessage.success`，
+ * 组件级 mock 缺这个属性会在用例里直接抛 "success is not a function"。
+ */
 vi.mock('element-plus', async (importOriginal) => {
   const actual = (await importOriginal() as Record<string, unknown>)
   return {
@@ -81,6 +101,7 @@ import { getCarbonReports } from '../../api/thirdParty'
 import { searchEnterprises } from '../../api/enterprise'
 import { useAppStore } from '../../store'
 import { ROLE, type RoleType } from '../../config/menu'
+import { ElMessage } from 'element-plus'
 
 const stubs = {
   'page-header': {
@@ -239,6 +260,125 @@ describe('AiAssistant.vue', () => {
 
     expect(wrapper.find('.ai-page__empty').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="capability-card"]')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  // ==================== 生成监管线索（REQ-R3-06 / D-02） ====================
+
+  /** 切到「企业推断」卡片并设好选中的企业 */
+  async function openInference(
+    role: RoleType,
+    inference: Record<string, unknown>,
+  ): Promise<ReturnType<typeof mountAs>> {
+    const { getEnterpriseInference } = await import('../../api/aiAssistant')
+    vi.mocked(getEnterpriseInference).mockResolvedValue(inference as never)
+
+    const wrapper = mountAs(role)
+    await flushPromises()
+
+    const cards = wrapper.findAll('[data-testid="capability-card"]')
+    // 矩阵顺序：ENTERPRISE_INFERENCE 是最后一张（ADMIN 5 张 / THIRD_PARTY 2 张）
+    await cards[cards.length - 1].trigger('click')
+    await flushPromises()
+
+    const panel = wrapper.findComponent({ name: 'AiAssistantPanel' })
+    const vm = panel.vm as unknown as {
+      selectedEnterpriseId: number | null
+      runInference: () => Promise<void>
+    }
+    vm.selectedEnterpriseId = 1
+    await vm.runInference()
+    await flushPromises()
+    return wrapper
+  }
+
+  const AT_RISK = {
+    enterpriseId: 1,
+    complianceStatus: 'at_risk',
+    confidence: 0.7,
+    anomalyScore: -0.2,
+    isAnomaly: false,
+    riskFactors: ['credit_score_low'],
+    modelVersion: '1.0.0',
+  }
+
+  it('ADMIN + 命中风险：渲染「生成监管线索」按钮', async () => {
+    const wrapper = await openInference(ROLE.ADMIN, AT_RISK)
+
+    expect(wrapper.find('[data-testid="create-finding"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('THIRD_PARTY + 命中风险：不渲染生成按钮，只渲染「查看监管线索」出口', async () => {
+    const wrapper = await openInference(ROLE.THIRD_PARTY, AT_RISK)
+
+    expect(wrapper.find('[data-testid="create-finding"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="view-findings"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('THIRD_PARTY 点击「查看监管线索」跳转到 /third-party/monitor', async () => {
+    const wrapper = await openInference(ROLE.THIRD_PARTY, AT_RISK)
+
+    await wrapper.find('[data-testid="view-findings"]').trigger('click')
+    await flushPromises()
+
+    expect(routerPush).toHaveBeenCalledWith('/third-party/monitor')
+    wrapper.unmount()
+  })
+
+  it('降级推断（modelVersion=fallback）下 ADMIN 也不出现生成按钮', async () => {
+    const wrapper = await openInference(ROLE.ADMIN, {
+      ...AT_RISK,
+      modelVersion: 'fallback',
+      complianceStatus: 'unknown',
+      isAnomaly: true,
+    })
+
+    expect(wrapper.find('[data-testid="create-finding"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('ADMIN 生成成功：ElMessage.success，并展示返回的 ruleCode / severity', async () => {
+    const { createFindingFromInference } = await import('../../api/regulatoryFinding')
+    const wrapper = await openInference(ROLE.ADMIN, AT_RISK)
+
+    const panel = wrapper.findComponent({ name: 'AiAssistantPanel' })
+    await (panel.vm as unknown as { createFinding: () => Promise<void> }).createFinding()
+    await flushPromises()
+
+    expect(createFindingFromInference).toHaveBeenCalledWith(1)
+    expect(ElMessage.success).toHaveBeenCalledWith('aiAssistant.findingCreated')
+
+    // 本文件的 i18n mock 是 `t: (key) => key`，不会插值 {rule}/{severity}，
+    // 因此插值内容断言组件状态，DOM 只断言「详情行已渲染」。
+    const detail = wrapper.find('[data-testid="finding-created"]')
+    expect(detail.exists()).toBe(true)
+    expect(detail.text()).toContain('aiAssistant.findingCreatedDetail')
+
+    const created = (panel.vm as unknown as {
+      createdFinding: { ruleCode: string; severity: string } | null
+    }).createdFinding
+    expect(created?.ruleCode).toBe('AI_COMPLIANCE_RISK')
+    expect(created?.severity).toBe('HIGH')
+    wrapper.unmount()
+  })
+
+  it('ADMIN 生成失败（400 未命中）：走 genericError 并展示后端 message', async () => {
+    const { createFindingFromInference } = await import('../../api/regulatoryFinding')
+    vi.mocked(createFindingFromInference).mockRejectedValueOnce({
+      response: { status: 400, data: { code: 1001, message: '当前推断未命中风险，不生成监管线索' } },
+    } as never)
+
+    const wrapper = await openInference(ROLE.ADMIN, AT_RISK)
+
+    const panel = wrapper.findComponent({ name: 'AiAssistantPanel' })
+    await (panel.vm as unknown as { createFinding: () => Promise<void> }).createFinding()
+    await flushPromises()
+
+    const errEl = wrapper.find('[data-testid="ai-error"]')
+    expect(errEl.classes()).toContain('ai-error--genericError')
+    expect(errEl.text()).toContain('当前推断未命中风险，不生成监管线索')
     wrapper.unmount()
   })
 })

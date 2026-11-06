@@ -173,6 +173,10 @@ export default {
     anomaly: 'Anomaly',
     modelVersion: 'Model version',
     riskFactors: 'Matched risk factors',
+    createFinding: 'Create regulatory finding',
+    findingCreated: 'Regulatory finding created',
+    findingCreatedDetail: 'Finding saved: rule {rule} · severity {severity}',
+    viewFindings: 'View regulatory findings',
   },
   login: {
     title: 'Carbon Asset Monitor',
@@ -1599,6 +1603,7 @@ export default {
     ruleQuotaOverdraft: 'Quota overdraft',
     ruleCreditPlunge: 'Credit plunge',
     ruleWashTrading: 'Wash-trade blocked',
+    ruleAiComplianceRisk: 'AI compliance risk',
     tradeAmountUnit: 'CNY',
     colTradeNo: 'Trade No.',
     colSeller: 'Seller',

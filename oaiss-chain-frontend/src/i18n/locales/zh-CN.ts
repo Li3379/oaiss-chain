@@ -173,6 +173,10 @@ export default {
     anomaly: '异常',
     modelVersion: '模型版本',
     riskFactors: '命中理由',
+    createFinding: '生成监管线索',
+    findingCreated: '已生成监管线索',
+    findingCreatedDetail: '线索已落库：规则 {rule} · 严重度 {severity}',
+    viewFindings: '查看监管线索',
   },
   login: {
     title: '碳资产监管后台',
@@ -1599,6 +1603,7 @@ export default {
     ruleQuotaOverdraft: '配额超用',
     ruleCreditPlunge: '信誉骤降',
     ruleWashTrading: '洗售拦截',
+    ruleAiComplianceRisk: 'AI 合规风险',
     tradeAmountUnit: '元',
     colTradeNo: '交易号',
     colSeller: '卖方',
