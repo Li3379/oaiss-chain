@@ -2,8 +2,12 @@ package com.oaiss.chain.controller;
 
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.repository.AuctionOrderRepository;
+import com.oaiss.chain.repository.CarbonNeutralProjectRepository;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.repository.TradeAuditRepository;
+import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.CopilotContextService;
@@ -68,6 +72,18 @@ class CopilotControllerTest {
 
     @MockBean
     private EnterpriseRepository enterpriseRepository;
+
+    @MockBean
+    private TransactionRepository transactionRepository;
+
+    @MockBean
+    private AuctionOrderRepository auctionOrderRepository;
+
+    @MockBean
+    private CarbonNeutralProjectRepository carbonNeutralProjectRepository;
+
+    @MockBean
+    private TradeAuditRepository tradeAuditRepository;
 
     private JwtUserDetails enterpriseUser;
     private JwtUserDetails reviewer;
