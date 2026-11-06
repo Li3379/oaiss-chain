@@ -22,6 +22,7 @@
  * ==============================================================================
  */
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, Cpu, Histogram, InfoFilled, PriceTag, Wallet } from '@element-plus/icons-vue'
@@ -36,9 +37,13 @@ import {
   type ProcurementAdviceResponse,
 } from '../../api/auction'
 import { getMyAccount } from '../../api/carbonCoin'
+import { getMyReports } from '../../api/carbon'
+import { getMarketPrice } from '../../api/marketPrediction'
 import { getEnterpriseInfo } from '../../api/enterprise'
 import { useCertificateStatus } from '../../composables/useCertificateStatus'
-import type { AuctionOrderRequest, AuctionOrderResponse, MatchingResultResponse } from '../../types'
+import type { AuctionOrderRequest, AuctionOrderResponse, MatchingResultResponse, MarketForecastResponse } from '../../types'
+import { deriveOrderSuggestion, type OrderSuggestion } from '../../utils/aiOrderSuggestion'
+import { deriveProcurementInput } from '../../utils/procurementInput'
 import { formatDateTime, formatNumber } from '../../utils/format'
 import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
@@ -50,6 +55,8 @@ import { useAppStore } from '../../store'
 import { useAiContext } from '../../composables/useAiContext'
 
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 const appStore = useAppStore()
 const { setAiContext, clearAiContext } = useAiContext()
 
@@ -65,7 +72,19 @@ interface TradingMarketForm {
 
 const userBalance = ref(0)
 const userQuota = ref(0)
-const aiReferencePrice = ref('58.20')
+/**
+ * 真实可用配额：`null` 表示企业信息不可用或字段缺失。
+ * 与 `userQuota`（展示用，缺失按 0 处理）分开，避免 `|| 0` 把「缺失」压成「配额为 0」
+ * ——后者在采购建议里是合法值，两者不可混同（D-07）。
+ */
+const realQuota = ref<number | null>(null)
+
+/** AI 参考价：只由真实预测响应填充；空串表示无可用预测（界面显示 '—'） */
+const aiReferencePrice = ref('')
+/** 原始预测响应，供建议区间与日期展示复用 */
+const aiForecast = ref<MarketForecastResponse | null>(null)
+const aiSuggestion = ref<OrderSuggestion | null>(null)
+const aiPriceLoading = ref(false)
 
 const loadUserAssets = async () => {
   try {
@@ -76,13 +95,44 @@ const loadUserAssets = async () => {
   }
   try {
     const ent = await getEnterpriseInfo()
-    if (ent) userQuota.value = Number(ent.carbonTradable) || 0
+    if (ent) {
+      // 缺失与「配额为 0」必须区分：Number(null) === 0，直接转换会把缺失压成合法零配额
+      const raw = ent.carbonTradable
+      const quota = raw === null || raw === undefined || raw === '' ? Number.NaN : Number(raw)
+      realQuota.value = Number.isFinite(quota) ? quota : null
+      userQuota.value = realQuota.value ?? 0
+    }
   } catch {
-    // fallback
+    realQuota.value = null
+  }
+}
+
+/**
+ * 从真实市场预测接口取参考价与建议区间。
+ * 失败或响应不可用（fallback / insufficient-data / 空序列）时保持空串，
+ * 绝不回退到任何字面量参考价——页面会显示 '—' 并禁用「采用预测价」。
+ */
+const loadAiReferencePrice = async () => {
+  aiPriceLoading.value = true
+  try {
+    const resp = await getMarketPrice(30)
+    aiForecast.value = resp
+    aiSuggestion.value = deriveOrderSuggestion(resp, 0)
+    aiReferencePrice.value = aiSuggestion.value ? String(aiSuggestion.value.mid) : ''
+  } catch {
+    aiForecast.value = null
+    aiSuggestion.value = null
+    aiReferencePrice.value = ''
+  } finally {
+    aiPriceLoading.value = false
   }
 }
 
 const applyAiPrice = () => {
+  if (!aiReferencePrice.value) {
+    ElMessage.warning(t('tradingMarket.aiPriceUnavailable'))
+    return
+  }
   formModel.price = aiReferencePrice.value
   ElMessage.success(t('tradingMarket.appliedAiPrice'))
 }
@@ -343,26 +393,95 @@ const onCancelDialog = () => {
 
 const adviceData = ref<ProcurementAdviceResponse | null>(null)
 const adviceLoading = ref(false)
+/** 输入不足：面板仍然渲染（能力保留），但如实说明缺数据而不是编造数值 */
+const adviceUnavailable = ref(false)
 
+/**
+ * 采购建议输入改接真实来源（D-07）：
+ *   - current_emission ← 本企业当年权威状态报告（status 3/5）的 totalEmission 合计
+ *   - current_quota    ← 既有 getEnterpriseInfo().carbonTradable
+ * 任一缺失时不调用 ML，只把 adviceUnavailable 置真让面板显示「输入不足」。
+ */
 const loadProcurementAdvice = async () => {
+  adviceLoading.value = true
   try {
-    adviceLoading.value = true
-    const res = await getProcurementAdvice({
-      current_emission: 50000,
-      current_quota: userQuota.value || 38000,
-      current_market_price: parseFloat(aiReferencePrice.value) || 58.20
+    const res = await getMyReports({ pageNum: 1, pageSize: 100 })
+    const input = deriveProcurementInput(res?.items ?? [], new Date().getFullYear(), realQuota.value)
+
+    if (!input.ready) {
+      adviceUnavailable.value = true
+      adviceData.value = null
+      return
+    }
+
+    adviceUnavailable.value = false
+    const price = Number.parseFloat(aiReferencePrice.value)
+    const advice = await getProcurementAdvice({
+      current_emission: input.currentEmission as number,
+      current_quota: input.currentQuota as number,
+      // 无真实参考价时省略该字段，让 ML 用自己的默认值，而不是前端再写一遍假数
+      ...(Number.isFinite(price) && price > 0 ? { current_market_price: price } : {}),
     })
-    adviceData.value = res
+    adviceData.value = advice
   } catch {
-    // fallback silently
+    // 拉取失败时不编造：保持无建议，界面不显示伪造结论
+    adviceData.value = null
   } finally {
     adviceLoading.value = false
   }
 }
 
-onMounted(() => {
+/**
+ * 消费上游（市场预测「按建议挂单」/ 缺口卡「购买配额」）带来的预填参数。
+ * query 完全由 URL 控制，三个参数逐个做 Number.isFinite && > 0 校验；
+ * direction 仅接受 1 / 2。非法参数整体不动作（不弹窗、不 replace）。
+ *
+ * 关键顺序：赋值必须在 openAddDialog() **之后**——该函数内部先 resetForm()，
+ * 之前写入的表单值会被清空（RESEARCH Pitfall 3）。
+ */
+const applyAiOrderQuery = async () => {
+  const read = (key: string): number | null => {
+    const raw = route.query[key]
+    const value = Number(Array.isArray(raw) ? raw[0] : raw)
+    return Number.isFinite(value) && value > 0 ? value : null
+  }
+
+  const price = read('price')
+  const quantity = read('quantity')
+  // direction 只接受 1 / 2；7 这类越界值视为无效，不得写进表单（T-12-04）
+  const rawDirection = read('direction')
+  const direction = rawDirection === 1 || rawDirection === 2 ? rawDirection : null
+
+  // 三者全无 → 不消费、不 replace，避免抹掉无关 query
+  if (price === null && quantity === null && direction === null) return
+
+  // 无有效准入证书：给出准入提示并保留 query，便于补证后刷新即用
+  if (!admitted.value) {
+    ElMessage.warning(admissionBlockMessage.value)
+    return
+  }
+
+  openAddDialog()
+  // openAddDialog 可能因证书二次校验而拒绝打开；此时不写表单也不清 query
+  if (!dialogVisible.value) return
+
+  if (direction !== null) formModel.direction = direction
+  if (quantity !== null) formModel.quantity = String(quantity)
+  if (price !== null) formModel.price = String(price)
+
+  const { price: _price, quantity: _quantity, direction: _direction, ...rest } = route.query
+  await router.replace({ path: route.path, query: rest })
+  ElMessage.success(t('tradingMarket.prefillApplied'))
+}
+
+onMounted(async () => {
   fetchData()
-  loadUserAssets().then(() => loadProcurementAdvice())
+  // 预填依赖证书状态；采购建议依赖资产（realQuota）与参考价，故按此顺序串行
+  await refreshAdmission()
+  await loadUserAssets()
+  await loadAiReferencePrice()
+  await applyAiOrderQuery()
+  await loadProcurementAdvice()
 })
 
 onUnmounted(() => clearAiContext())
@@ -392,7 +511,8 @@ const marketStats = computed(() => [
   },
   {
     label: t('tradingMarket.statAiPrice'),
-    value: aiReferencePrice.value,
+    // 无真实预测时如实显示 '—'，不编造参考价
+    value: aiReferencePrice.value || '—',
     unit: t('tradingMarket.unitPricePerTon'),
     delta: t('tradingMarket.statAiPriceHint'),
     tone: 'neu' as const,
@@ -428,25 +548,32 @@ const marketStats = computed(() => [
       <span class="auto-match-note__text">{{ t('tradingMarket.autoMatchNote') }}</span>
     </aside>
 
-    <!-- AI 智能履约与采购决策面板 -->
-    <section v-if="adviceData" class="advice-panel">
+    <!-- AI 智能履约与采购决策面板：输入不足时如实说明，不隐藏面板（D-07 能力保留） -->
+    <section v-if="adviceData || adviceUnavailable" class="advice-panel">
       <div class="advice-panel__row">
         <div class="advice-panel__main">
           <div class="advice-panel__head">
             <span class="advice-panel__title"><el-icon :size="15"><Cpu /></el-icon>{{ t('tradingMarket.aiAdviceCardTitle') }}</span>
-            <el-tag :type="adviceData.risk_level === 'HIGH' ? 'danger' : (adviceData.risk_level === 'MEDIUM' ? 'warning' : 'success')" size="small">
-              {{ t('tradingMarket.riskLevel') }}: {{ adviceData.risk_level }}
-            </el-tag>
-            <span class="advice-panel__meta">缺口: {{ formatNumber(adviceData.shortfall_tons) }} 吨 ｜ 预估成本: {{ formatNumber(adviceData.estimated_cost) }} 元</span>
+            <template v-if="adviceData">
+              <el-tag :type="adviceData.risk_level === 'HIGH' ? 'danger' : (adviceData.risk_level === 'MEDIUM' ? 'warning' : 'success')" size="small">
+                {{ t('tradingMarket.riskLevel') }}: {{ adviceData.risk_level }}
+              </el-tag>
+              <span class="advice-panel__meta">缺口: {{ formatNumber(adviceData.shortfall_tons) }} 吨 ｜ 预估成本: {{ formatNumber(adviceData.estimated_cost) }} 元</span>
+            </template>
           </div>
-          <p class="advice-panel__text">
-            {{ adviceData.advice }}
+          <p v-if="adviceUnavailable" class="advice-panel__text advice-panel__text--unavailable" data-testid="advice-input-unavailable">
+            {{ t('tradingMarket.adviceInputUnavailable') }}
           </p>
-          <div v-if="adviceData.action_items?.length" class="advice-panel__actions-list">
-            <div v-for="(act, idx) in adviceData.action_items" :key="idx" class="advice-panel__action-item">
-              • {{ act }}
+          <template v-else-if="adviceData">
+            <p class="advice-panel__text">
+              {{ adviceData.advice }}
+            </p>
+            <div v-if="adviceData.action_items?.length" class="advice-panel__actions-list">
+              <div v-for="(act, idx) in adviceData.action_items" :key="idx" class="advice-panel__action-item">
+                • {{ act }}
+              </div>
             </div>
-          </div>
+          </template>
         </div>
         <el-tooltip :disabled="admitted" :content="admissionBlockMessage" placement="top">
           <span>
@@ -628,7 +755,12 @@ const marketStats = computed(() => [
         <div style="margin: -10px 0 16px 100px; display: flex; align-items: center; justify-content: space-between;">
           <span style="font-size: 12px; color: var(--color-text-muted); display: inline-flex; align-items: center; gap: 5px;">
             <el-icon :size="13" color="var(--color-accent)"><InfoFilled /></el-icon>
-            {{ t('tradingMarket.aiPriceTip', { price: aiReferencePrice }) }}
+            <span v-if="aiReferencePrice">
+              {{ aiForecast?.forecastDates?.[0]
+                ? t('tradingMarket.aiPriceTip', { date: aiForecast.forecastDates[0], price: aiReferencePrice })
+                : t('tradingMarket.aiPriceTipShort', { price: aiReferencePrice }) }}
+            </span>
+            <span v-else>{{ t('tradingMarket.aiPriceUnavailable') }}</span>
           </span>
           <el-button link type="primary" size="small" @click="applyAiPrice">
             {{ t('tradingMarket.btnApplyAiPrice') }}
@@ -768,6 +900,11 @@ const marketStats = computed(() => [
   font-size: var(--fs-body);
   line-height: 1.6;
   color: var(--pen-muted);
+}
+
+.advice-panel__text--unavailable {
+  margin-bottom: 0;
+  color: var(--pen-faint);
 }
 
 .advice-panel__actions-list {

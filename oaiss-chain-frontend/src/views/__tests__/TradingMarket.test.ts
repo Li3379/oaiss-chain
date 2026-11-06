@@ -8,6 +8,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 
+const mockReplace = vi.fn()
+const mockRoute: { query: Record<string, unknown>; path: string } = {
+  query: {},
+  path: '/enterprise/trading/market',
+}
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return {
+    ...actual,
+    useRouter: vi.fn(() => ({ push: vi.fn(), replace: mockReplace })),
+    useRoute: vi.fn(() => mockRoute),
+  }
+})
+
 // 准入证书门禁：默认返回有效证书，个别用例改为空列表以验证禁用态
 vi.mock('../../api/enterprise', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/enterprise')>()
@@ -23,15 +38,39 @@ vi.mock('../../api/enterprise', async (importOriginal) => {
       createdAt: '2026-01-01T00:00:00',
       updatedAt: '2026-01-01T00:00:00',
     }])),
+    getEnterpriseInfo: vi.fn(() => Promise.resolve({ carbonTradable: 38000 })),
   }
 })
 
+// 工厂是全量替换：ProcurementAdviceResponse 六个字段必须齐全，漏字段会让 type-check 红
 vi.mock('../../api/auction', () => ({
   submitBuyOrder: vi.fn(),
   submitSellOrder: vi.fn(),
   getAuctionOrders: vi.fn(),
   getMyOrders: vi.fn(),
   getMatchResults: vi.fn(),
+  getProcurementAdvice: vi.fn(() => Promise.resolve({
+    shortfall_tons: 0,
+    risk_level: 'LOW',
+    estimated_cost: 0,
+    advice: 'stub advice',
+    action_items: [],
+    model_used: 'DualCarbon-Optimizer-v1.0',
+  })),
+}))
+
+vi.mock('../../api/carbon', () => ({
+  getMyReports: vi.fn(() => Promise.resolve({ items: [], total: 0, page: 1, size: 100, totalPages: 0 })),
+}))
+
+vi.mock('../../api/carbonCoin', () => ({
+  getMyAccount: vi.fn(() => Promise.resolve({ balance: 1000 })),
+}))
+
+vi.mock('../../api/marketPrediction', () => ({
+  getMarketPrice: vi.fn(),
+  getMarketTrend: vi.fn(),
+  getSupplyDemand: vi.fn(),
 }))
 
 vi.mock('element-plus', async (importOriginal) => {
@@ -44,8 +83,17 @@ vi.mock('element-plus', async (importOriginal) => {
 })
 
 import TradingMarket from '../enterprise/TradingMarket.vue'
-import { getAuctionOrders, getMatchResults, getMyOrders, submitBuyOrder, submitSellOrder } from '../../api/auction'
-import { getMyEnterpriseAdmission } from '../../api/enterprise'
+import {
+  getAuctionOrders,
+  getMatchResults,
+  getMyOrders,
+  getProcurementAdvice,
+  submitBuyOrder,
+  submitSellOrder,
+} from '../../api/auction'
+import { getMyReports } from '../../api/carbon'
+import { getMarketPrice } from '../../api/marketPrediction'
+import { getEnterpriseInfo, getMyEnterpriseAdmission } from '../../api/enterprise'
 import { useCertificateStatus } from '../../composables/useCertificateStatus'
 import { ElMessage } from 'element-plus'
 
@@ -97,6 +145,39 @@ const matchingRows = [
   },
 ]
 
+/** 当年权威报告 fixture：APPROVED 1200 + ON_CHAIN 800 = 2000 */
+function authoritativeReports(year = new Date().getFullYear()) {
+  return [
+    {
+      id: 101,
+      accountingPeriod: `${year}-Q1`,
+      status: 3,
+      totalEmission: 1200,
+    },
+    {
+      id: 102,
+      accountingPeriod: `${year}-Q2`,
+      status: 5,
+      totalEmission: 800,
+    },
+  ]
+}
+
+function pageOf(items: unknown[]) {
+  return { items, total: items.length, page: 1, size: 100, totalPages: 1 }
+}
+
+function modelForecast() {
+  return {
+    forecastDates: ['2026-05-22', '2026-05-23'],
+    forecastPrices: [88.5, 89.1],
+    lowerBound: [80.2, 81.0],
+    upperBound: [96.8, 97.4],
+    trend: 'up',
+    modelVersion: '1.0.0',
+  }
+}
+
 const stubs = {
   'el-card': { template: '<div class="el-card"><slot /></div>' },
   'el-breadcrumb': { template: '<div class="el-breadcrumb"><slot /></div>' },
@@ -116,7 +197,7 @@ const stubs = {
   },
   'el-button': {
     template: '<button :disabled="loading" @click="$emit(\'click\')"><slot /></button>',
-    props: ['type', 'size', 'loading', 'link', 'plain'],
+    props: ['type', 'size', 'loading', 'link', 'plain', 'icon'],
     emits: ['click'],
   },
   'el-table': {
@@ -132,6 +213,9 @@ const stubs = {
     },
   },
   'el-tag': { template: '<span class="el-tag"><slot /></span>', props: ['type'] },
+  'el-tooltip': { template: '<div><slot /></div>', props: ['disabled', 'content', 'placement'] },
+  'el-icon': { template: '<i><slot /></i>' },
+  'el-alert': { template: '<div class="el-alert"><slot /></div>', props: ['title', 'description', 'type', 'showIcon', 'closable'] },
   'el-pagination': {
     template: '<div class="el-pagination"></div>',
     props: ['currentPage', 'pageSize', 'background', 'pageSizes', 'layout', 'total'],
@@ -178,34 +262,40 @@ describe('TradingMarket.vue', () => {
     setActivePinia(createPinia())
     // composable 是模块级单例，用例之间必须清空，否则状态串场
     useCertificateStatus().resetAdmission()
-    vi.mocked(getAuctionOrders).mockResolvedValue({
-      items: orderRows,
-      total: 1,
-      page: 1,
-      size: 10,
-      totalPages: 1,
-    })
-    vi.mocked(getMyOrders).mockResolvedValue({
-      items: myOrderRows,
-      total: 1,
-      page: 1,
-      size: 10,
-      totalPages: 1,
-    })
-    vi.mocked(getMatchResults).mockResolvedValue({
-      items: matchingRows,
-      total: 1,
-      page: 1,
-      size: 10,
-      totalPages: 1,
-    })
-    vi.mocked(submitBuyOrder).mockResolvedValue(orderRows[0])
-    vi.mocked(submitSellOrder).mockResolvedValue({
-      ...orderRows[0],
-      direction: 2,
-      directionText: 'SELL',
-    })
+
+    mockRoute.query = {}
+    mockRoute.path = '/enterprise/trading/market'
+
+    // clearAllMocks 不清实现：上一用例的 mockResolvedValue 会串场，必须显式复位
+    vi.mocked(getMyEnterpriseAdmission).mockResolvedValue([{
+      id: 1,
+      enterpriseId: 1,
+      certificateNo: 'EA-20260101-000001',
+      issuedDate: '2026-01-01',
+      expiryDate: '2099-12-31',
+      status: 1,
+      createdAt: '2026-01-01T00:00:00',
+      updatedAt: '2026-01-01T00:00:00',
+    }] as never)
+    vi.mocked(getAuctionOrders).mockResolvedValue(pageOf(orderRows) as never)
+    vi.mocked(getMyOrders).mockResolvedValue(pageOf(myOrderRows) as never)
+    vi.mocked(getMatchResults).mockResolvedValue(pageOf(matchingRows) as never)
+    vi.mocked(submitBuyOrder).mockResolvedValue(orderRows[0] as never)
+    vi.mocked(submitSellOrder).mockResolvedValue({ ...orderRows[0], direction: 2, directionText: 'SELL' } as never)
+    vi.mocked(getMarketPrice).mockResolvedValue(modelForecast() as never)
+    vi.mocked(getMyReports).mockResolvedValue(pageOf(authoritativeReports()) as never)
+    vi.mocked(getEnterpriseInfo).mockResolvedValue({ carbonTradable: 38000 } as never)
+    vi.mocked(getProcurementAdvice).mockResolvedValue({
+      shortfall_tons: 0,
+      risk_level: 'LOW',
+      estimated_cost: 0,
+      advice: 'stub advice',
+      action_items: [],
+      model_used: 'DualCarbon-Optimizer-v1.0',
+    } as never)
   })
+
+  // ---------- 既有 8 条（保持绿） ----------
 
   it('loads auction orders on mount using the paged backend contract', async () => {
     const wrapper = mountComponent()
@@ -226,7 +316,7 @@ describe('TradingMarket.vue', () => {
       page: 1,
       size: 10,
       totalPages: 5,
-    })
+    } as never)
     const wrapper = mountComponent()
     await flushPromises()
 
@@ -323,7 +413,7 @@ describe('TradingMarket.vue', () => {
   })
 
   it('无有效准入证书时禁用「发起挂单」按钮', async () => {
-    vi.mocked(getMyEnterpriseAdmission).mockResolvedValueOnce([] as never)
+    vi.mocked(getMyEnterpriseAdmission).mockResolvedValue([] as never)
 
     const wrapper = mountComponent()
     await flushPromises()
@@ -339,7 +429,7 @@ describe('TradingMarket.vue', () => {
   })
 
   it('无有效准入证书时点击挂单入口会被前置拦截，不打开弹窗', async () => {
-    vi.mocked(getMyEnterpriseAdmission).mockResolvedValueOnce([] as never)
+    vi.mocked(getMyEnterpriseAdmission).mockResolvedValue([] as never)
 
     const wrapper = mountComponent()
     await flushPromises()
@@ -352,6 +442,154 @@ describe('TradingMarket.vue', () => {
     // 拦截：弹窗不打开，且给出原因提示
     expect(vmOf(wrapper).dialogVisible).toBe(false)
     expect(ElMessage.warning).toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  // ---------- AI 参考价（真实预测） ----------
+
+  it('loads the AI reference price from getMarketPrice and uses the suggested mid', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(getMarketPrice).toHaveBeenCalledWith(30)
+    expect(vmOf(wrapper).aiReferencePrice).toBe('88.5')
+
+    wrapper.unmount()
+  })
+
+  it('keeps the reference price empty and shows a dash when the forecast is degraded', async () => {
+    vi.mocked(getMarketPrice).mockResolvedValueOnce({
+      ...modelForecast(),
+      modelVersion: 'fallback',
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(vmOf(wrapper).aiReferencePrice).toBe('')
+    // 模板里统计条第三项直接渲染 value，这里从 DOM 断言真实占位符
+    const aiStat = wrapper.findAll('.pen-stat__value')
+    expect(aiStat.some((node) => node.text() === '—')).toBe(true)
+
+    // 无参考价时 payload 不带 current_market_price
+    expect(getProcurementAdvice).toHaveBeenCalled()
+    const payload = vi.mocked(getProcurementAdvice).mock.calls[0][0]
+    expect(payload).not.toHaveProperty('current_market_price')
+
+    wrapper.unmount()
+  })
+
+  // ---------- D-07：真实采购输入 ----------
+
+  it('sends current_emission from authoritative reports and current_quota from carbonTradable', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(getMyReports).toHaveBeenCalledWith({ pageNum: 1, pageSize: 100 })
+    expect(getProcurementAdvice).toHaveBeenCalledTimes(1)
+    const payload = vi.mocked(getProcurementAdvice).mock.calls[0][0]
+    expect(payload.current_emission).toBe(2000)
+    expect(payload.current_quota).toBe(38000)
+    expect(payload.current_market_price).toBe(88.5)
+
+    wrapper.unmount()
+  })
+
+  it('does not call the advice API and renders the insufficient-input notice when there are no reports', async () => {
+    vi.mocked(getMyReports).mockResolvedValueOnce(pageOf([]) as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(getProcurementAdvice).not.toHaveBeenCalled()
+    const notice = wrapper.find('[data-testid="advice-input-unavailable"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.text()).toBe('输入不足：缺少本企业当年权威状态报告排放量或可用配额，无法生成采购建议。请先完成报告审核上链或核对配额数据。')
+
+    wrapper.unmount()
+  })
+
+  it('does not call the advice API when carbonTradable is missing', async () => {
+    vi.mocked(getEnterpriseInfo).mockResolvedValueOnce({ carbonTradable: null } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(getProcurementAdvice).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="advice-input-unavailable"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('still calls the advice API when carbonTradable is 0 (a legitimate exhausted quota)', async () => {
+    vi.mocked(getEnterpriseInfo).mockResolvedValue({ carbonTradable: 0 } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(getProcurementAdvice).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(getProcurementAdvice).mock.calls[0][0].current_quota).toBe(0)
+
+    wrapper.unmount()
+  })
+
+  // ---------- query 预填 ----------
+
+  it('prefills the form after openAddDialog (so resetForm does not wipe it)', async () => {
+    mockRoute.query = { price: '88.5', quantity: '12', direction: '1' }
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(vmOf(wrapper).dialogVisible).toBe(true)
+    expect(vmOf(wrapper).formModel.price).toBe('88.5')
+    expect(vmOf(wrapper).formModel.quantity).toBe('12')
+    expect(vmOf(wrapper).formModel.direction).toBe(1)
+
+    wrapper.unmount()
+  })
+
+  it('blocks prefill with an admission warning when the certificate is invalid', async () => {
+    vi.mocked(getMyEnterpriseAdmission).mockResolvedValue([] as never)
+    mockRoute.query = { price: '88.5', quantity: '12', direction: '1' }
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(vmOf(wrapper).dialogVisible).toBe(false)
+    expect(ElMessage.warning).toHaveBeenCalled()
+    // 保留 query，便于补证后刷新即用
+    expect(mockReplace).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('strips the consumed keys from the query after prefill', async () => {
+    mockRoute.query = { price: '88.5', quantity: '12', direction: '1', keep: 'yes' }
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(mockReplace).toHaveBeenCalledWith({
+      path: '/enterprise/trading/market',
+      query: { keep: 'yes' },
+    })
+
+    wrapper.unmount()
+  })
+
+  it('ignores illegal query values (no dialog, no assignment, no replace)', async () => {
+    mockRoute.query = { price: 'abc', quantity: '-3', direction: '7' }
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(vmOf(wrapper).dialogVisible).toBe(false)
+    expect(vmOf(wrapper).formModel.price).toBe('')
+    expect(vmOf(wrapper).formModel.quantity).toBe('')
+    expect(vmOf(wrapper).formModel.direction).toBeNull()
+    expect(mockReplace).not.toHaveBeenCalled()
 
     wrapper.unmount()
   })
