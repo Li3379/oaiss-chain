@@ -27,6 +27,14 @@ public class CarbonPredictionResponse {
 
     private List<PredictionPoint> predictions;
 
+    /**
+     * ML 模型版本（降级时为 {@code N/A}，由 {@code MlServiceClient} 降级时返回 {@code fallback}）。
+     *
+     * <p>新增字段用于让调用方区分「真实预测」与「降级空壳」；
+     * 既有字段与 JSON 形状保持不变。</p>
+     */
+    private String modelVersion;
+
     private LocalDateTime generatedAt;
 
     @Data
