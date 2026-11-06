@@ -5,12 +5,17 @@ import com.oaiss.chain.controller.CopilotController;
 import com.oaiss.chain.controller.EmissionController;
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.CopilotContextResponse;
+import com.oaiss.chain.dto.EmissionGapPlanRequest;
+import com.oaiss.chain.dto.EmissionGapPlanResponse;
 import com.oaiss.chain.dto.EmissionRatingRequest;
 import com.oaiss.chain.dto.TemplatePreviewResponse;
+import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.service.CarbonPredictionService;
 import com.oaiss.chain.service.CarbonService;
 import com.oaiss.chain.service.CarbonTemplateService;
 import com.oaiss.chain.service.CopilotContextService;
+import com.oaiss.chain.service.EmissionGapPlanService;
 import com.oaiss.chain.service.EmissionRatingService;
 import com.oaiss.chain.service.PowerGenerationFormulaService;
 import com.oaiss.chain.service.PowerGridFormulaService;
@@ -71,6 +76,11 @@ class EndpointAuthorizationTest {
         }
 
         @Bean
+        EmissionGapPlanService emissionGapPlanService() {
+            return Mockito.mock(EmissionGapPlanService.class);
+        }
+
+        @Bean
         com.oaiss.chain.repository.EnterpriseRepository enterpriseRepository() {
             return Mockito.mock(com.oaiss.chain.repository.EnterpriseRepository.class);
         }
@@ -78,8 +88,9 @@ class EndpointAuthorizationTest {
         @Bean
         EmissionController emissionController(EmissionRatingService ratingService,
                                               CarbonPredictionService predictionService,
+                                              EmissionGapPlanService gapPlanService,
                                               com.oaiss.chain.repository.EnterpriseRepository enterpriseRepository) {
-            return new EmissionController(ratingService, predictionService, enterpriseRepository);
+            return new EmissionController(ratingService, predictionService, gapPlanService, enterpriseRepository);
         }
 
         @Bean
@@ -383,6 +394,15 @@ class EndpointAuthorizationTest {
     }
 
     /** 取当前 SecurityContext 中的主体，供需要 @AuthenticationPrincipal 的控制器方法直接调用 */
+    // ==================== POST /emission/gap-plan 方法安全 ====================
+
+    private EmissionGapPlanRequest gapPlanRequest() {
+        EmissionGapPlanRequest request = new EmissionGapPlanRequest();
+        request.setPredictMonths(12);
+        return request;
+    }
+
+    /** 从 SecurityContextHolder 取出当前 principal——直接调用方法时 @AuthenticationPrincipal 不会自动解析。 */
     private JwtUserDetails currentPrincipal() {
         return (JwtUserDetails) SecurityContextHolder.getContext()
                 .getAuthentication().getPrincipal();
@@ -392,5 +412,57 @@ class EndpointAuthorizationTest {
         return new MockMultipartFile("file", "t.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 new byte[]{0x50, 0x4B, 0x03, 0x04});
+    }
+
+    @Test
+    @DisplayName("年度缺口规划-企业角色放行")
+    void gapPlan_enterpriseRole_isAllowed() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            EmissionController controller = ctx.getBean(EmissionController.class);
+            EnterpriseRepository enterpriseRepository = ctx.getBean(EnterpriseRepository.class);
+            EmissionGapPlanService gapPlanService = ctx.getBean(EmissionGapPlanService.class);
+
+            Enterprise enterprise = new Enterprise();
+            enterprise.setId(99L);
+            org.mockito.Mockito.when(enterpriseRepository.findByUserIdAndDeletedFalse(1L))
+                    .thenReturn(java.util.Optional.of(enterprise));
+            org.mockito.Mockito.when(gapPlanService.plan(99L, 12))
+                    .thenReturn(EmissionGapPlanResponse.builder()
+                            .enterpriseId(99L).forecastYear(2099).source("model").build());
+
+            authenticateAs("ENTERPRISE");
+
+            ApiResponse<EmissionGapPlanResponse> response =
+                    controller.gapPlan(gapPlanRequest(), currentPrincipal());
+
+            assertNotNull(response, "企业角色调用年度缺口规划应放行");
+            org.mockito.Mockito.verify(gapPlanService).plan(99L, 12);
+        }
+    }
+
+    @Test
+    @DisplayName("年度缺口规划-审核员角色被方法级安全拒绝")
+    void gapPlan_reviewerRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            EmissionController controller = ctx.getBean(EmissionController.class);
+            authenticateAs("REVIEWER");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.gapPlan(gapPlanRequest(), currentPrincipal()),
+                    "审核员不应能调用企业年度缺口规划");
+        }
+    }
+
+    @Test
+    @DisplayName("年度缺口规划-第三方监管角色被方法级安全拒绝")
+    void gapPlan_thirdPartyRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            EmissionController controller = ctx.getBean(EmissionController.class);
+            authenticateAs("THIRD_PARTY");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.gapPlan(gapPlanRequest(), currentPrincipal()),
+                    "第三方监管为只读核查角色，不应能调用企业年度缺口规划");
+        }
     }
 }

@@ -5,12 +5,15 @@ import com.oaiss.chain.annotation.AuditLog;
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.CarbonPredictionRequest;
 import com.oaiss.chain.dto.CarbonPredictionResponse;
+import com.oaiss.chain.dto.EmissionGapPlanRequest;
+import com.oaiss.chain.dto.EmissionGapPlanResponse;
 import com.oaiss.chain.dto.EmissionRatingRequest;
 import com.oaiss.chain.entity.EmissionRating;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.CarbonPredictionService;
+import com.oaiss.chain.service.EmissionGapPlanService;
 import com.oaiss.chain.service.EmissionRatingService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -45,6 +48,7 @@ public class EmissionController {
 
     private final EmissionRatingService ratingService;
     private final CarbonPredictionService predictionService;
+    private final EmissionGapPlanService gapPlanService;
     private final EnterpriseRepository enterpriseRepository;
 
     /**
@@ -150,5 +154,28 @@ public class EmissionController {
     @SecurityRequirement(name = "Bearer Authentication")
     public ApiResponse<CarbonPredictionResponse> predict(@Valid @RequestBody CarbonPredictionRequest request) {
         return ApiResponse.success(predictionService.predict(request));
+    }
+
+    /**
+     * 【业务功能】：计算下一年度预计排放与已发配额的履约缺口，并给出购买/抵扣出口
+     * 【对应前端页面】：views/enterprise/EmissionData.vue (/enterprise/emission/data)
+     * 【对应前端API】：api/emission.ts -> predictGapPlan()
+     * 【可见UI操作】：点击【执行排放量预测】后，在缺口卡查看预计缺口并跳转交易页或碳中和项目页
+     *
+     * <p><b>归属边界：</b>不接收任何企业标识，企业主键只从 JWT 的 currentUser 解析，
+     * 因此越权读取他人配额不可能（T-12-01）。</p>
+     */
+    @AuditLog(module = "排放管理", action = "GAPPLAN", description = "排放管理 GAPPLAN")
+    @PostMapping("/gap-plan")
+    @PreAuthorize("hasAnyRole('ENTERPRISE', 'ADMIN')")
+    @RateLimit(key = "emission_gap_plan", limit = 10, period = 60)
+    @Operation(summary = "年度缺口规划", description = "按下一年度预测日度序列求和与已发配额聚合计算履约缺口")
+    @SecurityRequirement(name = "Bearer Authentication")
+    public ApiResponse<EmissionGapPlanResponse> gapPlan(
+            @Valid @RequestBody EmissionGapPlanRequest request,
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser) {
+        Enterprise enterprise = enterpriseRepository.findByUserIdAndDeletedFalse(currentUser.getUserId())
+                .orElseThrow(() -> new com.oaiss.chain.exception.BusinessException(4004, "未找到关联企业信息"));
+        return ApiResponse.success(gapPlanService.plan(enterprise.getId(), request.getPredictMonths()));
     }
 }

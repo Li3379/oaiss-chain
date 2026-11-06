@@ -10,6 +10,7 @@ import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.CarbonPredictionService;
+import com.oaiss.chain.service.EmissionGapPlanService;
 import com.oaiss.chain.service.EmissionRatingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -51,6 +52,10 @@ class EmissionControllerTest {
 
     @MockBean
     private CarbonPredictionService predictionService;
+
+    /** 控制器新增构造依赖：缺失会导致整个 @WebMvcTest 切片上下文起不来（既有 7 条用例全红）。 */
+    @MockBean
+    private EmissionGapPlanService gapPlanService;
 
     @MockBean
     private JwtTokenProvider jwtTokenProvider;
