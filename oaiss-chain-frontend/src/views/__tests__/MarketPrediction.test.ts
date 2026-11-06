@@ -240,4 +240,30 @@ describe('MarketPrediction.vue', () => {
     expect(wrapper.find('[data-testid="order-suggestion-clamped"]').exists()).toBe(true)
     wrapper.unmount()
   })
+
+  it('shows dashes instead of fabricated spot price / R² / architecture when no forecast exists', async () => {
+    // 历史实现写死现货 58.20、R² 91.2、架构 Prophet + XGBoost，无数据时照样展示，
+    // 把常量伪装成实时指标。降级响应下这些位必须是「—」或真实 modelVersion。
+    vi.mocked(getMarketPrice).mockResolvedValue({
+      forecastDates: [],
+      forecastPrices: [],
+      lowerBound: [],
+      upperBound: [],
+      trend: null,
+      modelVersion: 'degraded',
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    ;(wrapper.vm as any).predictionType = 'price'
+    ;(wrapper.vm as any).fetchForecast()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).not.toContain('58.20')
+    expect(text).not.toContain('91.2')
+    expect(text).not.toContain('XGBoost')
+    expect(text).toContain('—')
+    wrapper.unmount()
+  })
 })

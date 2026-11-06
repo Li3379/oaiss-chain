@@ -942,7 +942,7 @@ export default {
   },
   companyDashboard: {
     briefingTitle: 'Daily Low-Carbon Compliance & Quant Asset Strategy Briefing',
-    briefingDesc: 'Enterprise carbon emissions are well-controlled with 42 days remaining until the annual compliance window. AI market models indicate today\'s spot price (58.20 CNY/ton) is near the 80% confidence lower support band. If compliance shortfalls exist, this presents the optimal accumulation window to lock in an estimated 72,000 CNY in savings.',
+    briefingDesc: 'Enterprise emissions and quota status are shown in the metrics below. For market forecasts and compliance gaps, see the Market Forecast and Emission Data pages — this page does not display price or savings figures that are not backed by live data.',
     btnMarketTerminal: 'Market Intelligence Terminal',
     btnHealthCenter: 'Risk & Health Diagnostic Center',
     noChartData: 'No data for this period',
@@ -2007,6 +2007,8 @@ export default {
     statTargetHint: 'Expected channel direction',
     statR2Unit: 'R² fit',
     statConfidenceHint: 'Stationarity and residual convergence remain controlled',
+    statNoData: 'No forecast data yet',
+    statModelVersionHint: 'Model version returned by the prediction service',
     statSampleMeta: 'Sample horizon {days} days · chronological',
     advisoryTag: 'Compliance-driven',
     strategyBadge: 'Recommended Strategy',

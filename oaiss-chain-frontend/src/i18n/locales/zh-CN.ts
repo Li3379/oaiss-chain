@@ -942,7 +942,7 @@ export default {
   },
   companyDashboard: {
     briefingTitle: '今日低碳合规与量化资产战略晨报',
-    briefingDesc: '企业碳排放受控良好，距离年度清缴集中窗口尚余 42 天。AI 市场时序模型检测到今日现货价格 (58.20 元/吨) 位于 80% 置信区间下轨支撑位附近。若存在未平仓履约敞口，当前为近两周最佳逢低建仓窗口，预计可锁定节约履约成本约 7.2 万元。',
+    briefingDesc: '企业碳排放与配额执行情况见下方指标。市场预测与履约缺口请前往「市场预测」与「排放数据」页查看实时结论——本页不展示未经取数验证的价格与节省金额。',
     btnMarketTerminal: '市场预测驾驶舱',
     btnHealthCenter: '企业风控体检中心',
     noChartData: '该时间维度内暂无数据',
@@ -2007,6 +2007,8 @@ export default {
     statTargetHint: '预期通道走势',
     statR2Unit: 'R² 优度',
     statConfidenceHint: '时序平稳度与残差收敛可控',
+    statNoData: '暂无预测数据',
+    statModelVersionHint: '由预测服务返回的模型版本',
     statSampleMeta: '样本采样周期 {days} 天 · 按时间正序',
     advisoryTag: '履约决策驱动',
     strategyBadge: '推荐策略',

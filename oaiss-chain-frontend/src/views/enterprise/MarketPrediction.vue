@@ -54,9 +54,26 @@ const predictionTypeOptions = [
 
 const horizonOptions = [7, 30, 90, 180]
 
-// 现货基准价
-const spotBasePrice = ref(58.20)
-const spotPriceChange = ref('+1.35%')
+/**
+ * 现货基准价：取预测序列首点（ML 从最后一份历史成交推算的起点）。
+ * 无响应时为 null，界面显示 `—`，不再编一个数——历史实现写死
+ * `58.20` 与 `+1.35%`，把常量当成实时行情展示。
+ */
+const spotBasePrice = computed<number | null>(() => {
+  const pts = dataPoints.value
+  return pts.length ? pts[0].price : null
+})
+
+/** 现货涨跌幅：由首末两点推导，样本不足时为 null */
+const spotPriceChange = computed<string | null>(() => {
+  const pts = dataPoints.value
+  if (pts.length < 2) return null
+  const first = pts[0].price
+  if (!first) return null
+  const last = pts[pts.length - 1].price
+  const pct = ((last - first) / first) * 100
+  return `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`
+})
 
 function asNumberArray(value: number[] | null | undefined): number[] {
   return Array.isArray(value) ? value : []
@@ -111,14 +128,15 @@ const suggestionSource = computed<AiSource>(() =>
 // 期末目标预测价
 const targetEndPrice = computed(() => {
   const pts = dataPoints.value
-  if (!pts.length) return spotBasePrice.value
-  return pts[pts.length - 1].price || spotBasePrice.value
+  return pts.length ? pts[pts.length - 1].price : null
 })
 
 // 预期涨跌幅
 const expectedChangePercent = computed(() => {
-  const diff = targetEndPrice.value - spotBasePrice.value
-  const pct = (diff / spotBasePrice.value) * 100
+  const base = spotBasePrice.value
+  const end = targetEndPrice.value
+  if (base == null || end == null || !base) return null
+  const pct = ((end - base) / base) * 100
   return (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%'
 })
 
@@ -140,16 +158,19 @@ const trendTagType = computed(() => {
 /** 首屏统计条：全部由已加载的本页数据推导，不新增接口请求 */
 const overviewStats = computed(() => {
   const target = Number(targetEndPrice.value) || 0
-  const changePct = Number.parseFloat(expectedChangePercent.value) || 0
-  const spotChangePct = Number.parseFloat(spotPriceChange.value) || 0
+  const changePct = Number.parseFloat(expectedChangePercent.value ?? '') || 0
+  const spotChangePct = Number.parseFloat(spotPriceChange.value ?? '') || 0
   const version = forecastResponse.value?.modelVersion || '1.0.0'
+  const spot = spotBasePrice.value
 
   return [
     {
       label: t('marketPrediction.metricSpotPrice'),
-      value: Number(spotBasePrice.value.toFixed(2)),
+      value: spot == null ? '—' : Number(spot.toFixed(2)),
       unit: t('marketPrediction.statPriceUnit'),
-      delta: `${spotPriceChange.value} · ${t('marketPrediction.statSpotHint')}`,
+      delta: spotPriceChange.value == null
+        ? t('marketPrediction.statNoData')
+        : `${spotPriceChange.value} · ${t('marketPrediction.statSpotHint')}`,
       tone: spotChangePct >= 0 ? ('pos' as const) : ('neg' as const),
       icon: PriceTag,
     },
@@ -157,23 +178,18 @@ const overviewStats = computed(() => {
       label: t('marketPrediction.metricTargetPrice'),
       value: target.toFixed(2),
       unit: t('marketPrediction.statPriceUnit'),
-      delta: `${t('marketPrediction.statTargetHint')}: ${trendDirection.value} · ${expectedChangePercent.value}`,
+      delta: expectedChangePercent.value == null
+        ? `${t('marketPrediction.statTargetHint')}: ${trendDirection.value}`
+        : `${t('marketPrediction.statTargetHint')}: ${trendDirection.value} · ${expectedChangePercent.value}`,
       tone: changePct >= 0 ? ('pos' as const) : ('neg' as const),
       icon: TrendCharts,
     },
     {
-      label: t('marketPrediction.metricModelConfidence'),
-      value: '91.2',
-      unit: t('marketPrediction.statR2Unit'),
-      delta: t('marketPrediction.statConfidenceHint'),
-      tone: 'neu' as const,
-      icon: DataLine,
-    },
-    {
       label: t('marketPrediction.metricModelArchitecture'),
-      value: 'Prophet + XGBoost',
+      // 架构名不再写死：只展示 ML 实际返回的 modelVersion 标签
+      value: version,
       unit: '',
-      delta: `${t('marketPrediction.modelVersion')}: ${version}`,
+      delta: t('marketPrediction.statModelVersionHint'),
       tone: 'neu' as const,
       icon: Document,
     },
@@ -201,12 +217,17 @@ const isSimulationActive = computed(() => {
 })
 
 const simulatedEndPrice = computed(() => {
-  return Number((targetEndPrice.value * simulationMultiplier.value).toFixed(2))
+  const target = targetEndPrice.value
+  if (target == null) return null
+  return Number((target * simulationMultiplier.value).toFixed(2))
 })
 
 const simulatedChangePercent = computed(() => {
-  const diff = simulatedEndPrice.value - spotBasePrice.value
-  const pct = (diff / spotBasePrice.value) * 100
+  const base = spotBasePrice.value
+  const end = simulatedEndPrice.value
+  if (base == null || !base || end == null) return null
+  const diff = end - base
+  const pct = (diff / base) * 100
   return (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%'
 })
 
@@ -224,13 +245,13 @@ const dynamicScenarioInsight = computed(() => {
     return {
       type: 'danger',
       headline: '宏观成本与配额紧缩叠加：后市预计出现较强价格脉冲',
-      advice: `受大宗煤价抬升或配额收紧影响，推演期末均价预计冲高至 ${simulatedEndPrice.value.toFixed(2)} 元/吨 (${simulatedChangePercent.value})。强烈建议企业提前启动集中采购，锁定年度履约成本安全边际。`
+      advice: `受大宗煤价抬升或配额收紧影响，推演期末均价预计冲高至 ${simulatedEndPrice.value?.toFixed(2) ?? '—'} 元/吨 (${simulatedChangePercent.value ?? '—'})。强烈建议企业提前启动集中采购，锁定年度履约成本安全边际。`
     }
   } else if (netDelta < -4.5) {
     return {
       type: 'success',
       headline: '绿电消纳加速与宽松预期共振：价格预期平稳回调',
-      advice: `受清洁能源替代与配额充裕预期影响，推演期末均价下探至 ${simulatedEndPrice.value.toFixed(2)} 元/吨 (${simulatedChangePercent.value})。企业可适当放缓采购节奏，逢低在下轨支撑位分批吸筹。`
+      advice: `受清洁能源替代与配额充裕预期影响，推演期末均价下探至 ${simulatedEndPrice.value?.toFixed(2) ?? '—'} 元/吨 (${simulatedChangePercent.value ?? '—'})。企业可适当放缓采购节奏，逢低在下轨支撑位分批吸筹。`
     }
   }
   return {
@@ -650,13 +671,17 @@ onBeforeUnmount(() => {
             <div class="sim-price-card">
               <div class="sim-price-label">{{ t('marketPrediction.simTargetPrice') }}</div>
               <div class="sim-price-row">
-                <span class="sim-price-num">{{ simulatedEndPrice.toFixed(2) }}</span>
+                <span class="sim-price-num">{{ simulatedEndPrice == null ? '—' : simulatedEndPrice.toFixed(2) }}</span>
                 <span class="sim-price-unit">{{ t('marketPrediction.statPriceUnit') }}</span>
-                <el-tag :type="simulatedEndPrice > targetEndPrice ? 'danger' : (simulatedEndPrice < targetEndPrice ? 'success' : 'info')" size="small">
+                <el-tag
+                  v-if="simulatedEndPrice != null && targetEndPrice != null"
+                  :type="simulatedEndPrice > targetEndPrice ? 'danger' : (simulatedEndPrice < targetEndPrice ? 'success' : 'info')"
+                  size="small"
+                >
                   {{ simulatedChangePercent }}
                 </el-tag>
               </div>
-              <div class="sim-contrast-tip">
+              <div v-if="simulatedEndPrice != null && targetEndPrice != null" class="sim-contrast-tip">
                 {{ t('marketPrediction.simBaselineCompare', { baseline: targetEndPrice.toFixed(2), diff: (simulatedEndPrice - targetEndPrice).toFixed(2) }) }}
               </div>
             </div>
