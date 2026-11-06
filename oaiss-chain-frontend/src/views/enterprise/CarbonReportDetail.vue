@@ -329,6 +329,23 @@ const handleHeaderAction = (index: number) => {
   else if (index === 2) router.push('/enterprise/carbon/upload')
 }
 
+function formatRatioPercent(val: unknown): string {
+  if (val === null || val === undefined || val === '') return '-'
+  const num = Number(val)
+  if (isNaN(num)) return '-'
+  const pct = num <= 1.0 ? num * 100 : num
+  return `${pct.toFixed(2)}%`
+}
+
+function onReviseReport() {
+  if (report.value) {
+    router.push({
+      path: '/enterprise/carbon/upload',
+      query: { revise: String(report.value.id) },
+    })
+  }
+}
+
 const loadReport = async () => {
   if (!reportId.value) {
     report.value = null
@@ -456,7 +473,7 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
                 <template #default="{ row }">{{ formatNumber(row?.cc, '-', 4) }}</template>
               </el-table-column>
               <el-table-column label="碳氧化率 (%)" min-width="120" align="right">
-                <template #default="{ row }">{{ formatNumber(row?.of, '-', 2) }}%</template>
+                <template #default="{ row }">{{ formatRatioPercent(row?.of) }}</template>
               </el-table-column>
             </el-table>
 
@@ -472,7 +489,7 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
                     {{ formatNumber(nationalInputs.desulfEmissionFactor, '-', 4) }}
                   </el-descriptions-item>
                   <el-descriptions-item label="脱硫转化率 (%)">
-                    {{ formatNumber(nationalInputs.desulfConversionRate, '-', 2) }}%
+                    {{ formatRatioPercent(nationalInputs.desulfConversionRate) }}
                   </el-descriptions-item>
                 </el-descriptions>
               </div>
@@ -525,19 +542,19 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
               <div>
                 <h4 class="sub-section-title">{{ t('carbonReportDetail.tabSf6') }}</h4>
                 <el-descriptions :column="1" border size="small">
-                  <el-descriptions-item label="检修设备 SF6 容量 (kg)">
-                    {{ formatNumber(nationalInputs.recCapacity, '-', 2) }}
+                  <el-descriptions-item :label="t('carbonReportDetail.repCapacity')">
+                    {{ formatNumber(nationalInputs.repCapacity, '-', 2) }} kg
                   </el-descriptions-item>
-                  <el-descriptions-item label="检修设备 SF6 回收率 (%)">
-                    {{ formatNumber(nationalInputs.recRecovery, '-', 2) }}%
+                  <el-descriptions-item :label="t('carbonReportDetail.repRecovery')">
+                    {{ formatNumber(nationalInputs.repRecovery, '-', 2) }} kg
                   </el-descriptions-item>
-                  <el-descriptions-item label="退役设备 SF6 容量 (kg)">
-                    {{ formatNumber(nationalInputs.repCapacity, '-', 2) }}
+                  <el-descriptions-item :label="t('carbonReportDetail.recCapacity')">
+                    {{ formatNumber(nationalInputs.recCapacity, '-', 2) }} kg
                   </el-descriptions-item>
-                  <el-descriptions-item label="退役设备 SF6 回收率 (%)">
-                    {{ formatNumber(nationalInputs.repRecovery, '-', 2) }}%
+                  <el-descriptions-item :label="t('carbonReportDetail.recRecovery')">
+                    {{ formatNumber(nationalInputs.recRecovery, '-', 2) }} kg
                   </el-descriptions-item>
-                  <el-descriptions-item label="供电量 (MWh)">
+                  <el-descriptions-item :label="t('carbonReportDetail.outputQuantityPower')">
                     {{ formatNumber(nationalInputs.outputQuantity, '-', 2) }}
                   </el-descriptions-item>
                 </el-descriptions>
@@ -632,6 +649,11 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
                 <div class="comment-meta">
                   <span>{{ t('carbonReportDetail.reviewerLabel') }}: {{ report.reviewerName || '-' }}</span>
                   <span v-if="report.reviewedAt"> | {{ formatDateTime(report.reviewedAt) }}</span>
+                </div>
+                <div v-if="report.status === 4" style="margin-top: 12px">
+                  <el-button type="warning" size="small" @click="onReviseReport">
+                    {{ t('carbonReportDetail.reviseAndResubmit') }}
+                  </el-button>
                 </div>
               </div>
             </el-alert>

@@ -586,6 +586,12 @@ export default {
     exportExcelFailed: '导出 Excel 报告失败，请重试',
     backToList: '返回填报列表',
     notFound: '未找到该报告，或您无权查看',
+    repCapacity: '检修设备 SF6 容量 (kg)',
+    repRecovery: '检修设备 SF6 回收量 (kg)',
+    recCapacity: '退役设备 SF6 容量 (kg)',
+    recRecovery: '退役设备 SF6 回收量 (kg)',
+    outputQuantityPower: '供电量 (MWh)',
+    reviseAndResubmit: '修改并重新提交',
   },
   tradingP2P: {
     identityFilterLabel: '\u8eab\u4efd',

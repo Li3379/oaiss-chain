@@ -586,6 +586,12 @@ export default {
     exportExcelFailed: 'Failed to export Excel report, please retry',
     backToList: 'Back to Report List',
     notFound: 'Report not found, or you are not allowed to view it',
+    repCapacity: 'Maintenance Equipment SF6 Capacity (kg)',
+    repRecovery: 'Maintenance Equipment SF6 Recovery (kg)',
+    recCapacity: 'Decommissioned Equipment SF6 Capacity (kg)',
+    recRecovery: 'Decommissioned Equipment SF6 Recovery (kg)',
+    outputQuantityPower: 'Power Supply (MWh)',
+    reviseAndResubmit: 'Revise & Resubmit',
   },
   tradingP2P: {
     breadcrumbTrading: 'Carbon Trading',
