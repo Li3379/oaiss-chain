@@ -762,7 +762,15 @@ const marketStats = computed(() => [
             </span>
             <span v-else>{{ t('tradingMarket.aiPriceUnavailable') }}</span>
           </span>
-          <el-button link type="primary" size="small" @click="applyAiPrice">
+          <el-button
+            link
+            type="primary"
+            size="small"
+            :loading="aiPriceLoading"
+            :disabled="!aiReferencePrice"
+            data-testid="apply-ai-price"
+            @click="applyAiPrice"
+          >
             {{ t('tradingMarket.btnApplyAiPrice') }}
           </el-button>
         </div>
