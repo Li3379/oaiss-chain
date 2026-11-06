@@ -182,7 +182,9 @@ describe('MarketPrediction.vue', () => {
   })
 
   it('labels the suggestion with insufficient_data on a degraded forecast, and shows no price', async () => {
-    vi.mocked(getMarketPrice).mockResolvedValueOnce({
+    // 用 mockResolvedValue 而非 Once：切类型会触发防抖 watcher 再取一次，
+    // Once 队列会被那次取数消耗掉，断言随后读到 beforeEach 的默认响应。
+    vi.mocked(getMarketPrice).mockResolvedValue({
       ...modelForecast,
       modelVersion: 'fallback',
     } as never)
@@ -203,7 +205,7 @@ describe('MarketPrediction.vue', () => {
   })
 
   it('labels the suggestion as model on a normal forecast and keeps the raw modelVersion visible', async () => {
-    vi.mocked(getMarketPrice).mockResolvedValueOnce(modelForecast as never)
+    vi.mocked(getMarketPrice).mockResolvedValue(modelForecast as never)
     const wrapper = mountComponent()
     await flushPromises()
     ;(wrapper.vm as any).predictionType = 'price'

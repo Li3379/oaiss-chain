@@ -513,6 +513,12 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  // 待触发的防抖定时器必须在卸载时取消：否则它会在组件销毁后发起一次幽灵请求，
+  // 既浪费请求也可能覆盖已卸载实例的状态（测试中则表现为跨用例污染）。
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
   window.removeEventListener('resize', onResize)
   if (chartInstance) {
     chartInstance.dispose()
