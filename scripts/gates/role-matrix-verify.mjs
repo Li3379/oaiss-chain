@@ -104,6 +104,11 @@ const SELF_SERVICE_HINTS = [
   // 注意：判定用的是「控制器文件名 + 方法级路径」（不含 @RequestMapping 基路径），
   // 所以这里写 '/findings' 而不是 '/regulatory/findings'。
   '/findings',  // 见 RegulatoryFindingController#resolveFinding
+  // AI 政策知识问答：只读知识检索，不改变任何业务状态（不写企业/交易/配额），
+  // 属监管本职核查能力——监管要判断企业申报是否合规，先得查得到法规依据。
+  // 判定用「控制器文件名 + 方法级路径」，故写 '/policy-qa' 而不是 '/copilot/policy-qa'。
+  // 绝不能写成 '/copilot'：那会把未来加在同一控制器上的写端点一并豁免。
+  '/policy-qa',  // 见 CopilotController#policyQa
 ]
 let thirdPartyWrite = []
 for (const c of controllers) {

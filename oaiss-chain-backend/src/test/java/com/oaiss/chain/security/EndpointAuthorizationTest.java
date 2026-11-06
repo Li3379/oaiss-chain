@@ -1,13 +1,16 @@
 package com.oaiss.chain.security;
 
 import com.oaiss.chain.controller.CarbonController;
+import com.oaiss.chain.controller.CopilotController;
 import com.oaiss.chain.controller.EmissionController;
 import com.oaiss.chain.dto.ApiResponse;
+import com.oaiss.chain.dto.CopilotContextResponse;
 import com.oaiss.chain.dto.EmissionRatingRequest;
 import com.oaiss.chain.dto.TemplatePreviewResponse;
 import com.oaiss.chain.service.CarbonPredictionService;
 import com.oaiss.chain.service.CarbonService;
 import com.oaiss.chain.service.CarbonTemplateService;
+import com.oaiss.chain.service.CopilotContextService;
 import com.oaiss.chain.service.EmissionRatingService;
 import com.oaiss.chain.service.PowerGenerationFormulaService;
 import com.oaiss.chain.service.PowerGridFormulaService;
@@ -106,6 +109,24 @@ class EndpointAuthorizationTest {
                                           CarbonTemplateService carbonTemplateService) {
             return new CarbonController(carbonService, powerGridFormulaService,
                     powerGenerationFormulaService, carbonTemplateService);
+        }
+
+        @Bean
+        CopilotContextService copilotContextService() {
+            return Mockito.mock(CopilotContextService.class);
+        }
+
+        @Bean
+        org.springframework.web.reactive.function.client.WebClient mlWebClient() {
+            return Mockito.mock(org.springframework.web.reactive.function.client.WebClient.class,
+                    Mockito.RETURNS_DEEP_STUBS);
+        }
+
+        @Bean
+        CopilotController copilotController(
+                org.springframework.web.reactive.function.client.WebClient mlWebClient,
+                CopilotContextService copilotContextService) {
+            return new CopilotController(mlWebClient, copilotContextService);
         }
     }
 
@@ -284,6 +305,80 @@ class EndpointAuthorizationTest {
             assertThrows(AccessDeniedException.class,
                     () -> controller.exportReportExcel(null, 1L),
                     "USER 角色不应能导出报告");
+        }
+    }
+
+    // ==================== Copilot endpoints（方法级授权真实生效） ====================
+
+    @Test
+    @DisplayName("政策问答-审核员与第三方监管均可调用（四角色能力）")
+    void policyQa_reviewerAndThirdParty_areAllowed() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CopilotController controller = ctx.getBean(CopilotController.class);
+            org.springframework.web.reactive.function.client.WebClient mlWebClient =
+                    ctx.getBean(org.springframework.web.reactive.function.client.WebClient.class);
+            Mockito.when(mlWebClient.post().uri(Mockito.anyString())
+                            .bodyValue(Mockito.any())
+                            .retrieve()
+                            .bodyToMono(Mockito.any(Class.class)))
+                    .thenReturn(reactor.core.publisher.Mono.just(java.util.Map.of("answer", "ok")));
+
+            for (String role : List.of("REVIEWER", "THIRD_PARTY")) {
+                authenticateAs(role);
+                ApiResponse<java.util.Map<String, Object>> response =
+                        controller.policyQa(java.util.Map.of("question", "碳配额怎么算"));
+                assertNotNull(response, role + " 应可调用只读政策问答");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("报告诊断-第三方监管被方法级安全拒绝")
+    void reportAnalysis_thirdParty_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CopilotController controller = ctx.getBean(CopilotController.class);
+            authenticateAs("THIRD_PARTY");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.reportAnalysis(java.util.Map.of("report_id", 1)),
+                    "第三方监管为只读核查角色，不应能触发报告诊断");
+        }
+    }
+
+    @Test
+    @DisplayName("采购建议-审核员被方法级安全拒绝")
+    void procurementAdvice_reviewer_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CopilotController controller = ctx.getBean(CopilotController.class);
+            authenticateAs("REVIEWER");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.procurementAdvice(java.util.Map.of("gap", 100)),
+                    "采购策略建议仅对企业与管理员开放");
+        }
+    }
+
+    @Test
+    @DisplayName("上下文校验-四角色均可调用服务层")
+    void context_allFourRoles_areAllowed() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CopilotController controller = ctx.getBean(CopilotController.class);
+            CopilotContextService contextService = ctx.getBean(CopilotContextService.class);
+            CopilotContextResponse stub = CopilotContextResponse.builder()
+                    .entityType("REPORT")
+                    .entityId(1L)
+                    .build();
+            Mockito.when(contextService.resolve(Mockito.any(), Mockito.anyString(), Mockito.anyLong(), Mockito.any()))
+                    .thenReturn(stub);
+
+            for (String role : List.of("ENTERPRISE", "REVIEWER", "THIRD_PARTY", "ADMIN")) {
+                authenticateAs(role);
+                ApiResponse<CopilotContextResponse> response =
+                        controller.context("carbon-report-detail", "REPORT", 1L,
+                                (JwtUserDetails) SecurityContextHolder.getContext()
+                                        .getAuthentication().getPrincipal());
+                assertNotNull(response, role + " 应可调用上下文校验");
+            }
         }
     }
 

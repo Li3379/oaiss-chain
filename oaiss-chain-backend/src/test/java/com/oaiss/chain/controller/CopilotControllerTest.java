@@ -1,0 +1,207 @@
+package com.oaiss.chain.controller;
+
+import com.oaiss.chain.entity.CarbonReport;
+import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.repository.CarbonReportRepository;
+import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.security.JwtTokenProvider;
+import com.oaiss.chain.security.JwtUserDetails;
+import com.oaiss.chain.service.CopilotContextService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.reactive.function.client.WebClient;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Optional;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * CopilotController 切片测试。
+ *
+ * <p>本测试装配<b>真实</b>的 {@link CopilotContextService}（{@code @Import}），
+ * 一次请求会真正穿过 controller → service → repository（mock）→ JSON，
+ * 而不是只断言 mock 被调用。归属规则若写错，这里会直接红。</p>
+ *
+ * <p>切片带 {@code addFilters = false}，不会创建方法级安全代理——
+ * 「注解真的生效」由 {@code EndpointAuthorizationTest} 承担。</p>
+ */
+@WebMvcTest(CopilotController.class)
+@AutoConfigureMockMvc(addFilters = false)
+@Import(CopilotContextService.class)
+@DisplayName("CopilotController unit tests")
+class CopilotControllerTest {
+
+    private static final String CONTEXT_URL = "/copilot/context";
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockBean
+    private WebClient mlWebClient;
+
+    @MockBean
+    private JwtTokenProvider jwtTokenProvider;
+
+    @MockBean
+    private CarbonReportRepository carbonReportRepository;
+
+    @MockBean
+    private EnterpriseRepository enterpriseRepository;
+
+    private JwtUserDetails enterpriseUser;
+    private JwtUserDetails reviewer;
+
+    @BeforeEach
+    void setUp() {
+        enterpriseUser = JwtUserDetails.builder()
+                .userId(10L)
+                .username("enterprise001")
+                .userType(1)
+                .roles(List.of("ENTERPRISE"))
+                .enterpriseId(1L)
+                .enabled(true)
+                .build();
+        reviewer = JwtUserDetails.builder()
+                .userId(20L)
+                .username("reviewer001")
+                .userType(2)
+                .roles(List.of("REVIEWER"))
+                .enabled(true)
+                .build();
+    }
+
+    @AfterEach
+    void clearContext() {
+        SecurityContextHolder.clearContext();
+    }
+
+    /**
+     * 注入带 JwtUserDetails 主体的认证。
+     *
+     * <p>必须在请求前直接写入 {@link SecurityContextHolder}：切片带
+     * {@code addFilters = false}，没有 JWT 过滤器把 token 解析成主体，
+     * {@code @AuthenticationPrincipal} 只会从当前 SecurityContext 取。</p>
+     */
+    private void authenticateAs(JwtUserDetails user) {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(user, null,
+                        user.getRoles().stream()
+                                .map(r -> new SimpleGrantedAuthority("ROLE_" + r))
+                                .toList()));
+    }
+
+    private Enterprise enterprise(Long id, Long userId, String name) {
+        return Enterprise.builder()
+                .userId(userId)
+                .enterpriseName(name)
+                .creditCode("91310000TEST" + id)
+                .build();
+    }
+
+    private CarbonReport report(Long id, Long enterpriseId, int status, String reportNo) {
+        CarbonReport report = CarbonReport.builder()
+                .reportNo(reportNo)
+                .enterpriseId(enterpriseId)
+                .submitterId(10L)
+                .accountingPeriod("2024")
+                .title("2024 年度碳排放报告")
+                .reportType(2)
+                .emissionData("{}")
+                .totalEmission(new BigDecimal("1234.5678"))
+                .scope1Emission(new BigDecimal("800.0000"))
+                .scope2Emission(new BigDecimal("434.5678"))
+                .status(status)
+                .build();
+        report.setId(id);
+        return report;
+    }
+
+    @Test
+    @DisplayName("GET /copilot/context REPORT - 企业读本企业报告返回服务端摘要")
+    void context_report_ownEnterpriseReturnsServerSummary() throws Exception {
+        Enterprise owner = enterprise(1L, 10L, "示例碳业");
+        owner.setId(1L);
+        CarbonReport own = report(100L, 1L, 3, "RPT-2024-0001");
+
+        when(enterpriseRepository.findByUserId(10L)).thenReturn(Optional.of(owner));
+        when(carbonReportRepository.findByIdAndDeletedFalse(100L)).thenReturn(Optional.of(own));
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(owner));
+        authenticateAs(enterpriseUser);
+
+        mockMvc.perform(get(CONTEXT_URL)
+                        .param("page", "carbon-report-detail")
+                        .param("entityType", "REPORT")
+                        .param("entityId", "100")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.page").value("carbon-report-detail"))
+                .andExpect(jsonPath("$.data.entityType").value("REPORT"))
+                .andExpect(jsonPath("$.data.entityId").value(100))
+                .andExpect(jsonPath("$.data.label").value("2024 年度碳排放报告"))
+                .andExpect(jsonPath("$.data.statusCode").value(3))
+                .andExpect(jsonPath("$.data.statusText").value("审核通过"))
+                .andExpect(jsonPath("$.data.capabilities").isArray())
+                .andExpect(jsonPath("$.data.capabilities", hasSize(4)))
+                .andExpect(jsonPath("$.data.summary.reportNo").value("RPT-2024-0001"))
+                .andExpect(jsonPath("$.data.summary.totalEmission").value(1234.5678))
+                .andExpect(jsonPath("$.data.summary.enterpriseName").value("示例碳业"));
+    }
+
+    @Test
+    @DisplayName("GET /copilot/context REPORT - 企业读他人报告 403/2004 且不泄露实体内容")
+    void context_report_otherEnterpriseIsDenied() throws Exception {
+        Enterprise mine = enterprise(1L, 10L, "示例碳业");
+        mine.setId(1L);
+        CarbonReport others = report(200L, 99L, 3, "RPT-SECRET-9999");
+
+        when(enterpriseRepository.findByUserId(10L)).thenReturn(Optional.of(mine));
+        when(carbonReportRepository.findByIdAndDeletedFalse(200L)).thenReturn(Optional.of(others));
+        authenticateAs(enterpriseUser);
+
+        mockMvc.perform(get(CONTEXT_URL)
+                        .param("entityType", "REPORT")
+                        .param("entityId", "200")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(2004))
+                .andExpect(content().string(not(containsString("RPT-SECRET-9999"))))
+                .andExpect(content().string(not(containsString("1234.5678"))));
+    }
+
+    @Test
+    @DisplayName("GET /copilot/context REPORT - 审核员读队列外状态(3) 403/2004")
+    void context_report_reviewerOutOfQueueIsDenied() throws Exception {
+        CarbonReport approved = report(300L, 1L, 3, "RPT-2024-0003");
+        when(carbonReportRepository.findByIdAndDeletedFalse(300L)).thenReturn(Optional.of(approved));
+        authenticateAs(reviewer);
+
+        mockMvc.perform(get(CONTEXT_URL)
+                        .param("entityType", "REPORT")
+                        .param("entityId", "300")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(2004));
+    }
+}
