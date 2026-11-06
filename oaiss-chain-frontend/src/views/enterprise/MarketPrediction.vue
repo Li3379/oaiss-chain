@@ -25,6 +25,7 @@ import { DataLine, Document, Lightning, PriceTag, Promotion, Refresh, TrendChart
 import echarts from '@/utils/echarts'
 import { getMarketTrend, getMarketPrice, getSupplyDemand } from '@/api/marketPrediction'
 import type { MarketForecastResponse, MarketForecastDataPoint } from '@/types/ai'
+import { ORDER_PRICE_MAX, ORDER_PRICE_MIN, deriveOrderSuggestion } from '@/utils/aiOrderSuggestion'
 import PageHeader from '@/components/pen/PageHeader.vue'
 import StatStrip from '@/components/pen/StatStrip.vue'
 import FilterBar from '@/components/pen/FilterBar.vue'
@@ -85,6 +86,13 @@ const dataPoints = computed<MarketForecastDataPoint[]>(() => {
   if (!forecastResponse.value) return []
   return transformToDataPoints(forecastResponse.value)
 })
+
+/**
+ * 建议挂单价区间：直接取预测响应的 80% 置信带（下标 0 = 最近预测日），
+ * 不取期末值（期末价与当下盘口脱节），也不重算任何区间统计。
+ * 降级响应返回 null，界面据此展示「数据不足」并禁用挂单入口。
+ */
+const suggestion = computed(() => deriveOrderSuggestion(forecastResponse.value, 0))
 
 // 期末目标预测价
 const targetEndPrice = computed(() => {
@@ -468,6 +476,18 @@ function renderChart() {
     router.push('/enterprise/trading/market')
   }
 
+  /**
+   * 按建议挂单：把建议中值作为 query 带到交易页，由 TradingMarket 预填表单。
+   * 无有效建议时直接返回（按钮同时是 disabled，双保险）。
+   */
+  function goToTradingWithSuggestion() {
+    if (!suggestion.value) return
+    router.push({
+      path: '/enterprise/trading/market',
+      query: { price: String(suggestion.value.mid) },
+    })
+  }
+
   watch(predictionType, () => debouncedFetch())
   watch(horizonDays, () => debouncedFetch())
   watch(locale, () => renderChart())
@@ -664,9 +684,51 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <!-- 建议挂单价区间：来源是 ML 的 80% 置信带（最近预测日），不重算区间 -->
+          <div class="order-suggestion" data-testid="market-order-suggestion">
+            <div class="order-suggestion__head">
+              <span class="order-suggestion__title">{{ t('marketPrediction.orderSuggestTitle') }}</span>
+              <el-tag size="small" effect="plain" type="info">{{ t('marketPrediction.orderSuggestBand') }}</el-tag>
+            </div>
+            <template v-if="suggestion">
+              <div class="order-suggestion__grid">
+                <div class="order-suggestion__cell">
+                  <span class="order-suggestion__label">{{ t('marketPrediction.orderSuggestLow') }}</span>
+                  <strong class="order-suggestion__value">{{ suggestion.low.toFixed(2) }}</strong>
+                </div>
+                <div class="order-suggestion__cell">
+                  <span class="order-suggestion__label">{{ t('marketPrediction.orderSuggestMid') }}</span>
+                  <strong class="order-suggestion__value order-suggestion__value--mid">{{ suggestion.mid.toFixed(2) }}</strong>
+                </div>
+                <div class="order-suggestion__cell">
+                  <span class="order-suggestion__label">{{ t('marketPrediction.orderSuggestHigh') }}</span>
+                  <strong class="order-suggestion__value">{{ suggestion.high.toFixed(2) }}</strong>
+                </div>
+              </div>
+              <p class="order-suggestion__unit">{{ t('marketPrediction.statPriceUnit') }}</p>
+              <p class="order-suggestion__limit">
+                {{ t('marketPrediction.orderSuggestLimit', { min: ORDER_PRICE_MIN, max: ORDER_PRICE_MAX }) }}
+              </p>
+              <p v-if="suggestion.clamped" class="order-suggestion__clamped" data-testid="order-suggestion-clamped">
+                {{ t('marketPrediction.orderSuggestClamped', { min: ORDER_PRICE_MIN, max: ORDER_PRICE_MAX }) }}
+              </p>
+            </template>
+            <p v-else class="order-suggestion__unavailable" data-testid="order-suggestion-unavailable">
+              {{ t('marketPrediction.orderSuggestUnavailable') }}
+            </p>
+          </div>
+
           <div class="strategy-actions">
             <el-button type="primary" size="default" :icon="Promotion" @click="goToTrading">
               {{ t('marketPrediction.btnGoToTrading') }}
+            </el-button>
+            <el-button
+              size="default"
+              :disabled="!suggestion"
+              data-testid="market-order-with-suggestion"
+              @click="goToTradingWithSuggestion"
+            >
+              {{ t('marketPrediction.btnOrderWithSuggestion') }}
             </el-button>
           </div>
         </div>
@@ -969,6 +1031,78 @@ onBeforeUnmount(() => {
   margin-top: var(--space-5);
   display: flex;
   justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* ---------- 建议挂单价区间 ---------- */
+.order-suggestion {
+  margin-top: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--pen-surface);
+  border: 1px solid var(--pen-border);
+  border-radius: var(--radius-card);
+}
+
+.order-suggestion__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2-5);
+}
+
+.order-suggestion__title {
+  font-size: var(--fs-body);
+  font-weight: 500;
+  color: var(--pen-ink);
+}
+
+.order-suggestion__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.order-suggestion__cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.order-suggestion__label {
+  font-size: var(--fs-caption);
+  color: var(--pen-faint);
+}
+
+.order-suggestion__value {
+  font-size: var(--fs-stat);
+  font-weight: 500;
+  color: var(--pen-ink);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.order-suggestion__value--mid {
+  color: var(--color-chart-1);
+}
+
+.order-suggestion__unit,
+.order-suggestion__limit,
+.order-suggestion__clamped,
+.order-suggestion__unavailable {
+  margin: var(--space-1-5) 0 0;
+  font-size: var(--fs-caption);
+  color: var(--pen-faint);
+  line-height: 1.5;
+}
+
+.order-suggestion__clamped {
+  color: var(--pen-warning, var(--pen-muted));
+}
+
+.order-suggestion__unavailable {
+  margin-top: 0;
+  color: var(--pen-muted);
 }
 
 @media (max-width: 1024px) {

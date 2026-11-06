@@ -3,6 +3,16 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 
+const mockPush = vi.fn()
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return {
+    ...actual,
+    useRouter: vi.fn(() => ({ push: mockPush })),
+  }
+})
+
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, locale: ref('zh-CN') }),
 }))
@@ -54,7 +64,7 @@ vi.mock('element-plus', async (importOriginal) => {
 })
 
 import MarketPrediction from '../enterprise/MarketPrediction.vue'
-import { getMarketTrend } from '../../api/marketPrediction'
+import { getMarketPrice, getMarketTrend } from '../../api/marketPrediction'
 
 const stubs = {
   'el-card': { template: '<div><slot /></div>' },
@@ -62,9 +72,15 @@ const stubs = {
   'el-col': { template: '<div><slot /></div>' },
   'el-select': { template: '<select><slot /></select>', props: ['modelValue'] },
   'el-option': { template: '<option><slot /></option>', props: ['label', 'value'] },
-  'el-button': { template: '<button @click="$emit(\'click\')"><slot /></button>', emits: ['click'] },
+  'el-button': {
+    template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+    props: ['disabled', 'type', 'size', 'icon', 'link'],
+    emits: ['click'],
+  },
   'el-tag': { template: '<span><slot /></span>' },
   'el-empty': { template: '<div class="el-empty">{{ description }}</div>', props: ['description'] },
+  'el-slider': { template: '<div></div>', props: ['modelValue', 'min', 'max', 'step', 'marks'] },
+  'el-icon': { template: '<i><slot /></i>' },
 }
 
 function mountComponent() {
@@ -74,6 +90,15 @@ function mountComponent() {
       stubs,
     },
   })
+}
+
+const modelForecast = {
+  forecastDates: ['2026-05-22', '2026-05-23'],
+  forecastPrices: [88.5, 89.1],
+  lowerBound: [80.2, 81.0],
+  upperBound: [96.8, 97.4],
+  trend: 'up',
+  modelVersion: '1.0.0',
 }
 
 describe('MarketPrediction.vue', () => {
@@ -87,6 +112,79 @@ describe('MarketPrediction.vue', () => {
     await flushPromises()
     expect(getMarketTrend).toHaveBeenCalled()
     expect(wrapper.exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('renders the suggested low / mid / high from the model series at index 0', async () => {
+    vi.mocked(getMarketPrice).mockResolvedValueOnce(modelForecast as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+    // 切到价格预测，触发 getMarketPrice
+    ;(wrapper.vm as any).predictionType = 'price'
+    ;(wrapper.vm as any).fetchForecast()
+    await flushPromises()
+
+    const card = wrapper.find('[data-testid="market-order-suggestion"]')
+    expect(card.exists()).toBe(true)
+    const text = card.text()
+    expect(text).toContain('80.20')
+    expect(text).toContain('88.50')
+    expect(text).toContain('96.80')
+    wrapper.unmount()
+  })
+
+  it('hides the range and disables the order button for degraded forecasts', async () => {
+    vi.mocked(getMarketPrice).mockResolvedValueOnce({
+      ...modelForecast,
+      modelVersion: 'fallback',
+    } as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+    ;(wrapper.vm as any).predictionType = 'price'
+    ;(wrapper.vm as any).fetchForecast()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="order-suggestion-unavailable"]').exists()).toBe(true)
+    const btn = wrapper.find('[data-testid="market-order-with-suggestion"]')
+    expect(btn.exists()).toBe(true)
+    expect(btn.attributes('disabled')).toBeDefined()
+
+    await btn.trigger('click')
+    expect(mockPush).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('pushes the suggested mid price as a string query when ordering', async () => {
+    vi.mocked(getMarketPrice).mockResolvedValueOnce(modelForecast as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+    ;(wrapper.vm as any).predictionType = 'price'
+    ;(wrapper.vm as any).fetchForecast()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="market-order-with-suggestion"]').trigger('click')
+
+    expect(mockPush).toHaveBeenCalledWith({
+      path: '/enterprise/trading/market',
+      query: { price: '88.5' },
+    })
+    wrapper.unmount()
+  })
+
+  it('shows the clamp notice when the suggestion was clamped to the platform limit', async () => {
+    vi.mocked(getMarketPrice).mockResolvedValueOnce({
+      ...modelForecast,
+      forecastPrices: [900],
+      lowerBound: [0.4],
+      upperBound: [1200],
+    } as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+    ;(wrapper.vm as any).predictionType = 'price'
+    ;(wrapper.vm as any).fetchForecast()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="order-suggestion-clamped"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })
