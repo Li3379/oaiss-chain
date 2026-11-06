@@ -15,17 +15,21 @@ import com.oaiss.chain.dto.EnterpriseInferenceResponse;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.CreditScore;
 import com.oaiss.chain.entity.EmissionRating;
-import com.oaiss.chain.entity.User;
+import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.exception.AuthorizationException;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.CreditScoreRepository;
 import com.oaiss.chain.repository.EmissionRatingRepository;
+import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.TransactionRepository;
-import com.oaiss.chain.repository.UserRepository;
+import com.oaiss.chain.security.JwtUserDetails;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -33,11 +37,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @DisplayName("EnterpriseInferenceService Unit Tests")
 class EnterpriseInferenceServiceTest {
 
+    private static final java.util.List<Integer> AUTHORITATIVE = java.util.List.of(3, 5);
+
     @Mock
     private MlServiceClient mlServiceClient;
 
     @Mock
-    private UserRepository userRepository;
+    private EnterpriseRepository enterpriseRepository;
 
     @Mock
     private CarbonReportRepository carbonReportRepository;
@@ -56,54 +62,43 @@ class EnterpriseInferenceServiceTest {
     @BeforeEach
     void setUp() {
         service = new EnterpriseInferenceService(
-                mlServiceClient, userRepository, carbonReportRepository,
+                mlServiceClient, enterpriseRepository, carbonReportRepository,
                 creditScoreRepository, emissionRatingRepository, transactionRepository);
     }
 
-    @Test
-    @DisplayName("Should throw when enterprise not found")
-    void inferEnterprise_enterpriseNotFound_throws() {
-        when(userRepository.findByIdAndDeletedFalse(999L)).thenReturn(Optional.empty());
+    // ==================== 夹具 ====================
 
-        assertThrows(BusinessException.class, () -> service.inferEnterprise(999L));
+    private Enterprise enterprise(Long id, Long userId) {
+        Enterprise e = Enterprise.builder()
+                .userId(userId)
+                .enterpriseName("企业" + id)
+                .creditCode("91310000TEST" + id)
+                .build();
+        e.setId(id);
+        e.setDeleted(false);
+        return e;
     }
 
-    @Test
-    @DisplayName("Should throw when no carbon reports exist")
-    void inferEnterprise_noReports_throws() {
-        User user = new User();
-        when(userRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(user));
-        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(1L, java.util.List.of(3, 5)))
-                .thenReturn(Collections.emptyList());
-
-        assertThrows(BusinessException.class, () -> service.inferEnterprise(1L));
+    private JwtUserDetails regulator(String... roles) {
+        return JwtUserDetails.builder()
+                .userId(900L)
+                .username("regulator")
+                .userType(3)
+                .roles(List.of(roles))
+                .enabled(true)
+                .build();
     }
 
-    @Test
-    @DisplayName("Should aggregate data and call ML service successfully")
-    void inferEnterprise_validData_returnsResponse() {
-        // Arrange
-        Long enterpriseId = 1L;
-        User user = new User();
-        when(userRepository.findByIdAndDeletedFalse(enterpriseId)).thenReturn(Optional.of(user));
+    private CarbonReport report(String emission, Integer status, LocalDateTime createdAt) {
+        CarbonReport r = new CarbonReport();
+        r.setTotalEmission(emission == null ? null : new BigDecimal(emission));
+        r.setStatus(status);
+        r.setCreatedAt(createdAt);
+        return r;
+    }
 
-        CarbonReport report = new CarbonReport();
-        report.setTotalEmission(new BigDecimal("500.0"));
-        report.setStatus(3); // approved
-        report.setCreatedAt(LocalDateTime.now().minusDays(10));
-        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(enterpriseId, java.util.List.of(3, 5)))
-                .thenReturn(List.of(report));
-
-        CreditScore creditScore = new CreditScore();
-        creditScore.setScore(80);
-        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
-                .thenReturn(Optional.of(creditScore));
-
-        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(enterpriseId))
-                .thenReturn(Collections.emptyList());
-        when(transactionRepository.countByUserIdRelated(enterpriseId)).thenReturn(5L);
-
-        EnterpriseInferenceResponse mlResponse = EnterpriseInferenceResponse.builder()
+    private EnterpriseInferenceResponse mlResponse(Long enterpriseId) {
+        return EnterpriseInferenceResponse.builder()
                 .enterpriseId(enterpriseId)
                 .complianceStatus("compliant")
                 .confidence(0.92)
@@ -112,264 +107,324 @@ class EnterpriseInferenceServiceTest {
                 .riskFactors(Collections.emptyList())
                 .modelVersion("1.0.0")
                 .build();
-        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class))).thenReturn(mlResponse);
+    }
 
-        // Act
-        EnterpriseInferenceResponse response = service.inferEnterprise(enterpriseId);
+    // ==================== ID 口径回归（D-06 / RESEARCH Pitfall 4） ====================
 
-        // Assert
+    @Test
+    @DisplayName("enterprise.id=1 而 userId=2 时：企业维度查 1L，交易计数用 2L")
+    void inferEnterprise_idSemantics_separateEnterpriseAndUserIds() {
+        Enterprise e = enterprise(1L, 2L);
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(e));
+
+        CarbonReport r = report("500.0", 3, LocalDateTime.now().minusDays(10));
+        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(1L, AUTHORITATIVE))
+                .thenReturn(List.of(r));
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.empty());
+        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(1L))
+                .thenReturn(Collections.emptyList());
+        when(transactionRepository.countByUserIdRelated(2L)).thenReturn(5L);
+        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                .thenReturn(mlResponse(1L));
+
+        service.inferEnterprise(1L, regulator("THIRD_PARTY"));
+
+        // 三个企业维度查询用 Enterprise.id
+        verify(carbonReportRepository).findByEnterpriseIdAndStatusInAndDeletedFalse(1L, AUTHORITATIVE);
+        verify(creditScoreRepository).findByEnterpriseIdAndDeletedFalse(1L);
+        verify(emissionRatingRepository).findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(1L);
+        // 交易计数用该企业的 userId
+        verify(transactionRepository).countByUserIdRelated(2L);
+        verify(transactionRepository, never()).countByUserIdRelated(1L);
+
+        ArgumentCaptor<EnterpriseInferenceRequest> captor =
+                ArgumentCaptor.forClass(EnterpriseInferenceRequest.class);
+        verify(mlServiceClient).inferEnterprise(captor.capture());
+        assertEquals(1L, captor.getValue().getEnterpriseId(),
+                "ML 请求体里的 enterpriseId 必须是 Enterprise.id，不是 userId");
+        assertEquals(5.0, captor.getValue().getTransactionVolume());
+    }
+
+    @Test
+    @DisplayName("企业不存在（或已逻辑删除）抛 4001")
+    void inferEnterprise_notFound_throws4001() {
+        when(enterpriseRepository.findById(999L)).thenReturn(Optional.empty());
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.inferEnterprise(999L, regulator("ADMIN")));
+        assertEquals(4001, ex.getCode());
+        verifyNoInteractions(mlServiceClient);
+    }
+
+    @Test
+    @DisplayName("企业存在但已逻辑删除抛 4001")
+    void inferEnterprise_deleted_throws4001() {
+        Enterprise deleted = enterprise(3L, 30L);
+        deleted.setDeleted(true);
+        when(enterpriseRepository.findById(3L)).thenReturn(Optional.of(deleted));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.inferEnterprise(3L, regulator("ADMIN")));
+        assertEquals(4001, ex.getCode());
+        verifyNoInteractions(mlServiceClient);
+    }
+
+    @Test
+    @DisplayName("无权威报告抛 3004（空态语义保留）")
+    void inferEnterprise_noReports_throws3004() {
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(enterprise(1L, 2L)));
+        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(1L, AUTHORITATIVE))
+                .thenReturn(Collections.emptyList());
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.inferEnterprise(1L, regulator("THIRD_PARTY")));
+        assertEquals(3004, ex.getCode());
+        verifyNoInteractions(mlServiceClient);
+    }
+
+    // ==================== 角色纵深防御（注解之外的第二道） ====================
+
+    @Nested
+    @DisplayName("角色纵深防御")
+    class RoleDefense {
+
+        @Test
+        @DisplayName("THIRD_PARTY 任意企业 id 通过")
+        void thirdParty_allowed() {
+            when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(enterprise(1L, 2L)));
+            when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(1L, AUTHORITATIVE))
+                    .thenReturn(List.of(report("100.0", 3, LocalDateTime.now())));
+            when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.empty());
+            when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(1L))
+                    .thenReturn(Collections.emptyList());
+            when(transactionRepository.countByUserIdRelated(2L)).thenReturn(0L);
+            when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                    .thenReturn(mlResponse(1L));
+
+            assertNotNull(service.inferEnterprise(1L, regulator("THIRD_PARTY")));
+        }
+
+        @Test
+        @DisplayName("ADMIN 任意企业 id 通过")
+        void admin_allowed() {
+            when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(enterprise(1L, 2L)));
+            when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(1L, AUTHORITATIVE))
+                    .thenReturn(List.of(report("100.0", 3, LocalDateTime.now())));
+            when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.empty());
+            when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(1L))
+                    .thenReturn(Collections.emptyList());
+            when(transactionRepository.countByUserIdRelated(2L)).thenReturn(0L);
+            when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                    .thenReturn(mlResponse(1L));
+
+            assertNotNull(service.inferEnterprise(1L, regulator("ADMIN")));
+        }
+
+        @Test
+        @DisplayName("ENTERPRISE 调 inferEnterprise 抛 2004，且不查业务数据")
+        void enterpriseRole_denied() {
+            when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(enterprise(1L, 2L)));
+
+            AuthorizationException ex = assertThrows(AuthorizationException.class,
+                    () -> service.inferEnterprise(1L, regulator("ENTERPRISE")));
+            assertEquals(2004, ex.getCode());
+            verifyNoInteractions(carbonReportRepository, creditScoreRepository,
+                    emissionRatingRepository, transactionRepository, mlServiceClient);
+        }
+
+        @Test
+        @DisplayName("REVIEWER 调 inferEnterprise 抛 2004")
+        void reviewerRole_denied() {
+            when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(enterprise(1L, 2L)));
+
+            AuthorizationException ex = assertThrows(AuthorizationException.class,
+                    () -> service.inferEnterprise(1L, regulator("REVIEWER")));
+            assertEquals(2004, ex.getCode());
+            verifyNoInteractions(mlServiceClient);
+        }
+
+        @Test
+        @DisplayName("未登录主体（null）抛 2004")
+        void nullUser_denied() {
+            when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(enterprise(1L, 2L)));
+
+            assertThrows(AuthorizationException.class,
+                    () -> service.inferEnterprise(1L, null));
+            verifyNoInteractions(mlServiceClient);
+        }
+    }
+
+    // ==================== 聚合语义（原有行为保留） ====================
+
+    @Test
+    @DisplayName("聚合完整数据并调用 ML")
+    void inferEnterprise_validData_returnsResponse() {
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(enterprise(1L, 2L)));
+        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(1L, AUTHORITATIVE))
+                .thenReturn(List.of(report("500.0", 3, LocalDateTime.now().minusDays(10))));
+
+        CreditScore creditScore = new CreditScore();
+        creditScore.setScore(80);
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L))
+                .thenReturn(Optional.of(creditScore));
+        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(1L))
+                .thenReturn(Collections.emptyList());
+        when(transactionRepository.countByUserIdRelated(2L)).thenReturn(5L);
+        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                .thenReturn(mlResponse(1L));
+
+        EnterpriseInferenceResponse response = service.inferEnterprise(1L, regulator("THIRD_PARTY"));
+
         assertNotNull(response);
-        assertEquals(enterpriseId, response.getEnterpriseId());
+        assertEquals(1L, response.getEnterpriseId());
         assertEquals("compliant", response.getComplianceStatus());
         assertEquals(0.92, response.getConfidence());
         assertFalse(response.getIsAnomaly());
-        verify(mlServiceClient).inferEnterprise(any(EnterpriseInferenceRequest.class));
     }
 
     @Test
-    @DisplayName("Should count rejected reports as compliance flags")
+    @DisplayName("驳回报告计入 complianceFlags")
     void inferEnterprise_rejectedReports_countedAsFlags() {
-        Long enterpriseId = 2L;
-        User user = new User();
-        when(userRepository.findByIdAndDeletedFalse(enterpriseId)).thenReturn(Optional.of(user));
-
-        CarbonReport rejected = new CarbonReport();
-        rejected.setTotalEmission(new BigDecimal("200.0"));
-        rejected.setStatus(4); // rejected
-        rejected.setCreatedAt(LocalDateTime.now().minusDays(5));
-
-        CarbonReport approved = new CarbonReport();
-        approved.setTotalEmission(new BigDecimal("100.0"));
-        approved.setStatus(3); // approved
-        approved.setCreatedAt(LocalDateTime.now().minusDays(1));
-
-        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(enterpriseId, java.util.List.of(3, 5)))
-                .thenReturn(List.of(rejected, approved));
-        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
-                .thenReturn(Optional.empty());
-        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(enterpriseId))
+        when(enterpriseRepository.findById(2L)).thenReturn(Optional.of(enterprise(2L, 20L)));
+        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(2L, AUTHORITATIVE))
+                .thenReturn(List.of(
+                        report("200.0", 4, LocalDateTime.now().minusDays(5)),
+                        report("100.0", 3, LocalDateTime.now().minusDays(1))));
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(2L)).thenReturn(Optional.empty());
+        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(2L))
                 .thenReturn(Collections.emptyList());
-        when(transactionRepository.countByUserIdRelated(enterpriseId)).thenReturn(0L);
+        when(transactionRepository.countByUserIdRelated(20L)).thenReturn(0L);
+        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                .thenReturn(mlResponse(2L));
 
-        EnterpriseInferenceResponse mlResponse = EnterpriseInferenceResponse.builder()
-                .enterpriseId(enterpriseId)
-                .complianceStatus("at_risk")
-                .confidence(0.65)
-                .anomalyScore(-0.3)
-                .isAnomaly(true)
-                .riskFactors(List.of("High compliance flag count"))
-                .modelVersion("1.0.0")
-                .build();
-        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class))).thenReturn(mlResponse);
-
-        EnterpriseInferenceResponse response = service.inferEnterprise(enterpriseId);
+        EnterpriseInferenceResponse response = service.inferEnterprise(2L, regulator("THIRD_PARTY"));
 
         assertNotNull(response);
-        assertTrue(response.getIsAnomaly());
-        verify(mlServiceClient).inferEnterprise(any(EnterpriseInferenceRequest.class));
+        ArgumentCaptor<EnterpriseInferenceRequest> captor =
+                ArgumentCaptor.forClass(EnterpriseInferenceRequest.class);
+        verify(mlServiceClient).inferEnterprise(captor.capture());
+        assertEquals(1, captor.getValue().getComplianceFlags());
     }
 
     @Test
-    @DisplayName("Should use defaults when credit score and emission rating not found")
+    @DisplayName("信誉分与评级缺失时用默认值")
     void inferEnterprise_missingCreditAndRating_usesDefaults() {
-        Long enterpriseId = 3L;
-        User user = new User();
-        when(userRepository.findByIdAndDeletedFalse(enterpriseId)).thenReturn(Optional.of(user));
-
-        CarbonReport report = new CarbonReport();
-        report.setTotalEmission(new BigDecimal("300.0"));
-        report.setStatus(1);
-        report.setCreatedAt(LocalDateTime.now());
-        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(enterpriseId, java.util.List.of(3, 5)))
-                .thenReturn(List.of(report));
-        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
-                .thenReturn(Optional.empty());
-        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(enterpriseId))
+        when(enterpriseRepository.findById(3L)).thenReturn(Optional.of(enterprise(3L, 30L)));
+        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(3L, AUTHORITATIVE))
+                .thenReturn(List.of(report("300.0", 1, LocalDateTime.now())));
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(3L)).thenReturn(Optional.empty());
+        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(3L))
                 .thenReturn(Collections.emptyList());
-        when(transactionRepository.countByUserIdRelated(enterpriseId)).thenReturn(2L);
+        when(transactionRepository.countByUserIdRelated(30L)).thenReturn(2L);
+        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                .thenReturn(mlResponse(3L));
 
-        EnterpriseInferenceResponse mlResponse = EnterpriseInferenceResponse.builder()
-                .enterpriseId(enterpriseId)
-                .complianceStatus("compliant")
-                .confidence(0.80)
-                .anomalyScore(0.05)
-                .isAnomaly(false)
-                .riskFactors(Collections.emptyList())
-                .modelVersion("1.0.0")
-                .build();
-        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class))).thenReturn(mlResponse);
+        service.inferEnterprise(3L, regulator("THIRD_PARTY"));
 
-        EnterpriseInferenceResponse response = service.inferEnterprise(enterpriseId);
-
-        assertNotNull(response);
-        assertEquals("compliant", response.getComplianceStatus());
+        ArgumentCaptor<EnterpriseInferenceRequest> captor =
+                ArgumentCaptor.forClass(EnterpriseInferenceRequest.class);
+        verify(mlServiceClient).inferEnterprise(captor.capture());
+        assertEquals(50.0, captor.getValue().getCreditScore());
+        assertEquals(3.0, captor.getValue().getEmissionRating());
     }
 
     @Test
-    @DisplayName("Should handle reports with null totalEmission")
+    @DisplayName("总排放为 null 的报告不计入排放求和")
     void inferEnterprise_reportsWithNullEmission_handledGracefully() {
-        Long enterpriseId = 4L;
-        User user = new User();
-        when(userRepository.findByIdAndDeletedFalse(enterpriseId)).thenReturn(Optional.of(user));
-
-        CarbonReport reportWithNull = new CarbonReport();
-        reportWithNull.setTotalEmission(null);
-        reportWithNull.setStatus(1);
-        reportWithNull.setCreatedAt(LocalDateTime.now());
-
-        CarbonReport reportWithEmission = new CarbonReport();
-        reportWithEmission.setTotalEmission(new BigDecimal("200.0"));
-        reportWithEmission.setStatus(1);
-        reportWithEmission.setCreatedAt(LocalDateTime.now());
-
-        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(enterpriseId, java.util.List.of(3, 5)))
-                .thenReturn(List.of(reportWithNull, reportWithEmission));
-        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
-                .thenReturn(Optional.empty());
-        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(enterpriseId))
+        when(enterpriseRepository.findById(4L)).thenReturn(Optional.of(enterprise(4L, 40L)));
+        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(4L, AUTHORITATIVE))
+                .thenReturn(List.of(
+                        report(null, 1, LocalDateTime.now()),
+                        report("200.0", 1, LocalDateTime.now())));
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(4L)).thenReturn(Optional.empty());
+        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(4L))
                 .thenReturn(Collections.emptyList());
-        when(transactionRepository.countByUserIdRelated(enterpriseId)).thenReturn(0L);
+        when(transactionRepository.countByUserIdRelated(40L)).thenReturn(0L);
+        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                .thenReturn(mlResponse(4L));
 
-        EnterpriseInferenceResponse mlResponse = EnterpriseInferenceResponse.builder()
-                .enterpriseId(enterpriseId)
-                .complianceStatus("compliant")
-                .confidence(0.85)
-                .anomalyScore(0.1)
-                .isAnomaly(false)
-                .riskFactors(Collections.emptyList())
-                .modelVersion("1.0.0")
-                .build();
-        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class))).thenReturn(mlResponse);
+        service.inferEnterprise(4L, regulator("THIRD_PARTY"));
 
-        EnterpriseInferenceResponse response = service.inferEnterprise(enterpriseId);
-
-        assertNotNull(response);
-        assertEquals("compliant", response.getComplianceStatus());
+        ArgumentCaptor<EnterpriseInferenceRequest> captor =
+                ArgumentCaptor.forClass(EnterpriseInferenceRequest.class);
+        verify(mlServiceClient).inferEnterprise(captor.capture());
+        assertEquals(200.0, captor.getValue().getTotalEmissions());
+        assertEquals(100.0, captor.getValue().getAvgEmissionPerReport(),
+                "平均值按报告条数摊，null 排放计 0");
     }
 
     @Test
-    @DisplayName("Should handle reports with null createdAt")
+    @DisplayName("创建时间为 null 的报告回退到 365 天")
     void inferEnterprise_reportsWithNullCreatedAt_handledGracefully() {
-        Long enterpriseId = 5L;
-        User user = new User();
-        when(userRepository.findByIdAndDeletedFalse(enterpriseId)).thenReturn(Optional.of(user));
-
-        CarbonReport reportWithNullDate = new CarbonReport();
-        reportWithNullDate.setTotalEmission(new BigDecimal("100.0"));
-        reportWithNullDate.setStatus(1);
-        reportWithNullDate.setCreatedAt(null);
-
-        CarbonReport reportWithDate = new CarbonReport();
-        reportWithDate.setTotalEmission(new BigDecimal("200.0"));
-        reportWithDate.setStatus(1);
-        reportWithDate.setCreatedAt(LocalDateTime.now().minusDays(5));
-
-        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(enterpriseId, java.util.List.of(3, 5)))
-                .thenReturn(List.of(reportWithNullDate, reportWithDate));
-        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
-                .thenReturn(Optional.empty());
-        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(enterpriseId))
+        when(enterpriseRepository.findById(5L)).thenReturn(Optional.of(enterprise(5L, 50L)));
+        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(5L, AUTHORITATIVE))
+                .thenReturn(List.of(
+                        report("100.0", 1, null),
+                        report("200.0", 1, LocalDateTime.now().minusDays(5))));
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(5L)).thenReturn(Optional.empty());
+        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(5L))
                 .thenReturn(Collections.emptyList());
-        when(transactionRepository.countByUserIdRelated(enterpriseId)).thenReturn(0L);
+        when(transactionRepository.countByUserIdRelated(50L)).thenReturn(0L);
+        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                .thenReturn(mlResponse(5L));
 
-        EnterpriseInferenceResponse mlResponse = EnterpriseInferenceResponse.builder()
-                .enterpriseId(enterpriseId)
-                .complianceStatus("compliant")
-                .confidence(0.80)
-                .anomalyScore(0.05)
-                .isAnomaly(false)
-                .riskFactors(Collections.emptyList())
-                .modelVersion("1.0.0")
-                .build();
-        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class))).thenReturn(mlResponse);
+        service.inferEnterprise(5L, regulator("THIRD_PARTY"));
 
-        EnterpriseInferenceResponse response = service.inferEnterprise(enterpriseId);
-
-        assertNotNull(response);
-        assertEquals("compliant", response.getComplianceStatus());
+        ArgumentCaptor<EnterpriseInferenceRequest> captor =
+                ArgumentCaptor.forClass(EnterpriseInferenceRequest.class);
+        verify(mlServiceClient).inferEnterprise(captor.capture());
+        assertEquals(5, captor.getValue().getDaysSinceLastReport());
     }
 
     @Test
-    @DisplayName("Should handle credit score with score value and emission rating with score")
+    @DisplayName("信誉分与评级有值时按其取值")
     void inferEnterprise_withCreditScoreAndEmissionRating_usesValues() {
-        Long enterpriseId = 6L;
-        User user = new User();
-        when(userRepository.findByIdAndDeletedFalse(enterpriseId)).thenReturn(Optional.of(user));
-
-        CarbonReport report = new CarbonReport();
-        report.setTotalEmission(new BigDecimal("500.0"));
-        report.setStatus(1);
-        report.setCreatedAt(LocalDateTime.now());
-        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(enterpriseId, java.util.List.of(3, 5)))
-                .thenReturn(List.of(report));
+        when(enterpriseRepository.findById(6L)).thenReturn(Optional.of(enterprise(6L, 60L)));
+        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(6L, AUTHORITATIVE))
+                .thenReturn(List.of(report("500.0", 1, LocalDateTime.now())));
 
         CreditScore creditScore = new CreditScore();
         creditScore.setScore(85);
-        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(6L))
                 .thenReturn(Optional.of(creditScore));
 
         EmissionRating emissionRating = new EmissionRating();
         emissionRating.setRatingScore(80);
-        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(enterpriseId))
+        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(6L))
                 .thenReturn(List.of(emissionRating));
-        when(transactionRepository.countByUserIdRelated(enterpriseId)).thenReturn(10L);
+        when(transactionRepository.countByUserIdRelated(60L)).thenReturn(10L);
+        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                .thenReturn(mlResponse(6L));
 
-        EnterpriseInferenceResponse mlResponse = EnterpriseInferenceResponse.builder()
-                .enterpriseId(enterpriseId)
-                .complianceStatus("compliant")
-                .confidence(0.90)
-                .anomalyScore(0.05)
-                .isAnomaly(false)
-                .riskFactors(Collections.emptyList())
-                .modelVersion("1.0.0")
-                .build();
-        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class))).thenReturn(mlResponse);
+        service.inferEnterprise(6L, regulator("THIRD_PARTY"));
 
-        EnterpriseInferenceResponse response = service.inferEnterprise(enterpriseId);
-
-        assertNotNull(response);
-        assertEquals("compliant", response.getComplianceStatus());
+        ArgumentCaptor<EnterpriseInferenceRequest> captor =
+                ArgumentCaptor.forClass(EnterpriseInferenceRequest.class);
+        verify(mlServiceClient).inferEnterprise(captor.capture());
+        assertEquals(85.0, captor.getValue().getCreditScore());
+        assertEquals(4.0, captor.getValue().getEmissionRating());
     }
 
     @Test
-    @DisplayName("Should handle report with null status in compliance flag filter")
+    @DisplayName("status 为 null 的报告不计入 complianceFlags")
     void inferEnterprise_reportWithNullStatus_notCountedAsFlag() {
-        Long enterpriseId = 7L;
-        User user = new User();
-        when(userRepository.findByIdAndDeletedFalse(enterpriseId)).thenReturn(Optional.of(user));
-
-        CarbonReport reportWithNullStatus = new CarbonReport();
-        reportWithNullStatus.setTotalEmission(new BigDecimal("100.0"));
-        reportWithNullStatus.setStatus(null);
-        reportWithNullStatus.setCreatedAt(LocalDateTime.now());
-
-        CarbonReport approvedReport = new CarbonReport();
-        approvedReport.setTotalEmission(new BigDecimal("200.0"));
-        approvedReport.setStatus(3);
-        approvedReport.setCreatedAt(LocalDateTime.now().minusDays(2));
-
-        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(enterpriseId, java.util.List.of(3, 5)))
-                .thenReturn(List.of(reportWithNullStatus, approvedReport));
-        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
-                .thenReturn(Optional.empty());
-        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(enterpriseId))
+        when(enterpriseRepository.findById(7L)).thenReturn(Optional.of(enterprise(7L, 70L)));
+        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(7L, AUTHORITATIVE))
+                .thenReturn(List.of(
+                        report("100.0", null, LocalDateTime.now()),
+                        report("200.0", 3, LocalDateTime.now().minusDays(2))));
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(7L)).thenReturn(Optional.empty());
+        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(7L))
                 .thenReturn(Collections.emptyList());
-        when(transactionRepository.countByUserIdRelated(enterpriseId)).thenReturn(0L);
+        when(transactionRepository.countByUserIdRelated(70L)).thenReturn(0L);
+        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                .thenReturn(mlResponse(7L));
 
-        EnterpriseInferenceResponse mlResponse = EnterpriseInferenceResponse.builder()
-                .enterpriseId(enterpriseId)
-                .complianceStatus("compliant")
-                .confidence(0.85)
-                .anomalyScore(0.1)
-                .isAnomaly(false)
-                .riskFactors(Collections.emptyList())
-                .modelVersion("1.0.0")
-                .build();
-        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class))).thenReturn(mlResponse);
+        service.inferEnterprise(7L, regulator("THIRD_PARTY"));
 
-        EnterpriseInferenceResponse response = service.inferEnterprise(enterpriseId);
-
-        assertNotNull(response);
-        assertEquals("compliant", response.getComplianceStatus());
+        ArgumentCaptor<EnterpriseInferenceRequest> captor =
+                ArgumentCaptor.forClass(EnterpriseInferenceRequest.class);
+        verify(mlServiceClient).inferEnterprise(captor.capture());
+        assertEquals(0, captor.getValue().getComplianceFlags());
     }
 }

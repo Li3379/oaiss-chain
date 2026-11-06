@@ -19,6 +19,15 @@ const API_BASE = process.env.API_BASE_URL || 'http://localhost:8080/api/v1'
 let mlToken: string | null = null
 
 /**
+ * 企业境况推断（`/predict/enterprise/*`）的专用凭据缓存。
+ *
+ * 该端点只对 THIRD_PARTY / ADMIN 开放（REQ-R3-08 能力归属校正）。
+ * 不能用 `mlHeaders()` 的企业 token——那会让 3 条 inference 用例稳定 403。
+ * `market/*` 等其它 ML 用例仍走企业 token，不要一把改掉。
+ */
+let inferenceToken: string | null = null
+
+/**
  * 探测后端是否启用了接口限流。
  *
  * 限流由 oaiss.ratelimit.enabled 控制（默认 true），但 E2E 环境为了
@@ -50,6 +59,29 @@ async function mlHeaders(request: APIRequestContext): Promise<Record<string, str
     mlToken = payload.data.accessToken as string
   }
   return { Authorization: `Bearer ${mlToken}` }
+}
+
+/**
+ * 以指定角色登录的 ML 请求头（按角色分别缓存，避免复用企业 token）。
+ *
+ * 仅企业境况推断用例需要监管身份；其余 ML 用例继续用 `mlHeaders()`。
+ */
+async function mlHeadersAs(
+  request: APIRequestContext,
+  role: 'thirdParty' | 'admin',
+): Promise<Record<string, string>> {
+  if (!inferenceToken) {
+    const user = TEST_USERS[role]
+    const resp = await request.post(`${API_BASE}/auth/login`, {
+      data: { username: user.username, password: user.password },
+    })
+    const payload = await resp.json()
+    if (!payload?.data?.accessToken) {
+      throw new Error(`监管 ML 用例登录失败：status=${resp.status()}`)
+    }
+    inferenceToken = payload.data.accessToken as string
+  }
+  return { Authorization: `Bearer ${inferenceToken}` }
 }
 
 
@@ -131,11 +163,13 @@ test.describe('AI Prediction Flow', () => {
 
   // ─── REQ-02: Enterprise Inference API ─────────────────────────────────────
 
+  // 端点自 11-02 起收窄为 THIRD_PARTY / ADMIN（REQ-R3-08），故这三条用例改用监管凭据；
+  // 企业 token 会稳定 403。
   test.describe('Enterprise Inference API (REQ-02)', () => {
     test('should return enterprise inference results', async ({ request }) => {
       test.skip(!await isMlServiceAvailable(), 'ML service not available')
 
-      const response = await request.get(`${API_BASE}/predict/enterprise/1/inference`, { headers: await mlHeaders(request) })
+      const response = await request.get(`${API_BASE}/predict/enterprise/1/inference`, { headers: await mlHeadersAs(request, 'thirdParty') })
 
       expect(response.ok()).toBeTruthy()
       const body = await response.json()
@@ -152,7 +186,7 @@ test.describe('AI Prediction Flow', () => {
     test('should include compliance status as valid value', async ({ request }) => {
       test.skip(!await isMlServiceAvailable(), 'ML service not available')
 
-      const response = await request.get(`${API_BASE}/predict/enterprise/1/inference`, { headers: await mlHeaders(request) })
+      const response = await request.get(`${API_BASE}/predict/enterprise/1/inference`, { headers: await mlHeadersAs(request, 'thirdParty') })
       const body = await response.json()
 
       expect(body.data).toHaveProperty('complianceStatus')
@@ -162,7 +196,7 @@ test.describe('AI Prediction Flow', () => {
     test('should return 404 for non-existent enterprise', async ({ request }) => {
       test.skip(!await isMlServiceAvailable(), 'ML service not available')
 
-      const response = await request.get(`${API_BASE}/predict/enterprise/99999/inference`, { headers: await mlHeaders(request) })
+      const response = await request.get(`${API_BASE}/predict/enterprise/99999/inference`, { headers: await mlHeadersAs(request, 'thirdParty') })
 
       // 后端对「企业不存在」返回 400（业务参数非法），不是 404。
       // 断言放宽为「明确拒绝且非 5xx」，避免把错误码语义写死。

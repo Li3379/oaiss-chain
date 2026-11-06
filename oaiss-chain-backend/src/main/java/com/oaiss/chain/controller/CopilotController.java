@@ -72,14 +72,75 @@ public class CopilotController {
      * 【业务功能】：碳报告排放明细 AI 综合诊断与减排建议推演
      * 【对应前端页面】：CarbonUpload.vue
      * 【后端对应端点】：POST /copilot/report-analysis
+     *
+     * <p><b>信任边界（T-11-05 / D-09）：</b>载荷由浏览器完全控制。带 {@code report_id} 时
+     * 先做归属校验（复用 {@link CopilotContextService#resolveReport}），
+     * 再用<b>服务端</b>查到的报告字段覆盖浏览器上报的排放数值——
+     * 否则绕过前端校验就能让 AI 对伪造数据背书。不带 {@code report_id} 的旧调用形态
+     * 保持原样转发（载荷形状向后兼容）。</p>
      */
     @AuditLog(module = "AI智囊", action = "REPORT_ANALYSIS", description = "AI智囊 碳报告诊断")
     @PostMapping("/report-analysis")
     @PreAuthorize("hasAnyRole('ENTERPRISE', 'REVIEWER', 'ADMIN')")
     @RateLimit(key = "copilot_report_analysis", limit = 20, period = 60, limitType = RateLimit.LimitType.USER)
-    @Operation(summary = "碳报告智能诊断", description = "透传至 ML 服务 /copilot/report-analysis")
-    public ApiResponse<Map<String, Object>> reportAnalysis(@RequestBody Map<String, Object> payload) {
-        return ApiResponse.success(forward("/copilot/report-analysis", payload, "report-analysis"));
+    @Operation(summary = "碳报告智能诊断", description = "带 report_id 时以服务端报告数据为准，再透传至 ML 服务")
+    public ApiResponse<Map<String, Object>> reportAnalysis(@RequestBody Map<String, Object> payload,
+                                                          @AuthenticationPrincipal JwtUserDetails currentUser) {
+        Map<String, Object> sanitized = sanitizeReportAnalysis(payload, currentUser);
+        return ApiResponse.success(forward("/copilot/report-analysis", sanitized, "report-analysis"));
+    }
+
+    /**
+     * 带 {@code report_id} 时：先授权，再用服务端字段覆盖可被伪造的排放数值。
+     * 授权发生在任何外呼之前——否则等于先把请求发给 ML 再拒绝（越权路径不允许外呼）。
+     */
+    private Map<String, Object> sanitizeReportAnalysis(Map<String, Object> payload,
+                                                       JwtUserDetails currentUser) {
+        if (payload == null) {
+            return Map.of();
+        }
+        Long reportId = parseReportId(payload.get("report_id"));
+        if (reportId == null) {
+            // 旧调用形态：不新增必填字段，原样转发
+            return payload;
+        }
+        // 越权在这里抛出 2004，ML 尚未被调用
+        Map<String, Object> summary =
+                copilotContextService.resolveReport(reportId, currentUser).getSummary();
+
+        Map<String, Object> sanitized = new java.util.LinkedHashMap<>(payload);
+        overrideOrRemove(sanitized, "total_emission", summary.get("totalEmission"));
+        overrideOrRemove(sanitized, "scope1_emission", summary.get("scope1Emission"));
+        overrideOrRemove(sanitized, "scope2_emission", summary.get("scope2Emission"));
+        overrideOrRemove(sanitized, "enterprise_name", summary.get("enterpriseName"));
+        overrideOrRemove(sanitized, "accounting_period", summary.get("accountingPeriod"));
+        // emission_details / desulf_emission 在实体上没有对应字段，保持原样不动，
+        // 编造会重演 Phase 5 的假数据问题。
+        return sanitized;
+    }
+
+    /** 服务端有值则覆盖；服务端缺该键时删除浏览器上报的同名键，而不是保留脏值 */
+    private void overrideOrRemove(Map<String, Object> target, String key, Object serverValue) {
+        if (serverValue == null) {
+            target.remove(key);
+        } else {
+            target.put(key, serverValue);
+        }
+    }
+
+    /** report_id 兼容数字与数字字符串两种形态；非数字一律视为未提供 */
+    private Long parseReportId(Object raw) {
+        if (raw instanceof Number number) {
+            return number.longValue();
+        }
+        if (raw instanceof String text && !text.isBlank()) {
+            try {
+                return Long.parseLong(text.trim());
+            } catch (NumberFormatException ex) {
+                return null;
+            }
+        }
+        return null;
     }
 
     /**

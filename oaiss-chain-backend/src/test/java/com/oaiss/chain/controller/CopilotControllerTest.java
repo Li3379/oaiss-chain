@@ -11,6 +11,8 @@ import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.CopilotContextService;
+import org.mockito.ArgumentCaptor;
+import reactor.core.publisher.Mono;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -29,13 +31,22 @@ import org.springframework.web.reactive.function.client.WebClient;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -64,6 +75,12 @@ class CopilotControllerTest {
     @MockBean
     private WebClient mlWebClient;
 
+    /** WebClient 链式调用各环节的 mock；@BeforeEach 串起来后既可用于打桩也可用于 verify */
+    private WebClient.RequestBodyUriSpec uriSpec;
+    private WebClient.RequestBodySpec bodySpec;
+    private WebClient.RequestHeadersSpec<?> headersSpec;
+    private WebClient.ResponseSpec responseSpec;
+
     @MockBean
     private JwtTokenProvider jwtTokenProvider;
 
@@ -89,7 +106,19 @@ class CopilotControllerTest {
     private JwtUserDetails reviewer;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     void setUp() {
+        // 手动串起 WebClient 的链式调用：Mockito 的深桩每次调用都会新建子 mock，
+        // 无法在 verify 阶段还原出实际传入的载荷。
+        uriSpec = mock(WebClient.RequestBodyUriSpec.class);
+        bodySpec = mock(WebClient.RequestBodySpec.class);
+        headersSpec = mock(WebClient.RequestHeadersSpec.class);
+        responseSpec = mock(WebClient.ResponseSpec.class);
+        when(mlWebClient.post()).thenReturn(uriSpec);
+        when(uriSpec.uri(anyString())).thenReturn(bodySpec);
+        when(bodySpec.bodyValue(any())).thenReturn((WebClient.RequestHeadersSpec) headersSpec);
+        when(headersSpec.retrieve()).thenReturn(responseSpec);
+
         enterpriseUser = JwtUserDetails.builder()
                 .userId(10L)
                 .username("enterprise001")
@@ -204,6 +233,98 @@ class CopilotControllerTest {
                 .andExpect(jsonPath("$.code").value(2004))
                 .andExpect(content().string(not(containsString("RPT-SECRET-9999"))))
                 .andExpect(content().string(not(containsString("1234.5678"))));
+    }
+
+    // ==================== report-analysis：服务端取数 + 归属校验（T-11-05 / D-09） ====================
+
+    private void stubMlForward(String answer) {
+        when(responseSpec.bodyToMono(Map.class))
+                .thenReturn(Mono.just(Map.of("answer", answer)));
+    }
+
+    @Test
+    @DisplayName("report-analysis 带 report_id：用服务端排放数值覆盖浏览器上报值")
+    @SuppressWarnings("unchecked")
+    void reportAnalysis_withReportId_overridesBrowserSuppliedNumbers() throws Exception {
+        Enterprise owner = enterprise(1L, 10L, "示例碳业");
+        owner.setId(1L);
+        CarbonReport own = report(100L, 1L, 3, "RPT-2024-0001");
+        own.setAccountingPeriod("2024-Q1");
+
+        when(enterpriseRepository.findByUserId(10L)).thenReturn(Optional.of(owner));
+        when(carbonReportRepository.findByIdAndDeletedFalse(100L)).thenReturn(Optional.of(own));
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(owner));
+        stubMlForward("ok");
+        authenticateAs(enterpriseUser);
+
+        String body = """
+                {"report_id":100,"total_emission":999999,"scope1_emission":1,
+                 "scope2_emission":2,"enterprise_name":"伪造企业",
+                 "accounting_period":"1999","emission_details":[{"forged":true}]}
+                """;
+
+        mockMvc.perform(post("/copilot/report-analysis")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(uriSpec).uri("/copilot/report-analysis");
+        verify(bodySpec).bodyValue(captor.capture());
+        Map<String, Object> forwarded = captor.getValue();
+
+        assertThat(forwarded.get("total_emission"))
+                .as("浏览器上报的排放总量必须被服务端值覆盖")
+                .isEqualTo(new BigDecimal("1234.5678"));
+        assertThat(forwarded.get("scope1_emission")).isEqualTo(new BigDecimal("800.0000"));
+        assertThat(forwarded.get("scope2_emission")).isEqualTo(new BigDecimal("434.5678"));
+        assertThat(forwarded.get("enterprise_name")).isEqualTo("示例碳业");
+        assertThat(forwarded.get("accounting_period")).isEqualTo("2024-Q1");
+        // 实体上没有对应字段 → 保持原样，不编造
+        assertThat(forwarded.get("emission_details")).isEqualTo(List.of(Map.of("forged", true)));
+        assertThat(forwarded.get("report_id")).isEqualTo(100);
+    }
+
+    @Test
+    @DisplayName("report-analysis 带他人 report_id：403/2004 且 ML 零调用")
+    void reportAnalysis_otherReport_isDeniedBeforeCallingMl() throws Exception {
+        Enterprise mine = enterprise(1L, 10L, "示例碳业");
+        mine.setId(1L);
+        when(enterpriseRepository.findByUserId(10L)).thenReturn(Optional.of(mine));
+        when(carbonReportRepository.findByIdAndDeletedFalse(200L))
+                .thenReturn(Optional.of(report(200L, 99L, 3, "RPT-SECRET-9999")));
+        authenticateAs(enterpriseUser);
+
+        mockMvc.perform(post("/copilot/report-analysis")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"report_id\":\"200\",\"total_emission\":1}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(2004))
+                .andExpect(content().string(not(containsString("RPT-SECRET-9999"))));
+
+        verify(mlWebClient, never()).post();
+    }
+
+    @Test
+    @DisplayName("report-analysis 不带 report_id：原载荷原样转发（向后兼容）")
+    @SuppressWarnings("unchecked")
+    void reportAnalysis_withoutReportId_forwardsPayloadUnchanged() throws Exception {
+        stubMlForward("ok");
+        authenticateAs(enterpriseUser);
+
+        String body = "{\"total_emission\":42,\"scope1_emission\":7,\"emission_details\":[]}";
+
+        mockMvc.perform(post("/copilot/report-analysis")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(uriSpec).uri("/copilot/report-analysis");
+        verify(bodySpec).bodyValue(captor.capture());
+        assertThat(captor.getValue()).containsEntry("total_emission", 42)
+                .containsEntry("scope1_emission", 7);
+        verifyNoInteractions(carbonReportRepository);
     }
 
     @Test

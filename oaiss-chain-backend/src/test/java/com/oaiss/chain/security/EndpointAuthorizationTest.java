@@ -340,7 +340,7 @@ class EndpointAuthorizationTest {
             authenticateAs("THIRD_PARTY");
 
             assertThrows(AccessDeniedException.class,
-                    () -> controller.reportAnalysis(java.util.Map.of("report_id", 1)),
+                    () -> controller.reportAnalysis(java.util.Map.of("report_id", 1), currentPrincipal()),
                     "第三方监管为只读核查角色，不应能触发报告诊断");
         }
     }
@@ -380,6 +380,12 @@ class EndpointAuthorizationTest {
                 assertNotNull(response, role + " 应可调用上下文校验");
             }
         }
+    }
+
+    /** 取当前 SecurityContext 中的主体，供需要 @AuthenticationPrincipal 的控制器方法直接调用 */
+    private JwtUserDetails currentPrincipal() {
+        return (JwtUserDetails) SecurityContextHolder.getContext()
+                .getAuthentication().getPrincipal();
     }
 
     private MockMultipartFile xlsxFile() {
