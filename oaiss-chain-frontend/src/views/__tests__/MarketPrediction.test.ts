@@ -181,6 +181,47 @@ describe('MarketPrediction.vue', () => {
     wrapper.unmount()
   })
 
+  it('labels the suggestion with insufficient_data on a degraded forecast, and shows no price', async () => {
+    vi.mocked(getMarketPrice).mockResolvedValueOnce({
+      ...modelForecast,
+      modelVersion: 'fallback',
+    } as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+    ;(wrapper.vm as any).predictionType = 'price'
+    ;(wrapper.vm as any).fetchForecast()
+    await flushPromises()
+
+    const card = wrapper.find('[data-testid="market-order-suggestion"]')
+    const badge = card.find('[data-testid="ai-source-badge"]')
+    expect(badge.attributes('data-source')).toBe('insufficient_data')
+    // 不足态不渲染任何价格数值（中值 88.5 / 下限 80.2 / 上限 96.8 都不该出现）
+    expect(card.text()).not.toContain('88.50')
+    expect(card.text()).not.toContain('80.20')
+    expect(card.text()).not.toContain('96.80')
+    wrapper.unmount()
+  })
+
+  it('labels the suggestion as model on a normal forecast and keeps the raw modelVersion visible', async () => {
+    vi.mocked(getMarketPrice).mockResolvedValueOnce(modelForecast as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+    ;(wrapper.vm as any).predictionType = 'price'
+    ;(wrapper.vm as any).fetchForecast()
+    await flushPromises()
+
+    const card = wrapper.find('[data-testid="market-order-suggestion"]')
+    expect(
+      card.find('[data-testid="ai-source-badge"]').attributes('data-source'),
+    ).toBe('model')
+    // 三态是叠加信息：原始版本行仍必须渲染。
+    // 本文件的 t mock 只回键名、不做插值，因此「版本行在 DOM 里」用键名断言，
+    // 「版本值确实是原始字段」用组件状态断言。
+    expect(card.text()).toContain('marketPrediction.modelVersionLabel')
+    expect((wrapper.vm as any).forecastResponse.modelVersion).toBe('1.0.0')
+    wrapper.unmount()
+  })
+
   it('shows the clamp notice when the suggestion was clamped to the platform limit', async () => {
     vi.mocked(getMarketPrice).mockResolvedValueOnce({
       ...modelForecast,

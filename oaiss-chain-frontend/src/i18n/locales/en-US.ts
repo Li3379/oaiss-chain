@@ -2024,6 +2024,7 @@ export default {
     orderSuggestClamped: 'Some prices were clamped to the platform limit [{min}, {max}] Carbon Coin/ton',
     orderSuggestUnavailable: 'The current forecast is insufficient, so no suggested price range is available.',
     btnOrderWithSuggestion: 'Order at Suggested Price',
+    modelVersionLabel: 'Model version: {version}',
   },
   carbonFormula: {
     incompleteForm: 'Please enter at least one set of calculation parameters',

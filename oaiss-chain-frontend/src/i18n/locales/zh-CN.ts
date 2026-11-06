@@ -2024,6 +2024,7 @@ export default {
     orderSuggestClamped: '部分价格已收敛到平台限价 [{min}, {max}] 碳币/吨',
     orderSuggestUnavailable: '当前预测不足，暂无建议挂单价区间。',
     btnOrderWithSuggestion: '按建议挂单',
+    modelVersionLabel: '模型版本: {version}',
   },
   carbonFormula: {
     incompleteForm: '\u8bf7\u81f3\u5c11\u586b\u5199\u4e00\u7ec4\u8ba1\u7b97\u53c2\u6570',

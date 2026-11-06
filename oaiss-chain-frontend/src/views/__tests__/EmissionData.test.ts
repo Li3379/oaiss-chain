@@ -423,6 +423,83 @@ describe('EmissionData.vue', () => {
     wrapper.unmount()
   })
 
+  // ==================== 来源徽标 + 置信度口径（REQ-R3-04 / Pitfall 12） ====================
+
+  it('gap card shows the model source badge when the backend reports source=model', async () => {
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanFullCoverage)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    const badge = wrapper.find('[data-testid="ai-source-badge"][data-source="model"]')
+    expect(badge.exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('gap card shows insufficient_data plus the backend reason, without fabricated numbers', async () => {
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanInsufficient)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    const badge = wrapper.find('[data-testid="ai-source-badge"][data-source="insufficient_data"]')
+    expect(badge.exists()).toBe(true)
+    // 后端原因在徽标文本区内，且不是 0 / 编造数值
+    expect(badge.text()).toContain(`模型预测未覆盖 ${Y} 年度`)
+    expect(badge.text()).not.toContain('0 tCO2e')
+    wrapper.unmount()
+  })
+
+  it('renders confidence 0.85 as 85.0%, not 0.85% (0-1 contract)', async () => {
+    vi.mocked(predictEmission).mockResolvedValue({
+      ...predictionResponse,
+      confidence: 0.85,
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('85.0%')
+    expect(text).not.toContain('0.85%')
+    wrapper.unmount()
+  })
+
+  it('keeps legacy 0-100 confidence (91) from being amplified to 9100%', async () => {
+    // beforeEach 的 fixture 就是 91
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('91.0%')
+    expect(text).not.toContain('9100')
+    wrapper.unmount()
+  })
+
+  it('forecast block shows its own model badge, independent from the gap card', async () => {
+    vi.mocked(predictGapPlan).mockResolvedValue(gapPlanInsufficient)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    // 预测有数据 => 预测徽标 model；缺口算不出 => 缺口徽标 insufficient_data。两张卡各说各的。
+    expect(wrapper.find('[data-testid="ai-source-badge"][data-source="model"]').exists()).toBe(true)
+    expect(
+      wrapper.find('[data-testid="ai-source-badge"][data-source="insufficient_data"]').exists(),
+    ).toBe(true)
+    wrapper.unmount()
+  })
+
   it('shows an error when rating loading fails', async () => {
     vi.mocked(getMyRating).mockRejectedValueOnce(new Error('network error'))
 

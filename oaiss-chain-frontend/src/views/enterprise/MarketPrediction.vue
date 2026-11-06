@@ -26,6 +26,8 @@ import echarts from '@/utils/echarts'
 import { getMarketTrend, getMarketPrice, getSupplyDemand } from '@/api/marketPrediction'
 import type { MarketForecastResponse, MarketForecastDataPoint } from '@/types/ai'
 import { ORDER_PRICE_MAX, ORDER_PRICE_MIN, deriveOrderSuggestion } from '@/utils/aiOrderSuggestion'
+import { sourceFromVersion, type AiSource } from '@/utils/aiSource'
+import AiSourceBadge from '@/components/AiSourceBadge.vue'
 import PageHeader from '@/components/pen/PageHeader.vue'
 import StatStrip from '@/components/pen/StatStrip.vue'
 import FilterBar from '@/components/pen/FilterBar.vue'
@@ -93,6 +95,18 @@ const dataPoints = computed<MarketForecastDataPoint[]>(() => {
  * 降级响应返回 null，界面据此展示「数据不足」并禁用挂单入口。
  */
 const suggestion = computed(() => deriveOrderSuggestion(forecastResponse.value, 0))
+
+/**
+ * 建议区来源三态：判定顺序由 `deriveAiSource` 统一写死（趋势空壳 → 降级版本 → 模型）。
+ * 与 `suggestion` 的分工：`suggestion` 决定「区间能不能算」，本值决定「凭什么算的」。
+ */
+const suggestionSource = computed<AiSource>(() =>
+  sourceFromVersion(
+    forecastResponse.value?.modelVersion,
+    dataPoints.value.length > 0,
+    forecastResponse.value?.trend,
+  ),
+)
 
 // 期末目标预测价
 const targetEndPrice = computed(() => {
@@ -688,7 +702,13 @@ onBeforeUnmount(() => {
           <div class="order-suggestion" data-testid="market-order-suggestion">
             <div class="order-suggestion__head">
               <span class="order-suggestion__title">{{ t('marketPrediction.orderSuggestTitle') }}</span>
-              <el-tag size="small" effect="plain" type="info">{{ t('marketPrediction.orderSuggestBand') }}</el-tag>
+              <span class="order-suggestion__head-right">
+                <AiSourceBadge
+                  :source="suggestionSource"
+                  :reason="suggestionSource === 'insufficient_data' ? t('marketPrediction.orderSuggestUnavailable') : null"
+                />
+                <el-tag size="small" effect="plain" type="info">{{ t('marketPrediction.orderSuggestBand') }}</el-tag>
+              </span>
             </div>
             <template v-if="suggestion">
               <div class="order-suggestion__grid">
@@ -715,6 +735,10 @@ onBeforeUnmount(() => {
             </template>
             <p v-else class="order-suggestion__unavailable" data-testid="order-suggestion-unavailable">
               {{ t('marketPrediction.orderSuggestUnavailable') }}
+            </p>
+            <!-- 三态是叠加信息：原始模型版本继续展示，审计才能追问「具体哪个模型」 -->
+            <p v-if="forecastResponse?.modelVersion" class="order-suggestion__version">
+              {{ t('marketPrediction.modelVersionLabel', { version: forecastResponse.modelVersion }) }}
             </p>
           </div>
 
@@ -1084,6 +1108,18 @@ onBeforeUnmount(() => {
 
 .order-suggestion__value--mid {
   color: var(--color-chart-1);
+}
+
+.order-suggestion__head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.order-suggestion__version {
+  margin: var(--space-1-5) 0 0;
+  font-size: var(--fs-caption);
+  color: var(--pen-faint);
 }
 
 .order-suggestion__unit,

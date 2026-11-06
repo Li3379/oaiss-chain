@@ -37,6 +37,8 @@ import FilterBar from '../../components/pen/FilterBar.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import TermTip from '../../components/TermTip.vue'
 import PageHint from '../../components/PageHint.vue'
+import AiSourceBadge from '../../components/AiSourceBadge.vue'
+import { sourceFromVersion, type AiSource } from '../../utils/aiSource'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -198,6 +200,37 @@ const gapCell = (value: number | null | undefined) => (value == null ? '—' : `
 
 const isGapInsufficient = computed(() => gapPlan.value?.source === 'insufficient_data')
 
+/**
+ * 缺口卡来源：后端已给出 `source`，直接采信，**不**走 deriveAiSource 再判一次。
+ * 后端是唯一真相源（它同时持有年总量与配额），前端二次判定只会制造分歧。
+ * 无响应时显示「不足」而不是「模型」——没有结论时不能声称有结论。
+ */
+const gapPlanSource = computed<AiSource>(() =>
+  gapPlan.value ? (gapPlan.value.source as AiSource) : 'insufficient_data',
+)
+
+/**
+ * 预测结果来源：与缺口卡各自独立——一张卡说「预测序列有没有数据」，
+ * 另一张说「缺口能不能算」。两者可能同时不同（预测有值但缺口年化不出）。
+ */
+const forecastSource = computed<AiSource>(() =>
+  sourceFromVersion(
+    predictResult.value?.modelVersion,
+    (predictResult.value?.predictions?.length ?? 0) > 0,
+  ),
+)
+
+/**
+ * 置信度按 0-1 契约渲染为百分比；兼容后端历史遗留的 0-100 口径。
+ * 直接拼 `%` 会把 0.85 渲染成「0.85%」（RESEARCH Pitfall 12）。
+ */
+const confidencePercent = computed<string>(() => {
+  const c = predictResult.value?.confidence
+  if (typeof c !== 'number' || !Number.isFinite(c)) return '—'
+  const pct = c <= 1 ? c * 100 : c
+  return `${pct.toFixed(1)}%`
+})
+
 const hasGapShortfall = computed(() => gapPlan.value?.hasShortfall === true)
 
 const buyQuota = () => {
@@ -330,15 +363,18 @@ onMounted(() => {
               class="prediction-alert"
             />
 
+            <div v-if="predictResult" class="forecast-heading">
+              <span class="forecast-heading__title">{{ t('emissionData.predictionResult') }}</span>
+              <AiSourceBadge :source="forecastSource" />
+            </div>
             <el-descriptions
               v-if="predictResult"
-              :title="t('emissionData.predictionResult')"
               :column="2"
               border
               class="prediction-result"
             >
               <el-descriptions-item label="Enterprise ID">{{ predictResult.enterpriseId }}</el-descriptions-item>
-              <el-descriptions-item :label="t('emissionData.confidence')">{{ predictResult.confidence }}%</el-descriptions-item>
+              <el-descriptions-item :label="t('emissionData.confidence')">{{ confidencePercent }}</el-descriptions-item>
               <el-descriptions-item label="Prediction Summary" :span="2">
                 {{ predictResult.message || '-' }}
               </el-descriptions-item>
@@ -352,7 +388,11 @@ onMounted(() => {
 
             <section v-if="gapPlan" class="gap-plan-panel" v-loading="gapPlanLoading">
               <h3 class="gap-plan-title">
-                {{ t('emissionData.gapPlanTitle', { year: gapPlan.forecastYear }) }}
+                <span>{{ t('emissionData.gapPlanTitle', { year: gapPlan.forecastYear }) }}</span>
+                <AiSourceBadge
+                  :source="gapPlanSource"
+                  :reason="gapPlan?.insufficientDataReason ?? null"
+                />
               </h3>
               <div class="gap-plan">
                 <el-descriptions :column="2" border class="gap-plan-result">
@@ -443,7 +483,7 @@ onMounted(() => {
 }
 
 .prediction-result {
-  margin-top: var(--space-5);
+  margin-top: var(--space-2);
 }
 
 .prediction-table {
@@ -457,9 +497,25 @@ onMounted(() => {
 }
 
 .gap-plan-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   margin: 0 0 var(--space-3);
   font-size: 1rem;
   font-weight: 600;
+}
+
+.forecast-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+
+.forecast-heading__title {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--pen-ink);
 }
 
 .gap-note {
