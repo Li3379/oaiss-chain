@@ -17,6 +17,10 @@ import type { EnterpriseInferenceResponse } from '../types/ai'
  *
  * 导出以便测试断言与后续计划复用；与服务端
  * `RegulatoryFindingService.DEGRADED_MODEL_VERSIONS` 保持同集合。
+ *
+ * 注意：`utils/aiSource.ts` 也声明了同名集合，**两处刻意保持独立**——
+ * 本文件判「风险命中」（决定写操作入口），aiSource 判「来源标注」（展示层），
+ * 反向 import 会把业务语义耦合进展示层。修改任一侧时必须同步另一侧。
  */
 export const DEGRADED_MODEL_VERSIONS: ReadonlySet<string> = new Set([
   'fallback',

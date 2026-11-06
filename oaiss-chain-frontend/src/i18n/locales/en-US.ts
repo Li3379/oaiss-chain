@@ -178,6 +178,14 @@ export default {
     findingCreatedDetail: 'Finding saved: rule {rule} · severity {severity}',
     viewFindings: 'View regulatory findings',
   },
+  aiSource: {
+    model: 'Model output',
+    rule: 'Rule output',
+    insufficient: 'Insufficient data',
+    modelHint: 'Produced by an AI model; the raw model version is shown alongside the conclusion',
+    ruleHint: 'Produced by a deterministic rule engine, not a model inference',
+    insufficientHint: 'Input data was insufficient, so no conclusion was produced — no estimated values are shown',
+  },
   login: {
     title: 'Carbon Asset Monitor',
     subtitle: 'Login with your account, password and captcha',

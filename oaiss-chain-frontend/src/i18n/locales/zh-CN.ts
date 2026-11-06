@@ -178,6 +178,14 @@ export default {
     findingCreatedDetail: '线索已落库：规则 {rule} · 严重度 {severity}',
     viewFindings: '查看监管线索',
   },
+  aiSource: {
+    model: '模型产出',
+    rule: '规则产出',
+    insufficient: '数据不足',
+    modelHint: '该结论由 AI 模型生成，原始模型版本见结论旁标注',
+    ruleHint: '该结论由确定性规则引擎生成，不是模型推断',
+    insufficientHint: '输入数据不足，未生成结论——不显示任何推算数值',
+  },
   login: {
     title: '碳资产监管后台',
     subtitle: '请输入账号、密码与验证码登录系统',

@@ -464,7 +464,7 @@ onMounted(() => {
 
 .gap-note {
   margin-left: var(--space-2);
-  color: var(--text-secondary, #64748b);
+  color: var(--pen-muted);
   font-size: 0.85em;
 }
 
@@ -480,6 +480,6 @@ onMounted(() => {
 
 .gap-surplus {
   margin: var(--space-3) 0 0;
-  color: var(--text-secondary, #64748b);
+  color: var(--pen-muted);
 }
 </style>
