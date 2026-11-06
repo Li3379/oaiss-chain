@@ -86,6 +86,9 @@ export const MENU_BY_ROLE: Record<RoleType, MenuItem[]> = {
         { label: 'menu.marketPrediction', path: '/enterprise/market-prediction', tab: 'intel', rail: true },
       ],
     },
+    // AI 智囊：与「AI智能预测」同属 intel 页签但图标栏短标签不同（railAiAssistant vs railAI），
+    // 否则图标栏会出现两个视觉完全相同的 AI 入口。
+    { label: 'menu.aiAssistant', path: '/enterprise/ai-assistant', tab: 'intel', rail: true },
     { label: 'menu.searchCenter', path: '/search', tab: 'search', rail: true },
     { label: 'menu.personalCenter', path: '/enterprise/user/profile', rail: true },
   ],
@@ -100,11 +103,13 @@ export const MENU_BY_ROLE: Record<RoleType, MenuItem[]> = {
     { label: 'menu.projectReview', path: '/auditor/project/review', tab: 'project', rail: true },
     { label: 'menu.tradeAudit', path: '/auditor/trade/audit', tab: 'trade', rail: true },
     { label: 'menu.certificationManage', path: '/auditor/verify/list', tab: 'verify', rail: true },
+    { label: 'menu.aiAssistant', path: '/auditor/ai-assistant', tab: 'intel', rail: true },
     { label: 'menu.searchCenter', path: '/search', tab: 'search', rail: true },
   ],
   [ROLE.THIRD_PARTY]: [
     { label: 'menu.monitoringCenter', path: '/third-party/monitor', tab: 'monitor', rail: true },
     { label: 'menu.blockchain', path: '/enterprise/blockchain/browser', tab: 'monitor', rail: true },
+    { label: 'menu.aiAssistant', path: '/third-party/ai-assistant', tab: 'intel', rail: true },
     { label: 'menu.searchCenter', path: '/search', tab: 'search', rail: true },
   ],
   [ROLE.ADMIN]: [
@@ -127,6 +132,7 @@ export const MENU_BY_ROLE: Record<RoleType, MenuItem[]> = {
     { label: 'menu.blockchain', path: '/enterprise/blockchain/browser', tab: 'chain', rail: true },
     // 上链补救统一由审核员端「上链补救」承担，管理员端不再保留功能重复的「认证列表」入口。
     { label: 'menu.certificateManage', path: '/admin/certificates', tab: 'cert', rail: true },
+    { label: 'menu.aiAssistant', path: '/admin/ai-assistant', tab: 'intel', rail: true },
     { label: 'menu.searchCenter', path: '/search', tab: 'search', rail: true },
   ],
 }
@@ -146,6 +152,8 @@ export const RAIL_BY_ROLE: Record<RoleType, RailItem[]> = {
     { label: 'menu.carbonCoinAccount', railLabel: 'menu.railCoin', path: '/enterprise/carbon-coin/account', icon: 'Wallet', match: ['/enterprise/carbon-coin/account'] },
     { label: 'menu.carbonNeutral', railLabel: 'menu.railNeutral', path: '/enterprise/carbon-neutral/projects', icon: 'Aim', match: ['/enterprise/carbon-neutral/projects'] },
     { label: 'menu.aiPrediction', railLabel: 'menu.railAI', path: '/enterprise/market-prediction', icon: 'Cpu', match: ['/enterprise/market-prediction'] },
+    // 图标复用已注册的 Cpu；短标签必须与 railAI 区分，否则两个入口视觉相同
+    { label: 'menu.aiAssistant', railLabel: 'menu.railAiAssistant', path: '/enterprise/ai-assistant', icon: 'Cpu', match: ['/enterprise/ai-assistant'] },
     { label: 'menu.searchCenter', railLabel: 'menu.railSearch', path: '/search', icon: 'Search', match: ['/search'] },
     { label: 'menu.personalCenter', railLabel: 'menu.railMine', path: '/enterprise/user/profile', icon: 'User', match: ['/enterprise/user/profile'] },
   ],
@@ -154,11 +162,13 @@ export const RAIL_BY_ROLE: Record<RoleType, RailItem[]> = {
     { label: 'menu.projectReview', railLabel: 'menu.railProject', path: '/auditor/project/review', icon: 'Stamp', match: ['/auditor/project/review'] },
     { label: 'menu.tradeAudit', railLabel: 'menu.railTradeAudit', path: '/auditor/trade/audit', icon: 'Wallet', match: ['/auditor/trade/audit'] },
     { label: 'menu.certificationManage', railLabel: 'menu.railCert', path: '/auditor/verify/list', icon: 'Key', match: ['/auditor/verify/list'] },
+    { label: 'menu.aiAssistant', railLabel: 'menu.railAiAssistant', path: '/auditor/ai-assistant', icon: 'Cpu', match: ['/auditor/ai-assistant'] },
     { label: 'menu.searchCenter', railLabel: 'menu.railSearch', path: '/search', icon: 'Search', match: ['/search'] },
   ],
   [ROLE.THIRD_PARTY]: [
     { label: 'menu.monitoringCenter', railLabel: 'menu.railMonitor', path: '/third-party/monitor', icon: 'Monitor', match: ['/third-party/monitor'] },
     { label: 'menu.blockchain', railLabel: 'menu.railChain', path: '/enterprise/blockchain/browser', icon: 'Link', match: ['/enterprise/blockchain/browser'] },
+    { label: 'menu.aiAssistant', railLabel: 'menu.railAiAssistant', path: '/third-party/ai-assistant', icon: 'Cpu', match: ['/third-party/ai-assistant'] },
     { label: 'menu.searchCenter', railLabel: 'menu.railSearch', path: '/search', icon: 'Search', match: ['/search'] },
   ],
   [ROLE.ADMIN]: [
@@ -168,6 +178,7 @@ export const RAIL_BY_ROLE: Record<RoleType, RailItem[]> = {
     { label: 'menu.chainOps', railLabel: 'menu.railChainOps', path: '/admin/blockchain', icon: 'Link', match: ['/admin/blockchain'] },
     { label: 'menu.blockchain', railLabel: 'menu.railChain', path: '/enterprise/blockchain/browser', icon: 'Link', match: ['/enterprise/blockchain/browser'] },
     { label: 'menu.certificateManage', railLabel: 'menu.railCertAdmin', path: '/admin/certificates', icon: 'Files', match: ['/admin/certificates'] },
+    { label: 'menu.aiAssistant', railLabel: 'menu.railAiAssistant', path: '/admin/ai-assistant', icon: 'Cpu', match: ['/admin/ai-assistant'] },
     { label: 'menu.searchCenter', railLabel: 'menu.railSearch', path: '/search', icon: 'Search', match: ['/search'] },
   ],
 }

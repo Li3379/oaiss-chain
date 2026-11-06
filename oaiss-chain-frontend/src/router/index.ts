@@ -136,6 +136,14 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '企业信息', roles: [ROLE.ENTERPRISE] },
       },
       {
+        // 四角色 AI 助手共用同一组件，能力差异由 config/aiCapabilities 矩阵表达（D-02）。
+        // meta.roles 各自只含一个角色：前端守卫只是导航层，真正授权在后端方法级注解。
+        path: 'enterprise/ai-assistant',
+        name: 'EnterpriseAiAssistant',
+        component: () => import('../views/ai/AiAssistant.vue'),
+        meta: { title: '智能助手', roles: [ROLE.ENTERPRISE] },
+      },
+      {
         path: 'auditor/audit/list',
         name: 'AuditorAuditList',
         component: () => import('../views/auditor/AuditList.vue'),
@@ -171,10 +179,24 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '上链补救', roles: [ROLE.REVIEWER, ROLE.ADMIN] },
       },
       {
+        // 审核员 AI 助手：能力 = 政策问答 + 报告诊断（矩阵 REVIEWER 行）
+        path: 'auditor/ai-assistant',
+        name: 'AuditorAiAssistant',
+        component: () => import('../views/ai/AiAssistant.vue'),
+        meta: { title: '智能助手', roles: [ROLE.REVIEWER] },
+      },
+      {
         path: 'third-party/monitor',
         name: 'ThirdPartyMonitor',
         component: () => import('../views/third-party/Monitor.vue'),
         meta: { title: '监管面板', roles: [ROLE.THIRD_PARTY] },
+      },
+      {
+        // 监管侧 AI 助手：能力 = 政策问答 + 企业推断（REQ-R3-08）
+        path: 'third-party/ai-assistant',
+        name: 'ThirdPartyAiAssistant',
+        component: () => import('../views/ai/AiAssistant.vue'),
+        meta: { title: '智能助手', roles: [ROLE.THIRD_PARTY] },
       },
       {
         // 需求 3.3.2 市场信息查询入口：四角色共用，企业/审核员检索到匿名交易记录，
@@ -227,6 +249,13 @@ const routes: RouteRecordRaw[] = [
         name: 'AdminAuctionMatching',
         component: () => import('../views/admin/AuctionMatching.vue'),
         meta: { title: '撮合控制台', roles: [ROLE.ADMIN] },
+      },
+      {
+        // 管理员 AI 助手：超管全矩阵，五项能力齐全（D-05）
+        path: 'admin/ai-assistant',
+        name: 'AdminAiAssistant',
+        component: () => import('../views/ai/AiAssistant.vue'),
+        meta: { title: '智能助手', roles: [ROLE.ADMIN] },
       },
     ],
   },
