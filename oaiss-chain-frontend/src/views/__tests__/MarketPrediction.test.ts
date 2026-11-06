@@ -105,6 +105,16 @@ describe('MarketPrediction.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     setActivePinia(createPinia())
+    // clearAllMocks 不清实现：把 getMarketPrice 复位到默认模型响应，避免
+    // 上一用例的 mockResolvedValueOnce 队列与 debounce watcher 串场
+    vi.mocked(getMarketPrice).mockResolvedValue({
+      forecastDates: ['2026-05-22'],
+      forecastPrices: [100],
+      lowerBound: [95],
+      upperBound: [105],
+      trend: 'up',
+      modelVersion: '1.0.0',
+    } as never)
   })
 
   it('renders without crashing when forecast arrays are null', async () => {
