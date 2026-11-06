@@ -4,6 +4,8 @@ import com.oaiss.chain.controller.CarbonController;
 import com.oaiss.chain.controller.CopilotController;
 import com.oaiss.chain.controller.EmissionController;
 import com.oaiss.chain.dto.ApiResponse;
+import com.oaiss.chain.dto.CarbonPredictionRequest;
+import com.oaiss.chain.dto.CarbonPredictionResponse;
 import com.oaiss.chain.dto.CopilotContextResponse;
 import com.oaiss.chain.dto.EmissionGapPlanRequest;
 import com.oaiss.chain.dto.EmissionGapPlanResponse;
@@ -483,6 +485,73 @@ class EndpointAuthorizationTest {
             assertThrows(AccessDeniedException.class,
                     () -> controller.gapPlan(gapPlanRequest(), currentPrincipal()),
                     "第三方监管为只读核查角色，不应能调用企业年度缺口规划");
+        }
+    }
+
+    // ==================== POST /emission/predict 方法安全（T-12-17） ====================
+
+    private CarbonPredictionRequest predictionRequest() {
+        CarbonPredictionRequest request = new CarbonPredictionRequest();
+        request.setEnterpriseId(1L);
+        request.setPredictMonths(3);
+        return request;
+    }
+
+    @Test
+    @DisplayName("AI碳排放预测-第三方监管角色被方法级安全拒绝")
+    void predict_thirdPartyRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            EmissionController controller = ctx.getBean(EmissionController.class);
+            authenticateAs("THIRD_PARTY");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.predict(predictionRequest(), currentPrincipal()),
+                    "第三方监管为只读核查角色，不应能调用企业排放预测");
+        }
+    }
+
+    @Test
+    @DisplayName("AI碳排放预测-审核员角色被方法级安全拒绝")
+    void predict_reviewerRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            EmissionController controller = ctx.getBean(EmissionController.class);
+            authenticateAs("REVIEWER");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.predict(predictionRequest(), currentPrincipal()),
+                    "审核员不应能调用企业排放预测");
+        }
+    }
+
+    /**
+     * 放行用例必须走通真实方法体：predict 的归属解析会查企业，
+     * 因此这里 mock findByUserIdAndDeletedFalse，并断言 service 收到的是
+     * token 关联企业（1L）而非请求体值。
+     */
+    @Test
+    @DisplayName("AI碳排放预测-企业角色放行并使用 token 企业")
+    void predict_enterpriseRole_isAllowed() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            EmissionController controller = ctx.getBean(EmissionController.class);
+            EnterpriseRepository enterpriseRepository = ctx.getBean(EnterpriseRepository.class);
+            CarbonPredictionService predictionService = ctx.getBean(CarbonPredictionService.class);
+
+            Enterprise enterprise = new Enterprise();
+            enterprise.setId(1L);
+            Mockito.when(enterpriseRepository.findByUserIdAndDeletedFalse(1L))
+                    .thenReturn(java.util.Optional.of(enterprise));
+            Mockito.when(predictionService.predict(Mockito.any()))
+                    .thenReturn(CarbonPredictionResponse.builder()
+                            .enterpriseId(1L).confidence(0.85).build());
+
+            authenticateAs("ENTERPRISE");
+
+            ApiResponse<CarbonPredictionResponse> response =
+                    controller.predict(predictionRequest(), currentPrincipal());
+
+            assertNotNull(response, "企业角色调用排放预测应放行");
+            Mockito.verify(predictionService).predict(Mockito.argThat(r ->
+                    r.getEnterpriseId().equals(1L) && Integer.valueOf(3).equals(r.getPredictMonths())));
         }
     }
 
