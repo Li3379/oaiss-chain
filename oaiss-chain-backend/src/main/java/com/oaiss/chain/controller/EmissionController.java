@@ -140,6 +140,15 @@ public class EmissionController {
      * 【对应前端页面】：views/enterprise/EmissionData.vue (/enterprise/emission/data)
      * 【对应前端API】：api/emission.ts -> predictEmission()
      * 【可见UI操作】：在“未来排放趋势预测”卡片选择预测月数后，点击【执行排放量预测】按钮
+     *
+     * <p><b>归属边界（D-04）：</b>请求体仍接受 {@code enterpriseId} 以兼容既有前端调用，
+     * 但对 ENTERPRISE 角色**恒被 token 关联企业覆盖**——调用方无法通过改请求体预测他人排放。
+     * 修复前的缺陷：本方法直接 {@code predictionService.predict(request)}，任意 ENTERPRISE
+     * 传一个他人的 enterpriseId 即可读到对方的排放预测（水平越权 / IDOR，T-12-16）。</p>
+     *
+     * <p>为什么用显式解析而不是 {@code @DataIsolation}：该切面依赖 Hibernate 租户过滤，
+     * 与本端点的显式企业解析是两条机制；同时引入会让 MockMvc 切片与真实上下文行为分叉。
+     * 同一语义已由 12-01 的 {@code gapPlan} 从 token 解析企业所确立。</p>
      */
     @AuditLog(module = "排放管理", action = "PREDICT", description = "排放管理 PREDICT")
     @PostMapping("/predict")
@@ -152,8 +161,32 @@ public class EmissionController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "未授权访问")
     })
     @SecurityRequirement(name = "Bearer Authentication")
-    public ApiResponse<CarbonPredictionResponse> predict(@Valid @RequestBody CarbonPredictionRequest request) {
-        return ApiResponse.success(predictionService.predict(request));
+    public ApiResponse<CarbonPredictionResponse> predict(
+            @Valid @RequestBody CarbonPredictionRequest request,
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser) {
+        return ApiResponse.success(predictionService.predict(withTargetEnterprise(request, currentUser)));
+    }
+
+    /**
+     * 解析预测目标企业（D-04）：ENTERPRISE 恒用 token 关联企业覆盖请求体 id，其他已授权角色
+     * （ADMIN）保留请求体 id——管理员本就有跨企业读取职责，不属于越权。
+     *
+     * <p>返回**新的**请求对象而非就地修改入参（T-12-18），并显式透传 {@code predictMonths}
+     * （为 null 时保持 null，交给 service 的既有默认逻辑）。</p>
+     */
+    private CarbonPredictionRequest withTargetEnterprise(CarbonPredictionRequest request,
+                                                         JwtUserDetails currentUser) {
+        Long target = request.getEnterpriseId();
+        if (currentUser != null && currentUser.hasRole("ENTERPRISE")) {
+            Enterprise enterprise = enterpriseRepository
+                    .findByUserIdAndDeletedFalse(currentUser.getUserId())
+                    .orElseThrow(() -> new com.oaiss.chain.exception.BusinessException(4004, "未找到关联企业信息"));
+            target = enterprise.getId();
+        }
+        CarbonPredictionRequest resolved = new CarbonPredictionRequest();
+        resolved.setEnterpriseId(target);
+        resolved.setPredictMonths(request.getPredictMonths());
+        return resolved;
     }
 
     /**
