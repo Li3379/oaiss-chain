@@ -968,8 +968,8 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
   body,
   .detail-page,
   .pen-panel {
-    background: #ffffff !important;
-    color: #000000 !important;
+    background: var(--pen-surface) !important;
+    color: var(--pen-ink) !important;
     box-shadow: none !important;
     border: none !important;
     padding: 0 !important;
