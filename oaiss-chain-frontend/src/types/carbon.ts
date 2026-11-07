@@ -118,6 +118,31 @@ export interface PriorPeriodParamsResponse {
   skippedRejectedPeriods?: string[]
 }
 
+/**
+ * 行业发电基准值（REQ-P-02）。
+ *
+ * <p>生态环境部公开发布的行业缺省值（`V26__seed_power_benchmarks.sql` 三源交叉验证），
+ * 不是任何企业的私有数据。企业填报时在「企业档案」只读层按
+ * `unitType` × `benchmarkYear` 组 4 行 × 3 列展示。</p>
+ *
+ * <p>字段与后端 `IndustryBenchmark` 实体逐字一致；`benchmarkValue` 是
+ * tCO2/MWh，精度 6 位以容纳官方原始精度。</p>
+ */
+export interface IndustryBenchmarkResponse {
+  /** 行业代码，本轮固定 `POWER` */
+  industryCode: string
+  /** 机组类别：I / II / III / IV */
+  unitType: string
+  /** 基准年度 */
+  benchmarkYear: number
+  /** 基准值类别，本轮固定 `GENERATION_BENCHMARK` */
+  benchmarkKind: string
+  /** 基准值（tCO2/MWh） */
+  benchmarkValue: number
+  /** 基准值单位，本轮固定 `tCO2/MWh` */
+  benchmarkUnit: string
+}
+
 /** 碳报告实体 (ThirdParty接口返回) */
 export interface CarbonReport {
   id: number

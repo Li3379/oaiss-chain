@@ -63,6 +63,16 @@ class CarbonControllerTest {
     @MockBean
     private CarbonTemplateService carbonTemplateService;
 
+    /**
+     * 企业填报侧「企业档案」只读层要用基准值表（REQ-P-02）。
+     *
+     * <p>本测试是 {@code @WebMvcTest}：上下文只装配 Controller 及其构造依赖。
+     * {@code CarbonController} 新增 {@code IndustryBenchmarkService} 构造参数后，
+     * 没有这个 {@code @MockBean} 上下文会因「找不到 bean」启动失败。</p>
+     */
+    @MockBean
+    private com.oaiss.chain.service.IndustryBenchmarkService industryBenchmarkService;
+
     @MockBean
     private JwtTokenProvider jwtTokenProvider;
 
@@ -940,5 +950,54 @@ class CarbonControllerTest {
 
         verify(carbonService, times(1))
                 .getPriorPeriodParams(any(JwtUserDetails.class), eq(2026), isNull());
+    }
+
+    @Test
+    @DisplayName("企业基准值只读端点-GET /carbon/benchmarks 返回三年四类机组（ENTERPRISE 可读）")
+    void testListBenchmarksForEnterprise() throws Exception {
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        when(industryBenchmarkService.list(null)).thenReturn(List.of(
+                com.oaiss.chain.entity.IndustryBenchmark.builder()
+                        .industryCode(com.oaiss.chain.entity.IndustryBenchmark.INDUSTRY_POWER)
+                        .unitType("I")
+                        .benchmarkYear(2026)
+                        .benchmarkKind(com.oaiss.chain.entity.IndustryBenchmark.KIND_GENERATION)
+                        .benchmarkValue(new BigDecimal("0.750000"))
+                        .benchmarkUnit("tCO2/MWh")
+                        .build()));
+
+        mockMvc.perform(get("/carbon/benchmarks"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[0].unitType").value("I"))
+                .andExpect(jsonPath("$.data[0].benchmarkYear").value(2026))
+                .andExpect(jsonPath("$.data[0].benchmarkValue").value(0.75))
+                .andExpect(jsonPath("$.data[0].benchmarkUnit").value("tCO2/MWh"));
+
+        // 不传年度 → 返回全部年度（前端一次请求组 4×3 表）
+        verify(industryBenchmarkService, times(1)).list(isNull());
+    }
+
+    @Test
+    @DisplayName("企业基准值只读端点-带 year 参数时透传，且未录入年度返回空数组而非报错")
+    void testListBenchmarksByYearEmptyIsOk() throws Exception {
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        when(industryBenchmarkService.list(2025)).thenReturn(List.of());
+
+        mockMvc.perform(get("/carbon/benchmarks").param("year", "2025"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").isArray())
+                .andExpect(jsonPath("$.data").isEmpty());
+
+        verify(industryBenchmarkService, times(1)).list(eq(2025));
     }
 }

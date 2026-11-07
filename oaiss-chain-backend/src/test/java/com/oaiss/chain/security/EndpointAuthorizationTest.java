@@ -115,13 +115,20 @@ class EndpointAuthorizationTest {
             return Mockito.mock(CarbonTemplateService.class);
         }
 
+        /** 企业填报侧基准值只读端点（REQ-P-02）的构造依赖 */
+        @Bean
+        com.oaiss.chain.service.IndustryBenchmarkService industryBenchmarkService() {
+            return Mockito.mock(com.oaiss.chain.service.IndustryBenchmarkService.class);
+        }
+
         @Bean
         CarbonController carbonController(CarbonService carbonService,
                                           PowerGridFormulaService powerGridFormulaService,
                                           PowerGenerationFormulaService powerGenerationFormulaService,
-                                          CarbonTemplateService carbonTemplateService) {
+                                          CarbonTemplateService carbonTemplateService,
+                                          com.oaiss.chain.service.IndustryBenchmarkService industryBenchmarkService) {
             return new CarbonController(carbonService, powerGridFormulaService,
-                    powerGenerationFormulaService, carbonTemplateService);
+                    powerGenerationFormulaService, carbonTemplateService, industryBenchmarkService);
         }
 
         @Bean

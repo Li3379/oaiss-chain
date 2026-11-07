@@ -16,6 +16,7 @@ import type {
   BatchCertifyResponse,
   CarbonReportRequest,
   CarbonReportResponse,
+  IndustryBenchmarkResponse,
   PageRequest,
   PageResponse,
   PriorPeriodParamsResponse,
@@ -169,6 +170,25 @@ export function getPriorPeriodParams(params: {
 }): Promise<PriorPeriodParamsResponse> {
   if (!params?.year) return Promise.reject(new Error('Year is required'))
   return request.get('/carbon/prior-params', { params })
+}
+
+/**
+ * 【业务功能】：查询行业发电基准值（2024/2025/2026 三年 × I/II/III/IV 四类机组）
+ * 【对应前端页面】：CarbonReportForm.vue 的「企业档案」只读层
+ * 【界面触发操作】：创建态打开报表单，企业档案组展示 4 行 × 3 列基准值表
+ * 【后端对应端点】：CarbonController -> GET /carbon/benchmarks
+ *
+ * 只读公开政策值（生态环境部行业缺省值），不是企业私有数据。
+ * 一次请求拿全部年度（不传 `year`），前端按 机组类型 × 年度 组表——
+ * 三次请求会让「某年未录入」的判定散成三个异步分支。
+ *
+ * 不可复用 `AdminController` 的 `/admin/benchmarks`：那个需要 ADMIN 角色，
+ * 企业角色读不到，而 REQ-P-02 要求企业在填报侧看到基准值。
+ */
+export function getIndustryBenchmarks(params?: {
+  year?: number
+}): Promise<IndustryBenchmarkResponse[]> {
+  return request.get('/carbon/benchmarks', { params })
 }
 
 export interface AiReportAnalysisResponse {

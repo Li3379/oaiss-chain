@@ -80,6 +80,8 @@ public class CarbonController {
     private final PowerGridFormulaService powerGridFormulaService;
     private final PowerGenerationFormulaService powerGenerationFormulaService;
     private final CarbonTemplateService carbonTemplateService;
+    /** 行业基准值只读查询（企业填报侧展示用；写操作仍只在 AdminController） */
+    private final com.oaiss.chain.service.IndustryBenchmarkService industryBenchmarkService;
 
     /**
      * 【业务功能】：企业用户创建碳排放核算报告草稿（保存草稿）
@@ -501,6 +503,49 @@ public class CarbonController {
             @Parameter(description = "目标核算季度 1-4；年度报告不传")
             @RequestParam(required = false) Integer quarter) {
         return ApiResponse.success(carbonService.getPriorPeriodParams(currentUser, year, quarter));
+    }
+
+    /**
+     * 【业务功能】：查询行业发电基准值（2024/2025/2026 三年 × I/II/III/IV 四类机组），
+     *              供企业填报时在「企业档案」只读层展示（REQ-P-02）
+     * 【对应前端页面】：views/enterprise/CarbonReportForm.vue（CarbonUpload.vue 的报表单弹窗）
+     * 【对应前端API】：api/carbon.ts -> getIndustryBenchmarks()
+     * 【可见UI操作】：创建态打开「企业档案」折叠组，看到 4 行 × 3 列的基准值表
+     * <p>
+     * <b>为什么不能复用 {@code AdminController} 的 {@code /admin/benchmarks}</b>：
+     * 那个端点要求 {@code hasRole('ADMIN')}，企业角色读不到，而 REQ-P-02 要求企业
+     * 在填报侧看到基准值。因此这里开一个**只读**的 ENTERPRISE 入口。
+     * <p>
+     * <b>只读，且不扩成写接口</b>（T-15-14）：本类只加只读查询映射；
+     * 基准值的新增/更新/删除仍只走 {@code AdminController}（ADMIN 角色）。
+     * <p>
+     * <b>不泄漏企业私有数据</b>（T-15-13）：基准值是生态环境部公开发布的行业缺省值
+     * （{@code V26__seed_power_benchmarks.sql} 三源交叉验证），不是任何企业的数据。
+     */
+    @AuditLog(module = "碳核算管理", action = "LIST_BENCHMARKS", description = "碳核算管理 查询行业基准值")
+    @GetMapping("/benchmarks")
+    @Operation(
+            summary = "List industry benchmarks",
+            description = "Read-only list of published power-generation benchmarks for the "
+                    + "enterprise filing form. Public policy values, not tenant data.",
+            security = @SecurityRequirement(name = "Bearer Authentication")
+    )
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "200",
+                    description = "Benchmark list (empty when the year has not been seeded)",
+                    content = @Content(mediaType = "application/json")
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "403",
+                    description = "Forbidden - caller is not an enterprise account"
+            )
+    })
+    @PreAuthorize("hasRole('ENTERPRISE')")
+    public ApiResponse<java.util.List<com.oaiss.chain.entity.IndustryBenchmark>> listBenchmarks(
+            @Parameter(description = "基准年度，不传则返回全部年度", example = "2026")
+            @RequestParam(required = false) Integer year) {
+        return ApiResponse.success(industryBenchmarkService.list(year));
     }
 
     /**

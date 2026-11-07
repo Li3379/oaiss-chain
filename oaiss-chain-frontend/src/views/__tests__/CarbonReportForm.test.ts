@@ -14,6 +14,15 @@ vi.mock('../../api/carbon', () => ({
   getAiReportAnalysis: vi.fn(),
   getReport: vi.fn(),
   getPriorPeriodParams: vi.fn(),
+  getIndustryBenchmarks: vi.fn(() => Promise.resolve([])),
+}))
+
+// 企业档案（企业名/行业）与基准值都要整体 mock：否则组件会 import 真实的
+// request.ts 实例，测试随 axios 初始化漂移（且真实网络调用会静默超时）。
+vi.mock('../../api/enterprise', () => ({
+  getEnterpriseInfo: vi.fn(() =>
+    Promise.resolve({ enterpriseName: '测试发电有限公司', industry: '电力生产' }),
+  ),
 }))
 
 // 模板 API 必须整体 mock：否则组件会 import 真实的 request.ts 实例，
@@ -37,7 +46,8 @@ vi.mock('element-plus', async (importOriginal) => {
 })
 
 import CarbonReportForm from '../enterprise/CarbonReportForm.vue'
-import { createReport, updateReport, getPriorPeriodParams } from '../../api/carbon'
+import { createReport, updateReport, getPriorPeriodParams, getIndustryBenchmarks } from '../../api/carbon'
+import { getEnterpriseInfo } from '../../api/enterprise'
 import { downloadTemplate, importTemplate } from '../../api/carbonTemplate'
 import { ElMessage } from 'element-plus'
 
@@ -107,7 +117,11 @@ const stubs = {
     emits: ['update:modelValue'],
   },
   'el-radio-button': { template: '<span class="el-radio-button"><slot /></span>', props: ['value'] },
-  'el-tooltip': { template: '<span class="el-tooltip"><slot /></span>', props: ['content', 'placement', 'effect'] },
+  // 真实 el-tooltip 依赖 popper 定位；桩把 content 透成属性供断言
+  'el-tooltip': {
+    template: '<span class="el-tooltip" :data-content="content"><slot /></span>',
+    props: ['content', 'placement', 'effect', 'showAfter', 'popperClass'],
+  },
   // `data-width` 让「弹窗宽度未被拆分改动」可被直接断言（桩无组件 name，不能 findComponent）
   'el-dialog': {
     template: '<div class="el-dialog" v-if="modelValue" :data-width="width"><slot /><slot name="footer" /></div>',
@@ -150,6 +164,16 @@ const stubs = {
   'el-upload': {
     template: '<div class="el-upload"><slot /></div>',
     props: ['autoUpload', 'showFileList', 'accept', 'disabled', 'onChange'],
+  },
+  // 折叠组：桩必须把 `name` 渲染成属性，否则「默认展开项集合」无法从状态断言
+  'el-collapse': {
+    template: '<div class="el-collapse" :data-model-value="JSON.stringify(modelValue)"><slot /></div>',
+    props: ['modelValue'],
+    emits: ['update:modelValue'],
+  },
+  'el-collapse-item': {
+    template: '<div class="el-collapse-item" :data-name="name"><slot name="title" /><slot /></div>',
+    props: ['name', 'title'],
   },
 }
 
@@ -217,6 +241,34 @@ type ComponentVm = {
   onAttachmentUpload: (options: { file: File }) => Promise<void>
   errorText: (code: string) => string
   formModel: Record<string, unknown>
+  // 六层折叠结构（断言状态而非数 DOM）
+  activeGroups: string[]
+  COLLAPSE_GROUPS: string[]
+  badgedGroups: string[]
+  measuredFuels: Record<string, { state: string | null; fc: number | null; carbonPercent: number | null; ncv: number | null }>
+  activeFuelPrefixes: string[]
+  measuredFieldKeys: string[]
+  purchasedElectricity: number | null
+  validateFuelStates: () => boolean
+  addFuelSection: () => void
+  removeFuelSection: (prefix: string) => void
+  // 企业档案 / 基准值
+  enterpriseProfile: { enterpriseName: string; industry: string } | null
+  enterpriseProfileUnavailable: boolean
+  benchmarks: Array<Record<string, unknown>>
+  benchmarksUnavailable: boolean
+  benchmarkRows: Array<{ unitType: string; cells: Array<{ year: number; value: number | null; unit: string }> }>
+  BENCHMARK_YEARS: number[]
+  unitTypeLabel: string
+  // 系统预置
+  SYSTEM_PRESETS: Array<{ key: string; value: number }>
+  presetOverrides: Record<string, boolean>
+  presetOverrideValues: Record<string, number | null>
+  togglePresetOverride: (key: string) => void
+  // 载荷
+  syncEmissionData: () => void
+  regenerateEmissionData: () => void
+  jsonManuallyEdited: boolean
 }
 
 const vmOf = (wrapper: ReturnType<typeof mountForm>) => wrapper.vm as unknown as ComponentVm
@@ -463,20 +515,46 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
       wrapper.unmount()
     })
 
-    it('unitType 为空时确认导入不发请求', async () => {
+    it('unitType 为空时确认导入照常发请求，且请求体不含 unitType（D-15-09 解耦）', async () => {
       vi.mocked(importTemplate).mockResolvedValueOnce(validPreview as never)
+      vi.mocked(createReport).mockResolvedValueOnce({ id: 46 } as never)
 
       const wrapper = mountForm()
       await flushPromises()
       const vm = vmOf(wrapper)
+      // 刻意不选机组类型：配额参数不再阻塞草稿创建
+      expect(vm.formModel.unitType).toBe('')
+
       await vm.onImportFile(new File(['x'], 'a.xlsx'))
       await flushPromises()
       await vm.onConfirmImport()
       await flushPromises()
 
-      // 配额字段必填的既有约束不能被导入路径绕过
-      expect(createReport).not.toHaveBeenCalled()
-      expect(ElMessage.error).toHaveBeenCalled()
+      // 不再被「请先选择机组类型」拦截
+      expect(createReport).toHaveBeenCalledTimes(1)
+      const payload = vi.mocked(createReport).mock.calls[0][0] as unknown as Record<string, unknown>
+      expect(payload.unitType).toBeUndefined()
+      // 也不该弹「请选择机组类型」错误
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('unitType 有值时请求体照常带上（解耦不是丢弃）', async () => {
+      vi.mocked(importTemplate).mockResolvedValueOnce(validPreview as never)
+      vi.mocked(createReport).mockResolvedValueOnce({ id: 47 } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+      vm.formModel.unitType = 'III'
+
+      await vm.onImportFile(new File(['x'], 'a.xlsx'))
+      await flushPromises()
+      await vm.onConfirmImport()
+      await flushPromises()
+
+      const payload = vi.mocked(createReport).mock.calls[0][0] as unknown as Record<string, unknown>
+      expect(payload.unitType).toBe('III')
       wrapper.unmount()
     })
   })
@@ -782,6 +860,719 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
       await flushPromises()
 
       expect(getPriorPeriodParams).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== Phase 15 / 15-03：六层折叠结构 ==================== */
+
+  describe('六层折叠结构（D-15-01 / D-15-02 / D-15-03 / 判据 1）', () => {
+    it('本计划恰好 7 个折叠项：6 个 PARAM_LAYER 键 + json（15-05 插入 exact 后变 8）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.COLLAPSE_GROUPS).toHaveLength(7)
+      expect(vm.COLLAPSE_GROUPS).toEqual([
+        'measured',
+        'enterpriseProfile',
+        'carriedOver',
+        'systemPreset',
+        'derived',
+        'quotaOptional',
+        'json',
+      ])
+      // 6 个带层徽标，json 是「高级」入口不是参数层
+      expect(vm.badgedGroups).toHaveLength(6)
+      expect(vm.badgedGroups).not.toContain('json')
+      // 本计划不得预先写出 exact（那个组在 15-05 才创建）
+      expect(vm.COLLAPSE_GROUPS).not.toContain('exact')
+      wrapper.unmount()
+    })
+
+    it('默认只展开本期实测（D-15-02）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(vmOf(wrapper).activeGroups).toEqual(['measured'])
+      wrapper.unmount()
+    })
+
+    it('找到上期数据时展开 measured + carriedOver；未找到时仍只有 measured', async () => {
+      vi.mocked(getPriorPeriodParams).mockResolvedValue({
+        found: true,
+        priorReportId: 88,
+        priorReportNo: 'CR2025Q4001',
+        periodYear: 2025,
+        periodQuarter: 4,
+        params: { rawCoalCarbonPercent: 58.2, rawCoalNcvKjPerKg: 20908 },
+        derivedKeys: [],
+        skippedRejectedPeriods: [],
+      } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+      vm.formModel.periodYear = 2026
+      vm.formModel.periodQuarter = 1
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+      await flushPromises()
+
+      expect(vm.activeGroups).toEqual(['measured', 'carriedOver'])
+      wrapper.unmount()
+
+      // 未找到 → 只有 measured
+      vi.mocked(getPriorPeriodParams).mockResolvedValue({
+        found: false,
+        reason: '无上期报告',
+        params: {},
+        derivedKeys: [],
+        skippedRejectedPeriods: [],
+      } as never)
+
+      const wrapper2 = mountForm()
+      await flushPromises()
+      const vm2 = vmOf(wrapper2)
+      vm2.formModel.periodYear = 2026
+      await flushPromises()
+      await wrapper2.vm.$nextTick()
+      await flushPromises()
+
+      expect(vm2.activeGroups).toEqual(['measured'])
+      wrapper2.unmount()
+    })
+
+    it('六个层徽标与 PARAM_LAYER 一一对应，且顺序为 measured 在前、quotaOptional 倒数第二', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      // 渲染顺序：measured → enterpriseProfile → carriedOver → systemPreset → derived → quotaOptional → json
+      expect(vm.COLLAPSE_GROUPS[0]).toBe('measured')
+      expect(vm.COLLAPSE_GROUPS[1]).toBe('enterpriseProfile')
+      expect(vm.COLLAPSE_GROUPS[5]).toBe('quotaOptional')
+      expect(vm.COLLAPSE_GROUPS[6]).toBe('json')
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 本期实测层 → emissionData 接线（本阶段地基） ==================== */
+
+  describe('实测层接线到 emissionData（T-15-16 / 判据 2）', () => {
+    /** 在实测层填入四个值 */
+    async function fillMeasured(wrapper: ReturnType<typeof mountForm>) {
+      const vm = vmOf(wrapper)
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.fc = 1000
+      vm.measuredFuels.rawCoal.carbonPercent = 58.2
+      vm.measuredFuels.rawCoal.ncv = 20908
+      vm.purchasedElectricity = 42000
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+      return vm
+    }
+
+    it('填四个实测值后 emissionData 非空、可 parse，rawCoalCc === 27.8362', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = await fillMeasured(wrapper)
+
+      const raw = vm.formModel.emissionData as string
+      expect(raw.length).toBeGreaterThan(0)
+
+      const parsed = JSON.parse(raw) as {
+        scope1: Array<{ activity_data: number; emission_factor: number }>
+        nationalStandardInputs: Record<string, unknown>
+      }
+      expect(parsed.nationalStandardInputs.rawCoalCc).toBe(27.8362)
+      expect(parsed.nationalStandardInputs.rawCoalFc).toBe(1000)
+      expect(parsed.nationalStandardInputs.rawCoalNcv).toBe(20908)
+      expect(parsed.nationalStandardInputs.rawCoalOf).toBe(0.98)
+      expect(parsed.nationalStandardInputs.purchasedElectricity).toBe(42000)
+      expect(parsed.nationalStandardInputs.templateType).toBe('POWGEN_25')
+      expect(parsed.scope1[0].activity_data).toBe(1000)
+      wrapper.unmount()
+    })
+
+    it('emission_factor ≈ 2.0913（÷1000 回归会变 2091.3，此断言直接失败）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = await fillMeasured(wrapper)
+
+      const parsed = JSON.parse(vm.formModel.emissionData as string) as {
+        scope1: Array<{ activity_data: number; emission_factor: number }>
+      }
+      const row = parsed.scope1[0]
+      expect(row.emission_factor).toBeCloseTo(2.0913, 3)
+      // 量级护栏：因子超过 100 说明换算系数写成了 ÷1000
+      expect(row.emission_factor).toBeLessThan(100)
+      expect(row.activity_data * row.emission_factor).toBeCloseTo(2091.32, 0)
+      wrapper.unmount()
+    })
+
+    it('清空某个实测值时 emissionData 随之重算，不残留上一次的旧值', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = await fillMeasured(wrapper)
+
+      const before = vm.formModel.emissionData as string
+      expect(before).toContain('20908')
+
+      vm.measuredFuels.rawCoal.ncv = 18000
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      const after = vm.formModel.emissionData as string
+      expect(after).not.toBe(before)
+      const parsed = JSON.parse(after) as { nationalStandardInputs: Record<string, unknown> }
+      expect(parsed.nationalStandardInputs.rawCoalNcv).toBe(18000)
+      // CC 随 NCV 变化重算（不复用旧值）
+      expect(parsed.nationalStandardInputs.rawCoalCc).not.toBe(27.8362)
+      wrapper.unmount()
+    })
+
+    it('清空全部实测值时 emissionData 回到空串（不写 {}，避免零排放草稿）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = await fillMeasured(wrapper)
+      expect((vm.formModel.emissionData as string).length).toBeGreaterThan(0)
+
+      vm.measuredFuels.rawCoal.state = null
+      vm.measuredFuels.rawCoal.fc = null
+      vm.measuredFuels.rawCoal.carbonPercent = null
+      vm.measuredFuels.rawCoal.ncv = null
+      vm.purchasedElectricity = null
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      expect(vm.formModel.emissionData).toBe('')
+      wrapper.unmount()
+    })
+
+    it('实测层只暴露四类输入（消耗量 / 净购入电量 / 碳含量% / 低位发热量），无第五类', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      // 单煤种、无上期：rawCoalFc + rawCoalCarbonPercent + rawCoalNcv + purchasedElectricity
+      expect(vm.measuredFieldKeys.sort()).toEqual(
+        ['purchasedElectricity', 'rawCoalCarbonPercent', 'rawCoalFc', 'rawCoalNcv'].sort(),
+      )
+      expect(vm.measuredFieldKeys).toHaveLength(4)
+      wrapper.unmount()
+    })
+
+    it('有上期数据时需填字段 ≤ 3（碳含量与发热量已从化验单带出）', async () => {
+      vi.mocked(getPriorPeriodParams).mockResolvedValue({
+        found: true,
+        priorReportId: 88,
+        periodYear: 2025,
+        periodQuarter: 4,
+        params: { rawCoalCarbonPercent: 58.21, rawCoalNcvKjPerKg: 20908 },
+        derivedKeys: ['rawCoalCarbonPercent'],
+        skippedRejectedPeriods: [],
+      } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+      vm.formModel.periodYear = 2026
+      vm.formModel.periodQuarter = 1
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+      await flushPromises()
+
+      expect(vm.measuredFieldKeys.length).toBeLessThanOrEqual(3)
+      wrapper.unmount()
+    })
+
+    it('手工编辑 JSON 后实测层变化不静默覆盖（jsonManuallyEdited 保护）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = await fillMeasured(wrapper)
+
+      // 模拟用户在 JSON 文本区手工输入
+      vm.formModel.emissionData = '{"scope1":[{"activity_data":1,"emission_factor":1}]}'
+      ;(wrapper.vm as unknown as { jsonManuallyEdited: boolean }).jsonManuallyEdited = true
+      await flushPromises()
+
+      vm.measuredFuels.rawCoal.fc = 2000
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      // 手工内容被保留，未被实测层覆盖
+      expect(vm.formModel.emissionData).toBe('{"scope1":[{"activity_data":1,"emission_factor":1}]}')
+      wrapper.unmount()
+    })
+
+    it('点「重新生成」后实测层重新接管', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = await fillMeasured(wrapper)
+
+      vm.formModel.emissionData = '{"manual":true}'
+      vm.jsonManuallyEdited = true
+      await flushPromises()
+
+      vm.regenerateEmissionData()
+      await flushPromises()
+
+      expect(vm.jsonManuallyEdited).toBe(false)
+      expect(vm.formModel.emissionData).toContain('nationalStandardInputs')
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 企业档案层（只读，REQ-P-01 / REQ-P-02 / T-15-17） ==================== */
+
+  describe('企业档案只读层（REQ-P-01 / REQ-P-02 / D-15-10）', () => {
+    it('渲染企业名与行业（来自 getEnterpriseInfo）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(getEnterpriseInfo).toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="profile-enterprise-name"]').text()).toContain('测试发电有限公司')
+      expect(wrapper.find('[data-testid="profile-industry"]').text()).toContain('电力生产')
+      wrapper.unmount()
+    })
+
+    it('行业为空时显示「未填写」，不显示空白', async () => {
+      vi.mocked(getEnterpriseInfo).mockResolvedValueOnce({
+        enterpriseName: '某公司',
+        industry: '',
+      } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="profile-industry"]').text()).toContain('未填写')
+      wrapper.unmount()
+    })
+
+    it('企业档案接口失败时显示「暂不可用」，不打断表单', async () => {
+      vi.mocked(getEnterpriseInfo).mockRejectedValueOnce(new Error('boom'))
+
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="profile-unavailable"]').exists()).toBe(true)
+      // 表单其余部分照常可用
+      expect(wrapper.find('[data-testid="create-title"]').exists()).toBe(true)
+      expect(ElMessage.error).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('机组类型来源是 formModel.unitType（CarbonReport.unitType 沿用），未选时给补填指引', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(wrapper.find('[data-testid="profile-unit-type"]').text()).toContain('未选择')
+
+      vm.formModel.unitType = 'II'
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.find('[data-testid="profile-unit-type"]').text()).toContain(vm.unitTypeLabel)
+      wrapper.unmount()
+    })
+
+    it('组件内不存在对 Enterprise 机组类型字段的读取（D-15-10 结构性防线）', async () => {
+      const source = readFileSync(
+        resolve(process.cwd(), 'src/views/enterprise/CarbonReportForm.vue'),
+        'utf-8',
+      )
+      // Enterprise 响应里没有机组类型字段；若未来有人新增并读取，这条会失败。
+      // 只匹配「从 Enterprise 数据对象上取 unitType」的形态——`paramLayer.enterprise.unitType`
+      // 是 i18n 词条名，不是数据读取，不能误判。
+      expect(source).not.toMatch(/enterpriseProfile\??\.\s*unitType/)
+      expect(source).not.toMatch(/info\??\.\s*unitType/)
+      expect(source).not.toMatch(/EnterpriseResponse/)
+    })
+
+    it('企业档案组内不含任何可编辑输入元素', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      const profile = wrapper.find('[data-testid="enterprise-profile-layer"]')
+      expect(profile.exists()).toBe(true)
+      expect(profile.find('input').exists()).toBe(false)
+      expect(profile.find('textarea').exists()).toBe(false)
+      expect(profile.find('el-select').exists()).toBe(false)
+      expect(profile.find('el-input-number').exists()).toBe(false)
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 行业基准值 4×3 表（REQ-P-02） ==================== */
+
+  describe('行业基准值只读表（REQ-P-02 / T-15-13）', () => {
+    const bench = (unitType: string, year: number, value: number) => ({
+      industryCode: 'POWER',
+      unitType,
+      benchmarkYear: year,
+      benchmarkKind: 'GENERATION_BENCHMARK',
+      benchmarkValue: value,
+      benchmarkUnit: 'tCO2/MWh',
+    })
+
+    it('4 行（I/II/III/IV）× 3 列（2024/2025/2026），数值取 benchmarkValue', async () => {
+      vi.mocked(getIndustryBenchmarks).mockResolvedValueOnce([
+        bench('I', 2024, 0.79),
+        bench('I', 2025, 0.78),
+        bench('I', 2026, 0.75),
+        bench('II', 2024, 0.85),
+        bench('III', 2024, 0.9),
+        bench('IV', 2024, 0.39),
+      ] as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.benchmarkRows).toHaveLength(4)
+      expect(vm.BENCHMARK_YEARS).toEqual([2024, 2025, 2026])
+      for (const row of vm.benchmarkRows) {
+        expect(row.cells).toHaveLength(3)
+      }
+      // 表头 + 4 行
+      expect(wrapper.findAll('[data-testid="benchmark-table"] tbody tr')).toHaveLength(4)
+      expect(wrapper.find('[data-testid="benchmark-row-I"]').text()).toContain('0.75')
+      wrapper.unmount()
+    })
+
+    it('某年某机组缺失时该格显示「该年度基准值未录入」，不是空白或 0', async () => {
+      vi.mocked(getIndustryBenchmarks).mockResolvedValueOnce([
+        bench('I', 2026, 0.75),
+      ] as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+
+      // I 机组 2024 缺失
+      const missing = wrapper.find('[data-testid="benchmark-missing-I-2024"]')
+      expect(missing.exists()).toBe(true)
+      expect(missing.text()).toContain('该年度基准值未录入')
+      // 缺失格不得渲染 0：该行三个单元格里只有 2026 有值，
+      // 2024 / 2025 必须都是「未录入」文案而不是 0
+      const row = wrapper.find('[data-testid="benchmark-row-I"]')
+      expect(row.findAll('.benchmark-missing')).toHaveLength(2)
+      expect(row.findAll('.benchmark-value')).toHaveLength(1)
+      wrapper.unmount()
+    })
+
+    it('基准值接口失败时显示「暂不可用」，不阻塞表单其余部分、不影响提交', async () => {
+      vi.mocked(getIndustryBenchmarks).mockRejectedValueOnce(new Error('boom'))
+      vi.mocked(createReport).mockResolvedValueOnce({ id: 90 } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(wrapper.find('[data-testid="benchmarks-unavailable"]').exists()).toBe(true)
+      expect(vm.benchmarksUnavailable).toBe(true)
+
+      // 提交照常可用
+      vm.formModel.title = '测试报告'
+      vm.formModel.accountingPeriod = '2026-Q1'
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.fc = 100
+      vm.measuredFuels.rawCoal.carbonPercent = 50
+      vm.measuredFuels.rawCoal.ncv = 20000
+      await flushPromises()
+
+      await vm.onSubmitForm()
+      await flushPromises()
+      expect(createReport).toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('一次请求拿全部年度（不传 year），避免三次异步分支', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(getIndustryBenchmarks).toHaveBeenCalled()
+      const args = vi.mocked(getIndustryBenchmarks).mock.calls[0]
+      expect(args[0]).toBeUndefined()
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 系统预置层（只读 + 可改路径） ==================== */
+
+  describe('系统预置只读层（REQ-P-02 / T-15-10）', () => {
+    it('渲染四项只读值，默认不含可编辑输入元素', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.SYSTEM_PRESETS).toHaveLength(4)
+      for (const preset of vm.SYSTEM_PRESETS) {
+        const row = wrapper.find(`[data-testid="preset-${preset.key}"]`)
+        expect(row.exists()).toBe(true)
+        expect(row.find('[data-testid="preset-value-' + preset.key + '"]').exists()).toBe(true)
+        expect(row.find('el-input-number').exists()).toBe(false)
+      }
+      wrapper.unmount()
+    })
+
+    it('四项都显示法规/国标出处', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      const layer = wrapper.find('[data-testid="system-preset-layer"]')
+      expect(layer.text()).toContain('生态环境部')
+      expect(layer.text()).toContain('GB/T 32150-2015')
+      wrapper.unmount()
+    })
+
+    it('「改为本期实测」把只读值转成输入（转换动作在界面上可见）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.presetOverrides.gridEmissionFactor).toBe(false)
+
+      vm.togglePresetOverride('gridEmissionFactor')
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      expect(vm.presetOverrides.gridEmissionFactor).toBe(true)
+      expect(vm.presetOverrideValues.gridEmissionFactor).toBe(0.581)
+      expect(wrapper.find('[data-testid="preset-override-gridEmissionFactor"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('再点一次回到预置值（可逆，不留「看起来像实测」的残留）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.togglePresetOverride('coalOxidationRate')
+      await flushPromises()
+      expect(vm.presetOverrides.coalOxidationRate).toBe(true)
+
+      vm.togglePresetOverride('coalOxidationRate')
+      await flushPromises()
+      expect(vm.presetOverrides.coalOxidationRate).toBe(false)
+      expect(vm.presetOverrideValues.coalOxidationRate).toBeNull()
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 专业推导层（只读，D-15-07 / REQ-P-03） ==================== */
+
+  describe('专业推导只读层（D-15-07 / REQ-P-03 / T-15-11）', () => {
+    it('渲染 NCV / CC / OF 三条推导链，且组内不含可编辑输入元素', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      const derived = wrapper.find('[data-testid="derived-layer"]')
+      expect(derived.exists()).toBe(true)
+      const chains = derived.findAll('.derivation-chain')
+      expect(chains.length).toBeGreaterThanOrEqual(3)
+      expect(derived.find('input').exists()).toBe(false)
+      expect(derived.find('textarea').exists()).toBe(false)
+      expect(derived.find('el-input-number').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('推导链数字与表单输入实时联动（同一实现，不做第二套计算）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.carbonPercent = 58.2
+      vm.measuredFuels.rawCoal.ncv = 20908
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      const derived = wrapper.find('[data-testid="derived-rawCoal"]')
+      expect(derived.exists()).toBe(true)
+      // 界面显示的 CC 与 deriveCarbonContent 的返回值逐字一致（27.8362，不是 27.84）
+      expect(derived.text()).toContain('27.8362')
+      expect(derived.text()).not.toContain('27.84')
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 配额参数与校验（D-15-05 / D-15-09） ==================== */
+
+  describe('配额参数不阻塞 + 煤种二态约束（D-15-05 / D-15-09）', () => {
+    it('formRules 中不存在 outputQuantity / unitType 的 required', async () => {
+      const source = readFileSync(
+        resolve(process.cwd(), 'src/views/enterprise/CarbonReportForm.vue'),
+        'utf-8',
+      )
+      const rulesBlock = source.slice(source.indexOf('const formRules'), source.indexOf('}', source.indexOf('const formRules')))
+      // 整个 formRules 里不得再出现这两条的 required 定义
+      expect(rulesBlock).not.toMatch(/outputQuantity:\s*\[\{\s*required:\s*true/)
+      expect(rulesBlock).not.toMatch(/unitType:\s*\[\{\s*required:\s*true/)
+    })
+
+    it('配额组折叠时，仅填本期实测字段即可通过校验', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.formModel.title = '2026 Q1 报告'
+      vm.formModel.accountingPeriod = '2026-Q1'
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.fc = 1000
+      vm.measuredFuels.rawCoal.carbonPercent = 58.2
+      vm.measuredFuels.rawCoal.ncv = 20908
+      vm.purchasedElectricity = 42000
+      await flushPromises()
+
+      // 目标字段确实存在，避免「桩返回 true 前没断言目标」的假绿
+      expect(vm.formModel.title).toBe('2026 Q1 报告')
+      expect(vm.measuredFuels.rawCoal.fc).toBe(1000)
+      // 配额参数全空
+      expect(vm.formModel.outputQuantity).toBeNull()
+      expect(vm.formModel.unitType).toBe('')
+
+      expect(vm.validateFuelStates()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('填了实测值却没声明「有/无消耗」时校验不通过（D-15-05）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      // 什么都没填、也没声明 → 不阻断（否则空白表单连草稿都存不了）
+      expect(vm.measuredFuels.rawCoal.state).toBeNull()
+      expect(vm.validateFuelStates()).toBe(true)
+
+      // 填了消耗量却没说「本期有/无消耗」→ 漏填，必须阻断
+      vm.measuredFuels.rawCoal.fc = 1000
+      expect(vm.validateFuelStates()).toBe(false)
+
+      vm.measuredFuels.rawCoal.state = 'off'
+      expect(vm.validateFuelStates()).toBe(true)
+
+      vm.measuredFuels.rawCoal.state = 'on'
+      expect(vm.validateFuelStates()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('实测层已启用时，其余展示中的煤种也必须声明状态', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.addFuelSection() // 展开洗精煤小节
+      await flushPromises()
+
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.fc = 1000
+      // 洗精煤小节还没声明 → 阻断
+      expect(vm.validateFuelStates()).toBe(false)
+
+      vm.measuredFuels.cleanedCoal.state = 'off'
+      expect(vm.validateFuelStates()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('「本期无消耗」时该煤种不产出行，也不写非零消耗量', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.measuredFuels.rawCoal.state = 'off'
+      vm.measuredFuels.rawCoal.carbonPercent = 58.2
+      vm.measuredFuels.rawCoal.ncv = 20908
+      vm.purchasedElectricity = 100
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      const parsed = JSON.parse(vm.formModel.emissionData as string) as {
+        scope1?: unknown[]
+        nationalStandardInputs: Record<string, unknown>
+      }
+      // 消耗量按 0 提交（如实申报零消耗），但 scope1 不写该行
+      expect(parsed.nationalStandardInputs.rawCoalFc).toBe(0)
+      expect(parsed.scope1).toBeUndefined()
+      wrapper.unmount()
+    })
+
+    it('机组类型有值时提交载荷带上，无值时是 undefined', async () => {
+      vi.mocked(createReport).mockResolvedValue({ id: 91 } as never)
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.formModel.title = 'R1'
+      vm.formModel.accountingPeriod = '2026-Q1'
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.fc = 100
+      vm.measuredFuels.rawCoal.carbonPercent = 50
+      vm.measuredFuels.rawCoal.ncv = 20000
+      await flushPromises()
+
+      await vm.onSubmitForm()
+      await flushPromises()
+      let payload = vi.mocked(createReport).mock.calls[0][0] as unknown as Record<string, unknown>
+      expect(payload.unitType).toBeUndefined()
+
+      vm.formModel.unitType = 'IV'
+      await vm.onSubmitForm()
+      await flushPromises()
+      payload = vi.mocked(createReport).mock.calls[1][0] as unknown as Record<string, unknown>
+      expect(payload.unitType).toBe('IV')
+      wrapper.unmount()
+    })
+
+    it('多煤种小节可增删，默认只显示原煤（单煤种企业可见项最少）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.activeFuelPrefixes).toEqual(['rawCoal'])
+
+      vm.addFuelSection()
+      await flushPromises()
+      expect(vm.activeFuelPrefixes).toHaveLength(2)
+      expect(vm.activeFuelPrefixes[1]).toBe('cleanedCoal')
+
+      vm.removeFuelSection('cleanedCoal')
+      await flushPromises()
+      expect(vm.activeFuelPrefixes).toEqual(['rawCoal'])
+      // 原煤小节不可移除（否则表单会变成空的）
+      vm.removeFuelSection('rawCoal')
+      await flushPromises()
+      expect(vm.activeFuelPrefixes).toEqual(['rawCoal'])
+      wrapper.unmount()
+    })
+
+    it('五个煤种都能单独进入载荷（只填非原煤煤种时不静默丢失）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      // 展开型煤小节并只填它
+      vm.addFuelSection()
+      vm.addFuelSection()
+      vm.addFuelSection() // rawCoal, cleanedCoal, otherWashedCoal, briquette
+      await flushPromises()
+
+      vm.measuredFuels.briquette.state = 'on'
+      vm.measuredFuels.briquette.fc = 500
+      vm.measuredFuels.briquette.carbonPercent = 23.9
+      vm.measuredFuels.briquette.ncv = 17000
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      const parsed = JSON.parse(vm.formModel.emissionData as string) as {
+        scope1: Array<{ name: string; emission_factor: number }>
+        nationalStandardInputs: Record<string, unknown>
+      }
+      const names = parsed.scope1.map((r) => r.name)
+      expect(names).toContain('型煤')
+      // 型煤的 OF 经 fuelTableKey 归一后为 0.98，不是 undefined
+      expect(parsed.nationalStandardInputs.briquetteOf).toBe(0.98)
       wrapper.unmount()
     })
   })

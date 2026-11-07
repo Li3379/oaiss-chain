@@ -174,13 +174,13 @@ bash ./scripts/stability-baseline.sh
 | 事实 | 值 | 说明 |
 |------|-----|------|
 | Controllers | 25 | `controller/*.java` 数（2026-10-31 新增 RegulatoryFindingController、TradeAuditController） |
-| REST 端点 | 176 | `@Mapping` 注解总数（2026-11-03 Phase 7 恢复碳中和 7 个生命周期端点：+7；碳币闭环 +1 `POST /carbon-coin/redeem-quota`；+1 `GET /regulatory/shortfalls`；2026-11-05 Phase 9 模板导入 +2：`GET /carbon/templates/{type}`、`POST /carbon/reports/import`；2026-11-05 Phase 10 全页化 +1：`GET /carbon/reports/{id}/export/excel`；2026-11-06 Phase 11 AI 角色入口 +1：`GET /copilot/context`；2026-11-06 Phase 12 闭环打通 +2：`POST /emission/gap-plan`、`POST /regulatory/findings/from-inference`；2026-11-07 Phase 15 沿用上期读取 +1：`GET /carbon/prior-params`） |
+| REST 端点 | 177 | `@Mapping` 注解总数（2026-11-03 Phase 7 恢复碳中和 7 个生命周期端点：+7；碳币闭环 +1 `POST /carbon-coin/redeem-quota`；+1 `GET /regulatory/shortfalls`；2026-11-05 Phase 9 模板导入 +2：`GET /carbon/templates/{type}`、`POST /carbon/reports/import`；2026-11-05 Phase 10 全页化 +1：`GET /carbon/reports/{id}/export/excel`；2026-11-06 Phase 11 AI 角色入口 +1：`GET /copilot/context`；2026-11-06 Phase 12 闭环打通 +2：`POST /emission/gap-plan`、`POST /regulatory/findings/from-inference`；2026-11-07 Phase 15 沿用上期读取 +1：`GET /carbon/prior-params`；2026-11-07 Phase 15 基准值只读端点 +1：`GET /carbon/benchmarks`） |
 | Services | 53 | 50 主包 + 3 ml/（2026-11-02 组件 1：QuotaAllocationService、IndustryBenchmarkService；2026-11-05 Phase 9 模板导入 +CarbonTemplateService；2026-11-06 Phase 11 上下文校验 +CopilotContextService；2026-11-06 Phase 12 新增 EmissionGapPlanService） |
 | Entities | 29 | 28 @Entity + BaseEntity（+IndustryBenchmark） |
 | Tables | 28 | 现存 28 张（曾创建 29 张，authenticator 在 V8 DROP 退场；+industry_benchmark） |
 | Repositories | 28 | `repository/*.java` 数（+IndustryBenchmarkRepository） |
 | Flyway 迁移 | V1-V30 | V3、V22 跳过（共 29 个版本；V23=单价口径注释，V24=信誉下市标记，V25=配额发放结构，V26=发电基准值种子，V27=报告周期唯一键，V28=碳币发放结构，V29=缺口抵扣字段，V29_1=证书编号唯一索引前的历史重号去重，V30=证书编号唯一索引与信誉事件复合索引） |
-| i18n 词条 | 2512 | zh-CN 与 en-US 严格镜像（`scripts/gates/i18n-verify.mjs` 实测；2026-11-04 Phase 8 交易详情页新增 tradeDetail ＋19、清理详情弹窗/链上快照 −6；2026-11-05 Phase 9 模板导入新增 carbonTemplate 命名空间 +28；2026-11-05 Phase 10 报告详情全页化新增 carbonReportDetail 命名空间 +74；2026-11-06 Phase 11 新增 `aiAssistant` 命名空间与两个菜单键；2026-11-06 Phase 12 闭环打通 +39（缺口卡、来源徽标、挂单建议区间等词条，实测 2486；2026-11-07 Phase 15 沿用上期新增 `priorSource` 命名空间 +26，实测 2512） |
+| i18n 词条 | 2573 | zh-CN 与 en-US 严格镜像（`scripts/gates/i18n-verify.mjs` 实测；2026-11-04 Phase 8 交易详情页新增 tradeDetail ＋19、清理详情弹窗/链上快照 −6；2026-11-05 Phase 9 模板导入新增 carbonTemplate 命名空间 +28；2026-11-05 Phase 10 报告详情全页化新增 carbonReportDetail 命名空间 +74；2026-11-06 Phase 11 新增 `aiAssistant` 命名空间与两个菜单键；2026-11-06 Phase 12 闭环打通 +39（缺口卡、来源徽标、挂单建议区间等词条，实测 2486；2026-11-07 Phase 15 沿用上期新增 `priorSource` 命名空间 +26，实测 2512；2026-11-07 Phase 15 参数分层新增 `derivation` 与 `paramLayer` 命名空间，实测 2573） |
 | 前端 API 模块 | 25 | `src/api/*.ts`（不含 request.ts 与 index.ts；2026-11-01 新增 tradeAudit / regulatoryFinding；2026-11-05 Phase 9 新增 carbonTemplate；2026-11-06 Phase 11 新增 `aiAssistant`） |
 | 枚举 | 10 | `enums/*.java`（含新增 AllocationStateEnum；`doc-verify.mjs` 的 expectEnums 已同步） |
 | 角色 | 4 | ENTERPRISE/REVIEWER/THIRD_PARTY/ADMIN |

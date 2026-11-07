@@ -1,0 +1,230 @@
+import { describe, it, expect } from 'vitest'
+import {
+  buildEmissionData,
+  FACTOR_SCALE,
+  BURN_COEFFICIENT,
+  FUEL_PREFIXES,
+  type MeasuredInputs,
+} from '../reportPayload'
+import { deriveCarbonContent, GB_TABLE1 } from '../gbTable1'
+import { fuelTableKey } from '../fuelDocParams'
+
+/**
+ * 量级参照值（与 CarbonFormulaCalculator.vue:442 同源）：
+ *
+ *   E = FC × NCV(kJ/kg) × 1e-6 × CC(tC/TJ) × OF × 44/12
+ *
+ * FC=1000, NCV=20908, C%=58.2 → CC = 27.8362（deriveCarbonContent 的 4 位小数返回值）
+ * OF=0.98 → E = 2091.3173754293 tCO₂，emission_factor = 2.0913173754
+ */
+const REF_CC = 27.8362
+const REF_EMISSION_FACTOR = 2.0913173754
+const REF_TOTAL = 2091.3173754293
+
+const referenceInputs: MeasuredInputs = {
+  rawCoalFc: 1000,
+  rawCoalNcv: 20908,
+  rawCoalCarbonPercent: 58.2,
+  purchasedElectricity: 42000,
+}
+
+const parse = (json: string) => JSON.parse(json) as {
+  scope1?: Array<{ name: string; activity_data: number; emission_factor: number }>
+  scope2?: Array<{ name: string; activity_data: number; emission_factor: number }>
+  desulf?: number
+  nationalStandardInputs?: Record<string, unknown>
+}
+
+describe('reportPayload.buildEmissionData（本期实测 → emissionData 的唯一构造器）', () => {
+  it('四个实测值产出可 JSON.parse 的载荷，顶层键与 EmissionDataMapper 逐字一致', () => {
+    const json = buildEmissionData(referenceInputs)
+    expect(json.length).toBeGreaterThan(0)
+
+    const root = parse(json)
+    // 顶层键必须是 scope1 / scope2 / desulf / nationalStandardInputs
+    expect(Object.keys(root).sort()).toEqual(['desulf', 'nationalStandardInputs', 'scope1', 'scope2'])
+
+    expect(Array.isArray(root.scope1)).toBe(true)
+    expect(root.scope1!.length).toBeGreaterThan(0)
+    expect(root.scope1![0]).toHaveProperty('name')
+    expect(root.scope1![0]).toHaveProperty('activity_data')
+    expect(root.scope1![0]).toHaveProperty('emission_factor')
+    expect(typeof root.nationalStandardInputs).toBe('object')
+    expect(root.nationalStandardInputs!.templateType).toBe('POWGEN_25')
+  })
+
+  it('量级自检：emission_factor ≈ 2.0913，activity × factor ≈ 2091.32（锁死 ÷1000 回归）', () => {
+    const root = parse(buildEmissionData(referenceInputs))
+    const row = root.scope1![0]
+
+    expect(row.emission_factor).toBeCloseTo(REF_EMISSION_FACTOR, 6)
+    // 换算系数若写成 ÷1000，因子会变成 2091.3173754（1000 倍），这条断言直接失败
+    expect(row.emission_factor).toBeLessThan(100)
+    expect(row.emission_factor).toBeCloseTo(2.0913, 3)
+    expect(row.activity_data).toBe(1000)
+    expect(row.activity_data * row.emission_factor).toBeCloseTo(REF_TOTAL, 0)
+    // 容差 0.05 的显式断言（保留 10 位小数后的实际误差远小于此）
+    expect(Math.abs(row.activity_data * row.emission_factor - 2091.32)).toBeLessThan(0.05)
+  })
+
+  it('换算系数常量本身必须是 1e-6（防被改成 1e-3）', () => {
+    expect(BURN_COEFFICIENT).toBe(1e-6)
+    expect(FACTOR_SCALE).toBe(10)
+  })
+
+  it('nationalStandardInputs 逐键断言：rawCoalCc 是 27.8362，不是 58.2、也不是 27.84', () => {
+    const inputs = parse(buildEmissionData(referenceInputs)).nationalStandardInputs!
+
+    expect(inputs.rawCoalFc).toBe(1000)
+    expect(inputs.rawCoalNcv).toBe(20908)
+    expect(inputs.rawCoalCc).toBe(REF_CC)
+    expect(inputs.rawCoalCc).not.toBe(58.2)
+    expect(inputs.rawCoalCc).not.toBe(27.84)
+    expect(inputs.rawCoalOf).toBe(0.98)
+    expect(inputs.purchasedElectricity).toBe(42000)
+    expect(inputs.electricityEmissionFactor).toBe(0.581)
+    expect(inputs.templateType).toBe('POWGEN_25')
+  })
+
+  it('CC 与 deriveCarbonContent 的返回值逐字一致（界面与载荷不得分裂）', () => {
+    expect(deriveCarbonContent(58.2, 20908)).toBe(REF_CC)
+    const inputs = parse(buildEmissionData(referenceInputs)).nationalStandardInputs!
+    expect(inputs.rawCoalCc).toBe(deriveCarbonContent(58.2, 20908))
+  })
+
+  it('scope2：净购入电力一行，因子取系统预置 0.5810', () => {
+    const root = parse(buildEmissionData(referenceInputs))
+    expect(root.scope2).toHaveLength(1)
+    expect(root.scope2![0].name).toBe('净购入电力')
+    expect(root.scope2![0].activity_data).toBe(42000)
+    expect(root.scope2![0].emission_factor).toBe(0.581)
+  })
+
+  it('desulf 写 0（本期实测层不含脱硫剂消耗，不猜）', () => {
+    expect(parse(buildEmissionData(referenceInputs)).desulf).toBe(0)
+  })
+
+  it('多煤种不遗漏：原煤 1000 + 型煤 500 → scope1 恰两行，因子都在 (0,100)', () => {
+    const root = parse(
+      buildEmissionData({
+        rawCoalFc: 1000,
+        rawCoalNcv: 20908,
+        rawCoalCarbonPercent: 58.2,
+        briquetteFc: 500,
+        briquetteNcv: 17000,
+        briquetteCarbonPercent: 23.9,
+      }),
+    )
+
+    expect(root.scope1).toHaveLength(2)
+    expect(root.scope1!.map((r) => r.name)).toEqual(['原煤', '型煤'])
+    for (const row of root.scope1!) {
+      expect(row.emission_factor).toBeGreaterThan(0)
+      expect(row.emission_factor).toBeLessThan(100)
+    }
+    // 型煤自己的 CC 由 23.9 / 17000 推导，不复用原煤的 27.8362
+    const inputs = root.nationalStandardInputs!
+    expect(inputs.briquetteCc).toBe(deriveCarbonContent(23.9, 17000))
+    expect(inputs.briquetteCc).not.toBe(inputs.rawCoalCc)
+  })
+
+  it.each(FUEL_PREFIXES)('只填 %s 时 scope1 有且仅有该煤种一行（非原煤不静默丢失）', (prefix) => {
+    const json = buildEmissionData({
+      [`${prefix}Fc`]: 100,
+      [`${prefix}Ncv`]: 20000,
+      [`${prefix}CarbonPercent`]: 50,
+    } as MeasuredInputs)
+
+    const root = parse(json)
+    expect(root.scope1).toHaveLength(1)
+    expect(root.scope1![0].activity_data).toBe(100)
+    expect(root.scope1![0].name).not.toBe('')
+    expect(root.nationalStandardInputs![`${prefix}Fc`]).toBe(100)
+  })
+
+  it('OF 查表键归一：五个煤种单独填写时 <prefix>Of 都等于 0.98（不是 undefined）', () => {
+    for (const prefix of FUEL_PREFIXES) {
+      const inputs = parse(
+        buildEmissionData({
+          [`${prefix}Fc`]: 100,
+          [`${prefix}Ncv`]: 20000,
+          [`${prefix}CarbonPercent`]: 50,
+        } as MeasuredInputs),
+      ).nationalStandardInputs!
+
+      // GB_TABLE1 没有 cleanedCoal/otherWashedCoal/briquette/otherCoal 四行；
+      // 未归一时 resolveOxidationRate 会返回 {value: null}，这里的键就会缺失
+      expect(inputs[`${prefix}Of`]).toBe(0.98)
+      expect(Object.prototype.hasOwnProperty.call(inputs, `${prefix}Of`)).toBe(true)
+    }
+  })
+
+  it('fuelTableKey 把五个界面小节全部归一到 rawCoal（归一逻辑的唯一来源）', () => {
+    for (const prefix of FUEL_PREFIXES) {
+      expect(fuelTableKey(prefix)).toBe('rawCoal')
+    }
+    expect(GB_TABLE1.rawCoal.oxidationRate).toBe(0.98)
+    // 四个非原煤煤种确实不在表 1 里——这正是必须归一的原因
+    expect(GB_TABLE1.cleanedCoal).toBeUndefined()
+    expect(GB_TABLE1.briquette).toBeUndefined()
+  })
+
+  it('四个实测值只填两个时仍返回合法 JSON，缺失键不写 0 / null', () => {
+    const json = buildEmissionData({ rawCoalNcv: 20908, rawCoalCarbonPercent: 58.2 })
+    expect(json.length).toBeGreaterThan(0)
+
+    const root = parse(json)
+    const inputs = root.nationalStandardInputs!
+    // 缺消耗量：Cc 仍可推出，但 scope1 不写行（不编造因子）
+    expect(inputs.rawCoalNcv).toBe(20908)
+    expect(inputs.rawCoalCc).toBe(REF_CC)
+    expect(Object.prototype.hasOwnProperty.call(inputs, 'rawCoalFc')).toBe(false)
+    expect(root.scope1).toBeUndefined()
+
+    const raw = JSON.parse(json.normalize())
+    const flat = JSON.stringify(raw)
+    // 不得出现 null 或 0 占位
+    expect(flat).not.toContain('null')
+    expect(raw.nationalStandardInputs.rawCoalFc).toBeUndefined()
+  })
+
+  it('全部为空时返回空字符串（validateEmissionData 据此报「请填写排放数据」）', () => {
+    expect(buildEmissionData({})).toBe('')
+    expect(buildEmissionData({ rawCoalFc: null, rawCoalNcv: null })).toBe('')
+    // 0 / NaN 不算「填了消耗量」以外的东西，但 0 会被写入 nationalStandardInputs
+    // （0 是合法消耗量，「本期无消耗」由界面的二态选择负责，不靠这里静默丢弃）
+  })
+
+  it('每个煤种的碳氧化率都可被灰渣实测覆盖（0 < ashOf <= 1）', () => {
+    const root = parse(
+      buildEmissionData({
+        rawCoalFc: 1000,
+        rawCoalNcv: 20908,
+        rawCoalCarbonPercent: 58.2,
+        rawCoalAshOf: 0.96,
+      }),
+    )
+    expect(root.nationalStandardInputs!.rawCoalOf).toBe(0.96)
+  })
+
+  it('非法数值（NaN / Infinity）按未填处理，不污染载荷', () => {
+    const json = buildEmissionData({
+      rawCoalFc: Number.NaN,
+      rawCoalNcv: Number.POSITIVE_INFINITY,
+      rawCoalCarbonPercent: Number.NaN,
+    })
+    // 三个字段全部非法 → 该煤种视为未填，因而无可写内容
+    expect(json).toBe('')
+
+    // 只坏掉一部分时：坏值不进载荷，好值照常进入
+    const partial = buildEmissionData({
+      rawCoalFc: Number.NaN,
+      rawCoalNcv: 20908,
+      rawCoalCarbonPercent: 58.2,
+    })
+    const root = parse(partial)
+    expect(Object.prototype.hasOwnProperty.call(root.nationalStandardInputs!, 'rawCoalFc')).toBe(false)
+    expect(root.nationalStandardInputs!.rawCoalNcv).toBe(20908)
+    expect(partial).not.toContain('NaN')
+  })
+})
