@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -47,6 +48,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -1333,6 +1335,153 @@ class DoubleAuctionServiceTest {
         // 重复撤销不得二次解冻（否则同一笔冻结资产会被退回两次）
         verify(auctionOrderRepository, never()).save(any());
         verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+    }
+
+    // ==================== 改单（D-02：原子「撤旧 + 挂新」） ====================
+
+    @Test
+    @DisplayName("amendOrder-改价改量成功：先解冻旧单剩余额，再按新参数冻结")
+    void testAmendOrderSuccessBuy() {
+        AuctionOrder oldBuy = AuctionOrder.builder()
+                .orderNo("B099").userId(1L).direction(1)
+                .quantity(new BigDecimal("100.00")).price(new BigDecimal("50.00"))
+                .matchedQuantity(BigDecimal.ZERO)
+                .status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        oldBuy.setId(99L);
+
+        AuctionOrderRequest amend = new AuctionOrderRequest();
+        amend.setDirection(1);
+        amend.setQuantity(new BigDecimal("60.00"));
+        amend.setPrice(new BigDecimal("55.00"));
+
+        when(auctionOrderRepository.findById(99L)).thenReturn(Optional.of(oldBuy));
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonCoinService.getOrCreateAccount(1L)).thenReturn(CarbonCoinAccountResponse.builder()
+                .userId(1L)
+                .balance(new BigDecimal("10000.00"))
+                .status(1)
+                .build());
+        // 两次 save：第一次是撤旧（已有 id 99），第二次是新挂单（无 id，回填 100）
+        when(auctionOrderRepository.save(any(AuctionOrder.class))).thenAnswer(invocation -> {
+            AuctionOrder order = invocation.getArgument(0);
+            if (order.getId() == null) {
+                order.setId(100L);
+            }
+            return order;
+        });
+
+        AuctionOrderResponse response = doubleAuctionService.amendOrder(currentUser, 99L, amend);
+
+        assertNotNull(response);
+        assertEquals(1, response.getDirection());
+        assertEquals(new BigDecimal("60.00"), response.getQuantity());
+        assertEquals(new BigDecimal("55.00"), response.getPrice());
+        // 旧单被真正置为已撤销（新单是另一条记录，不是原地改写）
+        assertEquals(AuctionOrderStatusEnum.CANCELLED.getCode(), oldBuy.getStatus());
+
+        // 旧单解冻 100 × 50 = 5000.00；新单冻结 60 × 55 = 3300.00
+        verify(carbonCoinService).unfreezeBalance(eq(1L), eq(new BigDecimal("5000.00")));
+        verify(carbonCoinService).freezeBalance(eq(1L), eq(new BigDecimal("3300.00")));
+
+        // 顺序即资金正确性：冻结前的余额检查必须看到解冻后的可用余额
+        InOrder inOrder = inOrder(carbonCoinService);
+        inOrder.verify(carbonCoinService).unfreezeBalance(eq(1L), eq(new BigDecimal("5000.00")));
+        inOrder.verify(carbonCoinService).freezeBalance(eq(1L), eq(new BigDecimal("3300.00")));
+    }
+
+    @Test
+    @DisplayName("amendOrder-卖单改量成功：解冻与冻结都按剩余量计")
+    void testAmendOrderSuccessSell() {
+        AuctionOrder oldSell = AuctionOrder.builder()
+                .orderNo("S099").userId(1L).direction(2)
+                .quantity(new BigDecimal("100.00")).price(new BigDecimal("50.00"))
+                .matchedQuantity(new BigDecimal("30.00"))
+                .status(AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode())
+                .build();
+        oldSell.setId(99L);
+
+        AuctionOrderRequest amend = new AuctionOrderRequest();
+        amend.setDirection(2);
+        amend.setQuantity(new BigDecimal("70.00"));
+        amend.setPrice(new BigDecimal("60.00"));
+
+        when(auctionOrderRepository.findById(99L)).thenReturn(Optional.of(oldSell));
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(auctionOrderRepository.save(any(AuctionOrder.class))).thenAnswer(invocation -> {
+            AuctionOrder order = invocation.getArgument(0);
+            if (order.getId() == null) {
+                order.setId(100L);
+            }
+            return order;
+        });
+
+        AuctionOrderResponse response = doubleAuctionService.amendOrder(currentUser, 99L, amend);
+
+        assertNotNull(response);
+        assertEquals(2, response.getDirection());
+        // 旧单剩余 100 - 30 = 70 解冻；新单挂 70，冻结 70 —— 口径一致，不含已成交部分
+        verify(carbonCoinService).unfreezeBalance(eq(1L), eq(new BigDecimal("70.00")));
+        verify(carbonCoinService).freezeBalance(eq(1L), eq(new BigDecimal("70.00")));
+        assertEquals(AuctionOrderStatusEnum.CANCELLED.getCode(), oldSell.getStatus());
+    }
+
+    @Test
+    @DisplayName("amendOrder-方向变更被拒且零写入、零资产变动")
+    void testAmendOrderRejectsDirectionChange() {
+        AuctionOrder oldBuy = AuctionOrder.builder()
+                .orderNo("B099").userId(1L).direction(1)
+                .quantity(new BigDecimal("100.00")).price(new BigDecimal("50.00"))
+                .matchedQuantity(BigDecimal.ZERO)
+                .status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        oldBuy.setId(99L);
+
+        AuctionOrderRequest amend = new AuctionOrderRequest();
+        amend.setDirection(2); // 试图把买单改成卖单
+        amend.setQuantity(new BigDecimal("60.00"));
+        amend.setPrice(new BigDecimal("55.00"));
+
+        when(auctionOrderRepository.findById(99L)).thenReturn(Optional.of(oldBuy));
+
+        TradeException ex = assertThrows(TradeException.class, () ->
+                doubleAuctionService.amendOrder(currentUser, 99L, amend));
+
+        assertEquals(ErrorCode.PARAM_ERROR, ex.getCode());
+        assertTrue(ex.getMessage().contains("改单不允许变更买卖方向"));
+        // 方向守卫在任何资产变动之前：既不解冻、也不落库
+        verify(auctionOrderRepository, never()).save(any());
+        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("amendOrder-新价触发限价拒绝时，失败发生在解冻之前")
+    void testAmendOrderPropagatesRecreateFailure() {
+        AuctionOrder oldBuy = AuctionOrder.builder()
+                .orderNo("B099").userId(1L).direction(1)
+                .quantity(new BigDecimal("100.00")).price(new BigDecimal("50.00"))
+                .matchedQuantity(BigDecimal.ZERO)
+                .status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        oldBuy.setId(99L);
+
+        AuctionOrderRequest amend = new AuctionOrderRequest();
+        amend.setDirection(1);
+        amend.setQuantity(new BigDecimal("60.00"));
+        amend.setPrice(new BigDecimal("999999.00"));
+
+        when(auctionOrderRepository.findById(99L)).thenReturn(Optional.of(oldBuy));
+        org.mockito.Mockito.doThrow(new com.oaiss.chain.exception.BusinessException(3007, "价格超出平台限价"))
+                .when(priceLimitService).validate(any(), any());
+
+        assertThrows(com.oaiss.chain.exception.BusinessException.class, () ->
+                doubleAuctionService.amendOrder(currentUser, 99L, amend));
+
+        // 真实回滚由 @Transactional 提供；纯 Mockito 环境没有事务代理，撤旧本身不会回滚。
+        // 因此本用例锁定的是更早、更强的不变量：限价失败发生在任何解冻之前，
+        // 旧单的冻结资产在失败路径上根本没被碰过。
+        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+        verify(auctionOrderRepository, never()).save(any());
     }
 
     // ==================== 信誉分交易闸门 ====================

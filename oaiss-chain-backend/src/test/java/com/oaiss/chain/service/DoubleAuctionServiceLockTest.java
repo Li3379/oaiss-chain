@@ -1,6 +1,7 @@
 package com.oaiss.chain.service;
 
 import com.oaiss.chain.annotation.DistributedLock;
+import com.oaiss.chain.dto.AuctionOrderRequest;
 import com.oaiss.chain.security.JwtUserDetails;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -136,5 +137,84 @@ class DoubleAuctionServiceLockTest {
         assertThat(matchingLock.expireTime())
                 .as("executeMatching lease is the reference value")
                 .isEqualTo(30);
+    }
+
+    // ==================== 13-03：改单与撤单、撮合同一锁域（D-02 / T-13-12 / T-13-13） ====================
+
+    /**
+     * 改单的原子性由「同一把锁 + 同一事务」共同保证。锁键必须与撮合逐字相同：
+     * 若改单退回到 {@code auction:order:{userId}} 域，撮合仍可在改单事务执行中
+     * 读到旧单并扣划冻结资产，重新引入 13-01 修掉的竞态。
+     */
+    @Test
+    @DisplayName("amendOrder的锁键必须与executeMatching逐字相等（同一锁域）")
+    void amendOrderShouldHoldMatchingLock() throws NoSuchMethodException {
+        // When
+        Method amendMethod = DoubleAuctionService.class.getMethod(
+                "amendOrder", JwtUserDetails.class, Long.class, AuctionOrderRequest.class);
+        Method matchingMethod = DoubleAuctionService.class.getMethod("executeMatching");
+        DistributedLock amendLock = amendMethod.getAnnotation(DistributedLock.class);
+        DistributedLock matchingLock = matchingMethod.getAnnotation(DistributedLock.class);
+
+        // Then - 与撮合注解比较，而非硬编码字面量：任一改键都会让断言失败
+        assertThat(amendLock).isNotNull();
+        assertThat(matchingLock).isNotNull();
+        assertThat(amendLock.key())
+                .as("amendOrder must share the matching lock domain")
+                .isEqualTo(matchingLock.key());
+    }
+
+    @Test
+    @DisplayName("amendOrder锁必须快速失败（waitTime=0）且与撮合同租期（expireTime=30）")
+    void amendOrderLockMustBeFailFast() throws NoSuchMethodException {
+        // When
+        Method amendMethod = DoubleAuctionService.class.getMethod(
+                "amendOrder", JwtUserDetails.class, Long.class, AuctionOrderRequest.class);
+        DistributedLock amendLock = amendMethod.getAnnotation(DistributedLock.class);
+
+        // Then
+        assertThat(amendLock).isNotNull();
+        assertThat(amendLock.waitTime())
+                .as("amendOrder must fail fast while matching holds the lock (1009 OPERATION_IN_PROGRESS)")
+                .isEqualTo(0);
+        assertThat(amendLock.expireTime())
+                .as("amendOrder lease must match the matching lease")
+                .isEqualTo(30);
+    }
+
+    /**
+     * 结构证据：原子「撤旧+挂新」依赖 {@code amendOrder} 自己的事务边界。
+     * 一旦注解缺失，两步就变成两个独立提交，失败时会留下「已撤销未重挂」的半成品状态。
+     */
+    @Test
+    @DisplayName("amendOrder必须带@Transactional（原子「撤旧+挂新」的结构证据）")
+    void amendOrderShouldBeTransactional() throws NoSuchMethodException {
+        // When
+        Method amendMethod = DoubleAuctionService.class.getMethod(
+                "amendOrder", JwtUserDetails.class, Long.class, AuctionOrderRequest.class);
+
+        // Then
+        assertThat(amendMethod.getAnnotation(
+                org.springframework.transaction.annotation.Transactional.class))
+                .as("amendOrder must be @Transactional so cancel-old and place-new commit or roll back together")
+                .isNotNull();
+    }
+
+    @Test
+    @DisplayName("cancelOrder与amendOrder共用同一锁键")
+    void cancelOrderAndAmendOrderShareTheSameLockKey() throws NoSuchMethodException {
+        // When
+        Method cancelMethod = DoubleAuctionService.class.getMethod("cancelOrder", JwtUserDetails.class, Long.class);
+        Method amendMethod = DoubleAuctionService.class.getMethod(
+                "amendOrder", JwtUserDetails.class, Long.class, AuctionOrderRequest.class);
+        DistributedLock cancelLock = cancelMethod.getAnnotation(DistributedLock.class);
+        DistributedLock amendLock = amendMethod.getAnnotation(DistributedLock.class);
+
+        // Then
+        assertThat(cancelLock).isNotNull();
+        assertThat(amendLock).isNotNull();
+        assertThat(amendLock.key())
+                .as("cancel and amend must serialise against each other and against matching")
+                .isEqualTo(cancelLock.key());
     }
 }

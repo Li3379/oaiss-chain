@@ -100,10 +100,25 @@ public class DoubleAuctionService {
 
     /**
      * 提交买入挂单
+     *
+     * <p>方法体已抽到 {@link #doPlaceBuy}：public 入口只负责持有 {@code @DistributedLock}
+     * 与 {@code @Transactional}，业务逻辑由私有核心承担，供 {@link #amendOrder} 在同一事务内复用。
      */
     @DistributedLock(key = "'auction:order:' + #currentUser.userId", expireTime = 10)
     @Transactional
     public AuctionOrderResponse placeBuyOrder(JwtUserDetails currentUser, AuctionOrderRequest request) {
+        return doPlaceBuy(currentUser, request);
+    }
+
+    /**
+     * 买入挂单核心（四道闸门 + 冻结 + 落库）。
+     *
+     * <p>由 public {@link #placeBuyOrder} 与 {@link #amendOrder} 共用；
+     * {@code amendOrder} 已持有 {@code auction:matching} 锁与事务，因此这里不再需要自己的锁
+     * ——这正是把方法体抽出来的原因：若改为 {@code this.placeBuyOrder(...)} 自调用，
+     * 两个注解都会因绕过 Spring 代理而静默失效。
+     */
+    private AuctionOrderResponse doPlaceBuy(JwtUserDetails currentUser, AuctionOrderRequest request) {
         validateOrderRequest(request);
 
         Enterprise buyerEnterprise = enterpriseRepository.findByUserId(currentUser.getUserId())
@@ -148,10 +163,22 @@ public class DoubleAuctionService {
 
     /**
      * 提交卖出挂单
+     *
+     * <p>方法体已抽到 {@link #doPlaceSell}，理由同 {@link #placeBuyOrder}。
      */
     @DistributedLock(key = "'auction:order:' + #currentUser.userId", expireTime = 10)
     @Transactional
     public AuctionOrderResponse placeSellOrder(JwtUserDetails currentUser, AuctionOrderRequest request) {
+        return doPlaceSell(currentUser, request);
+    }
+
+    /**
+     * 卖出挂单核心（四道闸门 + 冻结 + 落库）。
+     *
+     * <p>由 public {@link #placeSellOrder} 与 {@link #amendOrder} 共用；
+     * 锁与事务由调用它的 public 入口持有——禁止类内以 {@code this.placeSellOrder(...)} 复用。
+     */
+    private AuctionOrderResponse doPlaceSell(JwtUserDetails currentUser, AuctionOrderRequest request) {
         validateOrderRequest(request);
 
         Enterprise enterprise = enterpriseRepository.findByUserId(currentUser.getUserId())
@@ -748,6 +775,26 @@ public class DoubleAuctionService {
     public AuctionOrderResponse cancelOrder(JwtUserDetails currentUser, Long orderId) {
         AuctionOrder order = auctionOrderRepository.findById(orderId)
                 .orElseThrow(() -> new TradeException(ErrorCode.TRADE_NOT_FOUND, "拍卖挂单不存在: " + orderId));
+        return doCancel(order, currentUser);
+    }
+
+    /**
+     * 撤单核心（所有权 → 状态闸门 → 解冻 → 置 CANCELLED → 落库）。
+     *
+     * <p>由 public {@link #cancelOrder} 与 {@link #amendOrder} 共用。两个 public 入口
+     * **各自**持有 {@code auction:matching} 锁与事务；禁止在类内以
+     * {@code this.cancelOrder(...)} 方式复用——自调用绕过 Spring 代理，
+     * {@code @DistributedLock} 与 {@code @Transactional} 都会静默失效。
+     *
+     * <p>这也是解冻口径的唯一实现：复制一份出来意味着两份会漂移的解冻逻辑，
+     * 而解冻口径直接决定资金账对不对。
+     *
+     * @param order       已查出的挂单实体（调用方负责 404 判定）
+     * @param currentUser 当前登录用户，用于所有权校验与解冻归属
+     * @return 置为 CANCELLED 后的挂单响应
+     */
+    private AuctionOrderResponse doCancel(AuctionOrder order, JwtUserDetails currentUser) {
+        Long orderId = order.getId();
 
         if (!order.getUserId().equals(currentUser.getUserId())) {
             throw new TradeException(ErrorCode.PERMISSION_DENIED, "无权撤销他人的挂单");
@@ -781,6 +828,62 @@ public class DoubleAuctionService {
         log.info("Auction order cancelled: orderId={}, user={}, direction={}, unfreezeQty={}",
                 orderId, currentUser.getUsername(), order.getDirection(), unmatchedQty);
         return toOrderResponse(order);
+    }
+
+    /**
+     * 改单：原子地「撤销旧单 + 按新价格/新数量重挂新单」（D-02）。
+     *
+     * <p>四条契约：
+     * <ol>
+     *   <li><b>原子性来自本方法的 {@code @Transactional}</b>：任一步失败（方向守卫、限价、
+     *       准入/信誉闸门、余额不足）都会让整笔操作回滚——旧单不会真的被撤销，
+     *       新单也不会真的挂出，绝不留下「已撤销但没重挂」的半成品状态。</li>
+     *   <li><b>解冻先于冻结</b>：第 4 步 {@code doCancel} 先解冻旧单剩余冻结额，
+     *       第 5 步 {@code doPlace*} 再按新参数冻结，因此余额检查看到的是解冻后的可用余额。</li>
+     *   <li><b>禁止两条错误路径</b>：不得由 Controller 连调撤单+挂单两个端点（两个 HTTP 请求
+     *       = 两个事务）；不得类内 {@code this.cancelOrder(...)} / {@code this.placeBuyOrder(...)}
+     *       自调用（绕过 Spring 代理，锁与事务注解全部静默失效）。</li>
+     *   <li><b>不原地改记录</b>：新单号由 {@link #generateOrderNo} 生成，与旧单无关联，
+     *       避免冻结额与挂单参数出现中间态。</li>
+     * </ol>
+     *
+     * <p>业务校验全部复用挂单路径（{@link #validateOrderRequest} 的限价与正数校验、
+     * {@link #doPlaceBuy}/{@link #doPlaceSell} 的准入证书 + 信誉分 + 反向挂单自成交 + 冻结），
+     * 不新增平行校验——两处真相源必然漂移。
+     *
+     * @param currentUser 当前登录用户（所有权在 {@link #doCancel} 内校验）
+     * @param orderId     待修改的挂单 ID
+     * @param request     新参数；direction 必须与旧单一致（改价/改量，不改向）
+     * @return 新挂出的挂单响应（旧单已置 CANCELLED）
+     */
+    @DistributedLock(key = "'auction:matching'", expireTime = 30, waitTime = 0)
+    @Transactional
+    public AuctionOrderResponse amendOrder(JwtUserDetails currentUser, Long orderId, AuctionOrderRequest request) {
+        AuctionOrder order = auctionOrderRepository.findById(orderId)
+                .orElseThrow(() -> new TradeException(ErrorCode.TRADE_NOT_FOUND, "拍卖挂单不存在: " + orderId));
+
+        // 方向守卫（D-02 只授权改价/改量）。
+        // 允许改方向会同时触发两个问题：反向自成交闸门要按新方向重查，
+        // 且「刚撤的旧单算不算活跃反向挂单」的语义会变得纠缠不清。
+        // 换向请走「先撤单再重新挂单」两步，语义明确且各自有独立审计。
+        // 此步只读，失败时零资产变动、零写入。
+        if (request == null || request.getDirection() == null
+                || !request.getDirection().equals(order.getDirection())) {
+            throw new TradeException(ErrorCode.PARAM_ERROR,
+                    "改单不允许变更买卖方向：方向变更等于另一笔挂单，请撤销后重新下单");
+        }
+
+        // 新参数的限价与正数校验必须在任何资产变动之前（与挂单入口同一条约束）。
+        // 若先解冻再因超限价被拒，用户会看到一次无意义的资产解锁/重锁。
+        validateOrderRequest(request);
+
+        // 步骤 4：撤旧——所有权、状态闸门、解冻、置 CANCELLED 全在 doCancel 内；
+        // 非本人或状态不可撤时在此抛出，此前（步骤 2-3）零资产变动。
+        doCancel(order, currentUser);
+
+        // 步骤 5：挂新——用已校验一致的旧单方向分派，复用全部四道闸门与冻结顺序。
+        // 因方向不变，反向自成交闸门查的是另一方向，刚被置 CANCELLED 的旧单不可能被误判为冲突。
+        return order.getDirection() == 1 ? doPlaceBuy(currentUser, request) : doPlaceSell(currentUser, request);
     }
 
     /**
