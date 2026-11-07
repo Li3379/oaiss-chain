@@ -732,8 +732,18 @@ public class DoubleAuctionService {
 
     /**
      * 撤销挂单（将未成交的冻结资产 100% 解冻原路退回）
+     *
+     * <p><b>2026-11-06 变更</b>：撤单与撮合共用 {@code auction:matching} 锁域。
+     * 修复前撤单的锁键是 {@code auction:order:{userId}}，与撮合的 {@code auction:matching}
+     * 不同域、互不阻塞——撮合读到 PENDING 挂单后，撤单线程可并发解冻并将其置为
+     * CANCELLED，撮合继续执行 deductFrozenBalance，导致资产错账或整轮撮合回滚。
+     *
+     * <p>{@code waitTime = 0} 表示撮合进行中发起撤单会快速失败并返回 1009
+     * 「操作正在处理中」，这是<b>预期行为</b>，前端提示用户稍后重试即可
+     * （撮合每 30 秒一轮，见 application.yml 的
+     * {@code app.auction.auto-matching.interval-ms}）。
      */
-    @DistributedLock(key = "'auction:order:' + #currentUser.userId", expireTime = 10)
+    @DistributedLock(key = "'auction:matching'", expireTime = 30, waitTime = 0)
     @Transactional
     public AuctionOrderResponse cancelOrder(JwtUserDetails currentUser, Long orderId) {
         AuctionOrder order = auctionOrderRepository.findById(orderId)
