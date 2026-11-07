@@ -834,6 +834,59 @@ class CarbonServiceTest {
                 () -> carbonService.listMyReports(currentUser, null, null, null, 1, 10));
     }
 
+    /**
+     * 落库路径上的量级门禁（T-15-26 / T-15-27 的服务层证据）。
+     *
+     * <p>{@code createReport} → {@code parseEmissionTotals} → {@code EmissionDataValidator.validateAndParse}
+     * 是表单/JSON 进库的唯一路径。这里构造一份「原煤低位发热量把 GJ/t 当 kJ/kg 填」
+     * （20.908 而非 20908）的载荷，断言请求被拒且一条记录都没落库。</p>
+     *
+     * <p>只断言异常类型是不够的：本计划的交付物之一是「报错可诊断」，
+     * 所以消息里的中文参数名与实际值必须一并断言。</p>
+     */
+    @Test
+    @DisplayName("create report rejects out-of-magnitude coal NCV (rawCoalNcv=20.908 填成 GJ/t 口径)")
+    void testCreateReportRejectsOutOfMagnitudeCoalNcv() throws Exception {
+        String emissionJson = "{\"scope1\":[],\"nationalStandardInputs\":{\"rawCoalNcv\":20.908}}";
+        reportRequest.setEmissionData(emissionJson);
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(objectMapper.readTree(emissionJson))
+                .thenReturn(new ObjectMapper().readTree(emissionJson));
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> carbonService.createReport(currentUser, reportRequest));
+
+        assertTrue(ex.getMessage().contains("原煤低位发热量"),
+                "报错须定位到具体参数，实际: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("20.908"),
+                "报错须含实际值，实际: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("5000") && ex.getMessage().contains("40000"),
+                "报错须给出国标口径窗口，实际: " + ex.getMessage());
+        verify(carbonReportRepository, never()).save(any(CarbonReport.class));
+    }
+
+    /**
+     * 同一门禁的合法侧：合规国标口径载荷必须能正常建单。
+     *
+     * <p>与上一条成对存在——只测「拒绝」无法区分「校验生效」与「校验把所有人都拒了」。</p>
+     */
+    @Test
+    @DisplayName("create report accepts in-range national standard coal parameters (20908 / 27.84)")
+    void testCreateReportAcceptsInRangeNationalStandardInputs() throws Exception {
+        String emissionJson = "{\"scope1\":[],\"nationalStandardInputs\":"
+                + "{\"rawCoalNcv\":20908,\"rawCoalCc\":27.84}}";
+        reportRequest.setEmissionData(emissionJson);
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(objectMapper.readTree(emissionJson))
+                .thenReturn(new ObjectMapper().readTree(emissionJson));
+        when(carbonReportRepository.save(any(CarbonReport.class))).thenReturn(testReport);
+
+        CarbonReportResponse response = carbonService.createReport(currentUser, reportRequest);
+
+        assertNotNull(response);
+        verify(carbonReportRepository, times(1)).save(any(CarbonReport.class));
+    }
+
     @Test
     @DisplayName("get report with enterprise and reviewer names resolved")
     void testGetReportWithEnterpriseAndReviewer() {
