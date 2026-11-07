@@ -2417,25 +2417,7 @@ export default {
     empty: '未填写排放数据',
   },
   structuredForm: {
-    modeStructured: '按项目填写（推荐）',
-    modeJson: '高级：直接填 JSON',
-    scope1Title: '范围一 · 自己烧的燃料',
-    scope2Title: '范围二 · 买的电和热',
-    scope3Title: '范围三 · 上下游间接',
-    colName: '名称（可选）',
-    colActivity: '活动数据',
-    colFactor: '排放因子',
-    addRow: '添加一行',
-    removeRow: '删除',
-    subtotal: '小计',
-    totalLabel: '预计总排放',
-    emptyScope: '还没有数据，点「添加一行」开始',
-    namePlaceholder: '如：燃煤 / 外购电',
-    needRow: '请至少为任一范围填写一行有效数据',
-    negativeNotAllowed: '活动数据和排放因子不能为负数',
     jsonHint: 'JSON 需包含 scope1 / scope2 / scope3 数组，每项含 activity_data 与 emission_factor',
-    generatedFromStructured: '已根据上方填写内容自动生成',
-    factorTip: '排放因子可查行业标准或历史报告（例如燃煤约 2.5 tCO2/t）。',
   },
   pageHints: {
     chainOps: '链上账本像刻在石头上的记录，改不了也删不掉。这里只做两件事：核对本地记录和链上事实对不对得上；把一直没成功上链的消息重新投递一次。',
@@ -2508,19 +2490,6 @@ export default {
     factorTooLow: "排放因子选用偏低",
     missingInvoices: "缺少能源台账发票",
     periodConflict: "核算周期与台账冲突"
-  },
-  presetEmissions: {
-    quickSelect: "常用排放源推荐",
-    coalAnthracite: "无烟煤 (建议因子 2.77)",
-    coalBituminous: "烟煤 (建议因子 2.49)",
-    gasoline: "汽油 (建议因子 2.98)",
-    diesel: "柴油 (建议因子 3.10)",
-    naturalGas: "天然气 (建议因子 2.16)",
-    gridEast: "华东区域电网电力 (建议因子 0.70)",
-    gridNorth: "华北区域电网电力 (建议因子 0.88)",
-    gridNational: "全国平均电网电力 (建议因子 0.58)",
-    commute: "员工常规通勤 (建议因子 0.15)",
-    flightEconomy: "经济舱差旅飞行 (建议因子 0.11)"
   },
   submitConfirm: {
     dialogTitle: "企业碳报告加密送审确认",
@@ -2688,6 +2657,7 @@ export default {
     },
     presetActionToMeasured: '改为本期实测',
     presetActionApplied: '已按本期实测',
+    jsonDirectHint: '主路径是上方「本期实测」+「专业推导」；这里的 JSON 仅供批量核对与调试，正常填报不需要打开',
     jsonDirty: {
       manuallyEdited: '实测层已变更，点击重新生成',
       regenerate: '重新生成',
@@ -2719,6 +2689,15 @@ export default {
       of: 'DL/T 5142-2002：灰渣含碳量测定，用于反推碳氧化率',
       table1: 'GB/T 32150-2015 表 1',
     },
+  },
+  /* 报告核算口径（Phase 15 / REQ-P-10 / 判据 7）：只读、如实、不兜底 */
+  reportMethod: {
+    standardForm: '国标参数法',
+    standardTemplate: '国标模板参数法',
+    unlabeled: '未标注口径',
+    readonlyHint: '口径由系统按填数来源自动标注，不可手填',
+    legacyNote: '该报告创建于口径标识规范之前，原始内容：{raw}',
+    legacyEmpty: '无',
   },
   admissionBanner: {
     titleNone: '尚未签发准入证书',

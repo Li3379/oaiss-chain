@@ -69,6 +69,49 @@ Vue 组件 → api/*.ts (Axios) → request.ts 拦截器(JWT注入, pageNum→pa
 - **分支**: 禁止直推 `main`，一个任务 = 一个分支 = 一个 worktree；并发作业见 `docs/开发手册/多Agent协作-Git契约.md`
 - **版本**: `CHANGELOG.md` 为版本号唯一事实源，`pom.xml` / `package.json` 跟随，由 `scripts/gates/version-verify.mjs` 强制
 
+### 6.1 碳核算填报口径（Phase 15 / REQ-P-10 / 判据 5 & 7）
+
+口径（`CarbonReport.calculationMethod`）**由系统按填数来源写入，用户不可手填**。
+它曾经是一个 free-text textarea，于是任何报告都能自称「国标核算」；详情页又用
+`|| 'GB/T 32150'` 兜底，让空口径被包装成国标核算。两处叠加构成对审核员的虚假陈述。
+
+**三条填报路径各写入什么口径**
+
+| 路径 | 界面位置 | 写入的 `calculationMethod` |
+|------|---------|---------------------------|
+| 折叠表单（主路径） | 弹窗内六层参数 + 实测层 | `METHOD_CODE.STANDARD_FORM` = `GB/T 32150-2015 国标参数法` |
+| 模板导入 | 排放数据区顶部「导出/导入」按钮对 | 后端 `suggestedMeta.calculationMethod` 原样落库（带「（导入）」后缀）；为空时落 `METHOD_CODE.STANDARD_TEMPLATE` |
+| 裸 JSON | 「高级：JSON」折叠组（默认不展开） | 不写口径：手改 JSON 时保留原值，不冒充任何方法 |
+
+三列估算器（`排放源 × 活动 × 因子`）已整体删除（D-15-08）。它的默认因子无逐条出处、
+与国标口径永远对不上，却曾经是「推荐」且默认选中的路径。
+
+**界面只读 + 如实反解**
+
+- 填报弹窗：`config/reportMethod.ts` 的 `methodLabel()` 反解为只读 `el-tag`，旁挂 ⓘ 说明；
+  原 textarea（`data-testid="create-method"`）已删除。
+- 详情页：原来的 `report.calculationMethod || 'GB/T 32150'` 已替换为 `methodLabel(...)`。
+  空值或未知自由文本一律显示 `reportMethod.unlabeled`（「未标注口径」），
+  并在下方附注原始内容（空则「无」），**不改写、不美化**。
+
+**`methodLabel` 的白名单为什么必须含两种「（导入）」字符串**
+
+`CarbonTemplateService.java:332-334` 在模板导入路径写入的是：
+
+- `GB/T 32150-2015 发电企业25参数国标公式（导入）`
+- `GB/T 32150-2015 电网企业9参数国标公式（导入）`
+
+这是 Phase 9/10 已入库的存量导入报告的**真实**口径值。白名单必须逐字包含它们
+（注意「25参数」「9参数」之间没有空格、后缀是全角括号），否则那些报告会被标成
+「未标注口径」。识别必须是**显式白名单 + 精确匹配**：`startsWith('GB/T')` 之类的
+前缀模糊匹配会把任意自称国标的自由文本也认成国标口径——那正是判据 7 要禁止的伪造。
+
+**存量报告如何处理**
+
+只读兼容，不做迁移、不做数据清洗：详情页与审核页仍完整展示其原始内容；
+编辑态回填时**不覆盖**其 `calculationMethod`（T-15-51）。失去的只有图形化重建通道——
+编辑态仍以 JSON 文本区原样回填，用户可继续手工修改载荷字符串。
+
 ## 7. 文档体系（活文档索引）
 
 > 开发时只读**活文档**（`docs/` 分类目录）。历史取证与截图归档在 `docs/证据归档/` 与
@@ -180,7 +223,7 @@ bash ./scripts/stability-baseline.sh
 | Tables | 28 | 现存 28 张（曾创建 29 张，authenticator 在 V8 DROP 退场；+industry_benchmark） |
 | Repositories | 28 | `repository/*.java` 数（+IndustryBenchmarkRepository） |
 | Flyway 迁移 | V1-V30 | V3、V22 跳过（共 29 个版本；V23=单价口径注释，V24=信誉下市标记，V25=配额发放结构，V26=发电基准值种子，V27=报告周期唯一键，V28=碳币发放结构，V29=缺口抵扣字段，V29_1=证书编号唯一索引前的历史重号去重，V30=证书编号唯一索引与信誉事件复合索引） |
-| i18n 词条 | 2573 | zh-CN 与 en-US 严格镜像（`scripts/gates/i18n-verify.mjs` 实测；2026-11-04 Phase 8 交易详情页新增 tradeDetail ＋19、清理详情弹窗/链上快照 −6；2026-11-05 Phase 9 模板导入新增 carbonTemplate 命名空间 +28；2026-11-05 Phase 10 报告详情全页化新增 carbonReportDetail 命名空间 +74；2026-11-06 Phase 11 新增 `aiAssistant` 命名空间与两个菜单键；2026-11-06 Phase 12 闭环打通 +39（缺口卡、来源徽标、挂单建议区间等词条，实测 2486；2026-11-07 Phase 15 沿用上期新增 `priorSource` 命名空间 +26，实测 2512；2026-11-07 Phase 15 参数分层新增 `derivation` 与 `paramLayer` 命名空间，实测 2573） |
+| i18n 词条 | 2551 | zh-CN 与 en-US 严格镜像（`scripts/gates/i18n-verify.mjs` 实测；2026-11-04 Phase 8 交易详情页新增 tradeDetail ＋19、清理详情弹窗/链上快照 −6；2026-11-05 Phase 9 模板导入新增 carbonTemplate 命名空间 +28；2026-11-05 Phase 10 报告详情全页化新增 carbonReportDetail 命名空间 +74；2026-11-06 Phase 11 新增 `aiAssistant` 命名空间与两个菜单键；2026-11-06 Phase 12 闭环打通 +39；2026-11-07 Phase 15 沿用上期新增 `priorSource` 命名空间 +26，实测 2512；2026-11-07 Phase 15 参数分层新增 `derivation` 与 `paramLayer` 命名空间，实测 2573；2026-11-07 Phase 15 填报路径收敛：删除三列估算器专属 `structuredForm.*` 18 项与 `presetEmissions.*` 11 项（−29），新增 `paramLayer.jsonDirectHint` 1 项与 `reportMethod.*` 6 项（+7），实测 2551） |
 | 前端 API 模块 | 25 | `src/api/*.ts`（不含 request.ts 与 index.ts；2026-11-01 新增 tradeAudit / regulatoryFinding；2026-11-05 Phase 9 新增 carbonTemplate；2026-11-06 Phase 11 新增 `aiAssistant`） |
 | 枚举 | 10 | `enums/*.java`（含新增 AllocationStateEnum；`doc-verify.mjs` 的 expectEnums 已同步） |
 | 角色 | 4 | ENTERPRISE/REVIEWER/THIRD_PARTY/ADMIN |

@@ -328,4 +328,74 @@ describe('CarbonReportDetail.vue', () => {
 
     wrapper.unmount()
   })
+
+  /* ==================== 报告口径如实反解（REQ-P-10 / 判据 7） ==================== */
+
+  describe('核算口径不得兜底伪造（REQ-P-10 / 判据 7 / T-15-50）', () => {
+    it('存量自由文本口径原样展示其反解结果，不被改写成别的说法', async () => {
+      // fixture 里的存量口径是 'GB/T 32150'（不在白名单）→ 如实显示「未标注口径」
+      // 并附注原始内容，绝不包装成国标核算。
+      vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
+
+      const wrapper = mountDetail()
+      await flush()
+
+      const cell = wrapper.find('[data-testid="detail-calculation-method"]')
+      expect(cell.exists()).toBe(true)
+      expect(cell.text()).toBe('未标注口径')
+
+      // 原始内容如实附注（不改写）
+      const note = wrapper.find('[data-testid="detail-method-legacy-note"]')
+      expect(note.exists()).toBe(true)
+      expect(note.text()).toContain('GB/T 32150')
+
+      wrapper.unmount()
+    })
+
+    it('calculationMethod 为空时不兜底成国标核算，渲染「未标注口径」且全文不含裸标准名', async () => {
+      vi.mocked(getReport).mockResolvedValueOnce({
+        ...mockReport,
+        calculationMethod: '',
+      } as never)
+
+      const wrapper = mountDetail()
+      await flush()
+
+      expect(wrapper.text()).toContain('未标注口径')
+      // 这条断言写在测试里而不是对生产源码做内容 grep（见计划 #429 的说明）
+      expect(wrapper.text()).not.toContain('GB/T 32150')
+
+      // 空值时附注写「无」而不是空白
+      const note = wrapper.find('[data-testid="detail-method-legacy-note"]')
+      expect(note.exists()).toBe(true)
+      expect(note.text()).toContain('无')
+
+      wrapper.unmount()
+    })
+
+    it('system 写入的两种口径都能正确反解（表单=国标参数法 / 导入=国标模板参数法）', async () => {
+      for (const [raw, expected] of [
+        ['GB/T 32150-2015 国标参数法', '国标参数法'],
+        ['GB/T 32150-2015 国标模板参数法', '国标模板参数法'],
+        // Phase 9/10 存量导入报告的真实落库值（CarbonTemplateService:332-334）
+        ['GB/T 32150-2015 发电企业25参数国标公式（导入）', '国标模板参数法'],
+        ['GB/T 32150-2015 电网企业9参数国标公式（导入）', '国标模板参数法'],
+      ] as const) {
+        vi.mocked(getReport).mockResolvedValueOnce({
+          ...mockReport,
+          calculationMethod: raw,
+        } as never)
+
+        const wrapper = mountDetail()
+        await flush()
+
+        const cell = wrapper.find('[data-testid="detail-calculation-method"]')
+        expect(cell.text()).toBe(expected)
+        // 已知口径不再附注「未标注」说明
+        expect(wrapper.find('[data-testid="detail-method-legacy-note"]').exists()).toBe(false)
+
+        wrapper.unmount()
+      }
+    })
+  })
 })

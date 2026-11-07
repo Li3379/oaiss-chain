@@ -387,12 +387,15 @@ const applyReviseQuery = async () => {
 onMounted(async () => {
   await fetchData()
   await applyReviseQuery()
+  // 由 15-05 删除：计算器并入后该键不再被写入
+  // （本计划刻意保留这段：15-04 恒早于 15-05，此刻 CarbonFormulaCalculator.vue 仍存在，
+  //  写「若计算器不存在则删除」的分支永远是死代码。删除责任显式移交 15-05 Task 2。）
   const cachedDraft = localStorage.getItem('oaiss_prefilled_carbon_draft')
   if (cachedDraft) {
     try {
       const parsed = JSON.parse(cachedDraft)
       localStorage.removeItem('oaiss_prefilled_carbon_draft')
-      // 草稿消费路径在 15-04 计算器退场时一并删除；本任务只把它原样转交表单
+      // 草稿原样转交给表单（表单内部按 JSON 原样回填，不做结构化重建）
       openAddDialog(parsed)
       ElMessage.success(t('carbonUpload.prefillLoadedTip'))
     } catch {

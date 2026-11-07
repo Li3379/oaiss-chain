@@ -38,6 +38,7 @@ import PageHeader, { type PageHeaderAction } from '../../components/pen/PageHead
 import DataPanel from '../../components/pen/DataPanel.vue'
 import StatusTag from '../../components/StatusTag.vue'
 import EmissionDataPanel from '../../components/EmissionDataPanel.vue'
+import { methodLabel, isUnlabeledMethod } from '../../config/reportMethod'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -48,6 +49,15 @@ const loading = ref(false)
 const report = ref<CarbonReportResponse | null>(null)
 const exportingExcel = ref(false)
 const downloadingAttachment = ref('')
+
+/**
+ * 口径展示（REQ-P-10 / 判据 7）。
+ *
+ * 存量报告可能带自由文本口径或空值：空/未知一律显示「未标注口径」，
+ * 并把原始文本附注出来——既不改写，也不包装成国标核算。
+ */
+const methodUnlabeled = computed(() => isUnlabeledMethod(report.value?.calculationMethod))
+const legacyMethodRaw = computed(() => (report.value?.calculationMethod || '').trim())
 
 /** 解析国标参数输入 */
 interface NationalStandardInputs {
@@ -421,7 +431,14 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
               {{ formatDateTime(report.createdAt) }}
             </el-descriptions-item>
             <el-descriptions-item :label="t('carbonReportDetail.calculationMethod')" :span="2">
-              {{ report.calculationMethod || 'GB/T 32150' }}
+              <!--
+                REQ-P-10 / 判据 7 / T-15-50：口径如实反解，**不得**再兜底成国标标准名。
+                空值或未知自由文本一律显示「未标注口径」，下方附注原始内容（不改写）。
+              -->
+              <span data-testid="detail-calculation-method">{{ methodLabel(report.calculationMethod) }}</span>
+              <p v-if="methodUnlabeled" class="method-legacy-note" data-testid="detail-method-legacy-note">
+                {{ t('reportMethod.legacyNote', { raw: legacyMethodRaw || t('reportMethod.legacyEmpty') }) }}
+              </p>
             </el-descriptions-item>
 
             <!-- 配额发放状态展示：审核通过或核发后呈现 -->
@@ -779,6 +796,15 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
 
 .detail-body {
   padding: var(--space-4) var(--space-4);
+}
+
+/* 存量口径附注：小字、不抢主信息，但必须可读 */
+.method-legacy-note {
+  margin: var(--space-1) 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  word-break: break-all;
 }
 
 .metrics-grid {

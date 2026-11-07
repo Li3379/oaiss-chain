@@ -269,6 +269,11 @@ type ComponentVm = {
   syncEmissionData: () => void
   regenerateEmissionData: () => void
   jsonManuallyEdited: boolean
+  // 口径（系统写入 + 只读反解）
+  methodLabel: (raw: string | null | undefined) => string
+  rawMethodText: string
+  showLegacyRaw: boolean
+  METHOD_CODE: Record<string, string>
 }
 
 const vmOf = (wrapper: ReturnType<typeof mountForm>) => wrapper.vm as unknown as ComponentVm
@@ -298,66 +303,86 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
     wrapper.unmount()
   })
 
-  it('结构化填写排放数据：自动生成 JSON 与合计（ELI5 改造回归）', async () => {
+  it('收敛后：三列估算是器已移除，JSON 文本区是唯一直接编辑入口（判据 5 / D-15-08）', async () => {
     const wrapper = mountForm()
     await flushPromises()
 
     const dialog = wrapper.find('.el-dialog')
     expect(dialog.exists()).toBe(true)
-    expect(dialog.find('[data-testid="structured-emission"]').exists()).toBe(true)
+    // 三列估算容器与默认选中项都不存在
+    expect(dialog.find('[data-testid="structured-emission"]').exists()).toBe(false)
+    expect(dialog.find('[data-testid="structured-total"]').exists()).toBe(false)
+    expect(dialog.html()).not.toContain('按项目填写')
 
-    // 填写范围一一行：100 t x 2.5 = 250
-    //
-    // 不能用 findAll('.el-input-number')[0]/[1] 定位——组件 1 在表单里新增了
-    // 「发电量」输入框（同样是 el-input-number），会把索引挤位。
-    // 改为在排放编辑器内部按索引找，与该区域之外的字段解耦。
-    const emissionEditor = dialog.find('[data-testid="structured-emission"]')
-    const numbers = emissionEditor.findAll('.el-input-number')
-    expect(numbers.length).toBeGreaterThanOrEqual(2)
-    await numbers[0].setValue('100')
-    await numbers[1].setValue('2.5')
+    // JSON 文本区（高级组内）是唯一直接编辑入口
+    expect(dialog.find('[data-testid="create-emission"]').exists()).toBe(true)
+    // 顶部模板导出/导入按钮仍是唯一批量入口
+    expect(dialog.find('[data-testid="template-export"]').exists()).toBe(true)
+    expect(dialog.find('[data-testid="template-import"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('实测层填数后自动生成 JSON 载荷（reportPayload 是唯一构造器）', async () => {
+    const wrapper = mountForm()
     await flushPromises()
 
-    expect(dialog.find('[data-testid="structured-total"]').text()).toContain('250')
+    const vm = vmOf(wrapper)
+    vm.formModel.title = '2026-Q1 报告'
+    vm.formModel.accountingPeriod = '2026-Q1'
+    vm.measuredFuels.rawCoal.state = 'on'
+    vm.measuredFuels.rawCoal.fc = 1000
+    vm.measuredFuels.rawCoal.carbonPercent = 58.2
+    vm.measuredFuels.rawCoal.ncv = 20908
+    vm.purchasedElectricity = 42000
+    await flushPromises()
+    await wrapper.vm.$nextTick()
 
-    // 提交仍走既有契约 createReport({ emissionData: 结构化生成的 JSON })
-    const dialogCreate = dialog.findAll('button').filter((btn) => btn.text() === '创建')[0]
-    await dialogCreate.trigger('click')
+    // 载荷由 buildEmissionData 生成，含国标模板形状（不是三列估算形状）
+    const parsed = JSON.parse(vm.formModel.emissionData as string) as {
+      scope1: Array<{ name: string; activity_data: number; emission_factor: number }>
+      nationalStandardInputs: Record<string, unknown>
+    }
+    expect(Array.isArray(parsed.scope1)).toBe(true)
+    expect(parsed.scope1.length).toBeGreaterThan(0)
+    expect(parsed.scope1[0]).toHaveProperty('name')
+    expect(parsed.nationalStandardInputs.templateType).toBe('POWGEN_25')
+    wrapper.unmount()
+  })
+
+  it('提交只走 createReport({ emissionData: 实测层生成的 JSON })', async () => {
+    vi.mocked(createReport).mockResolvedValueOnce({ id: 88 } as never)
+    const wrapper = mountForm()
+    await flushPromises()
+
+    const vm = vmOf(wrapper)
+    vm.formModel.title = 'R1'
+    vm.formModel.accountingPeriod = '2026-Q1'
+    vm.measuredFuels.rawCoal.state = 'on'
+    vm.measuredFuels.rawCoal.fc = 100
+    vm.measuredFuels.rawCoal.carbonPercent = 50
+    vm.measuredFuels.rawCoal.ncv = 20000
+    await flushPromises()
+
+    await vm.onSubmitForm()
     await flushPromises()
 
     expect(createReport).toHaveBeenCalled()
     const payload = vi.mocked(createReport).mock.calls[0][0] as { emissionData: string }
     const parsed = JSON.parse(payload.emissionData)
-    expect(parsed.scope1).toEqual([{ activity_data: 100, emission_factor: 2.5 }])
-    wrapper.unmount()
-  })
-
-  it('切换到高级模式：JSON 文本框可直接填写', async () => {
-    const wrapper = mountForm()
-    await flushPromises()
-
-    // 默认结构化模式
-    expect(wrapper.find('[data-testid="structured-emission"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="create-emission"]').exists()).toBe(false)
-
-    // 切到 JSON 模式 → 出现高级文本框
-    await wrapper.find('.mode-json').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="create-emission"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="structured-emission"]').exists()).toBe(false)
+    expect(parsed.nationalStandardInputs).toBeDefined()
     wrapper.unmount()
   })
 
   describe('模板驱动填报入口（D-02 / D-08）', () => {
-    it('两个按钮与既有结构化编辑器并存', async () => {
+    it('两个按钮与高级 JSON 入口并存（三列估算已移除）', async () => {
       const wrapper = mountForm()
       await flushPromises()
 
       expect(wrapper.find('[data-testid="template-export"]').exists()).toBe(true)
       expect(wrapper.find('[data-testid="template-import"]').exists()).toBe(true)
-      // D-08 是并存不是替换：既有编辑器一个不少
-      expect(wrapper.find('[data-testid="structured-emission"]').exists()).toBe(true)
+      // 判据 5：路径收敛为「折叠表单 / 模板导入 / 裸 JSON」，三列估算不存在
+      expect(wrapper.find('[data-testid="structured-emission"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="create-emission"]').exists()).toBe(true)
       wrapper.unmount()
     })
 
@@ -560,11 +585,11 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
   })
 
   describe('拆分后的组件契约', () => {
-    it('15 个既有 data-testid 全部保留（e2e 与单测锚点）', async () => {
+    it('既有 data-testid 全部保留（e2e 与单测锚点），create-method 已随口径只读化移除', async () => {
       const wrapper = mountForm()
       await flushPromises()
 
-      // 弹窗内可见的 11 个 + 导入预览弹窗打开后才渲染的 4 个
+      // 弹窗内可见的锚点（三列估算的 structured-emission 已删除，换为 json-emission-editor）
       for (const id of [
         'create-period-year',
         'create-period-quarter',
@@ -573,16 +598,16 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
         'create-title',
         'template-export',
         'template-import',
-        'structured-emission',
+        'json-emission-editor',
+        'create-emission',
         'create-attachments',
+        'calc-method-readonly',
       ]) {
         expect(wrapper.find(`[data-testid="${id}"]`).exists()).toBe(true)
       }
-      // JSON 模式下的文本区
-      await wrapper.find('.mode-json').trigger('click')
-      await flushPromises()
-      expect(wrapper.find('[data-testid="create-emission"]').exists()).toBe(true)
-      expect(wrapper.find('[data-testid="create-method"]').exists()).toBe(true)
+      // 口径输入框已删除，只剩只读标签
+      expect(wrapper.find('[data-testid="create-method"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="calc-method-tag"]').exists()).toBe(true)
 
       // 导入预览弹窗的 4 个锚点
       vi.mocked(importTemplate).mockResolvedValueOnce({
@@ -590,8 +615,6 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
         netElectricityNegative: true,
         truncated: true,
       } as never)
-      await wrapper.find('.mode-structured').trigger('click')
-      await flushPromises()
       const vm = vmOf(wrapper)
       await vm.onImportFile(new File(['x'], 'a.xlsx'))
       await flushPromises()
@@ -647,8 +670,9 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
       expect(vm.formModel.title).toBe('缓存的草稿')
       expect(vm.formModel.accountingPeriod).toBe('2024-Q2')
       expect(vm.formModel.emissionData).toBe('{"scope1":[]}')
-      // 草稿带 emissionData 时切到 JSON 模式，避免被结构化三列模型改写
+      // 草稿带 emissionData 时原样回填 JSON 文本区，实测层不得覆盖它
       expect(wrapper.find('[data-testid="create-emission"]').exists()).toBe(true)
+      expect(vm.jsonManuallyEdited).toBe(true)
       wrapper.unmount()
     })
 
@@ -1573,6 +1597,136 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
       expect(names).toContain('型煤')
       // 型煤的 OF 经 fuelTableKey 归一后为 0.98，不是 undefined
       expect(parsed.nationalStandardInputs.briquetteOf).toBe(0.98)
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 报告口径由系统写入、界面只读（REQ-P-10 / 判据 7） ==================== */
+
+  describe('核算口径系统写入 + 只读展示（REQ-P-10 / 判据 7 / T-15-50 / T-15-51）', () => {
+    it('METHOD_CODE 三项都短于后端 100 字符列约束', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const codes = vmOf(wrapper).METHOD_CODE
+      for (const value of Object.values(codes)) {
+        expect(value.length).toBeLessThan(100)
+      }
+      wrapper.unmount()
+    })
+
+    it('创建态填数后 calculationMethod === METHOD_CODE.STANDARD_FORM', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.formModel.calculationMethod).toBe('')
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.fc = 100
+      vm.measuredFuels.rawCoal.carbonPercent = 50
+      vm.measuredFuels.rawCoal.ncv = 20000
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      expect(vm.formModel.calculationMethod).toBe(vm.METHOD_CODE.STANDARD_FORM)
+      wrapper.unmount()
+    })
+
+    it('导入确认后 calculationMethod 等于预览体给出的值（后端带「（导入）」的既有口径）', async () => {
+      vi.mocked(importTemplate).mockResolvedValueOnce(validPreview as never)
+      vi.mocked(createReport).mockResolvedValueOnce({ id: 61 } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      await vm.onImportFile(new File(['x'], 'a.xlsx'))
+      await flushPromises()
+      await vm.onConfirmImport()
+      await flushPromises()
+
+      expect(vm.formModel.calculationMethod).toBe(validPreview.suggestedMeta.calculationMethod)
+      const payload = vi.mocked(createReport).mock.calls[0][0] as { calculationMethod?: string }
+      expect(payload.calculationMethod).toBe(validPreview.suggestedMeta.calculationMethod)
+      wrapper.unmount()
+    })
+
+    it('导入预览体没有口径时落 STANDARD_TEMPLATE，不回落到国标标准名', async () => {
+      vi.mocked(importTemplate).mockResolvedValueOnce({
+        ...validPreview,
+        suggestedMeta: { ...validPreview.suggestedMeta, calculationMethod: null },
+      } as never)
+      vi.mocked(createReport).mockResolvedValueOnce({ id: 62 } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      await vm.onImportFile(new File(['x'], 'a.xlsx'))
+      await flushPromises()
+      await vm.onConfirmImport()
+      await flushPromises()
+
+      expect(vm.formModel.calculationMethod).toBe(vm.METHOD_CODE.STANDARD_TEMPLATE)
+      expect(vm.formModel.calculationMethod).not.toBe('GB/T 32150')
+      wrapper.unmount()
+    })
+
+    it('编辑态回填自由文本口径时不被覆盖（T-15-51）', async () => {
+      const wrapper = mountForm({
+        mode: 'edit',
+        reportId: 7,
+        initial: {
+          id: 7,
+          title: '存量报告',
+          accountingPeriod: '2024-Q4',
+          reportType: 1,
+          calculationMethod: '按老板要求估的',
+          emissionData: '{"scope1":[{"activity_data":10,"emission_factor":2}]}',
+        },
+      })
+      await flushPromises()
+
+      const vm = vmOf(wrapper)
+      // 原文保留，不改写、不补成国标口径
+      expect(vm.formModel.calculationMethod).toBe('按老板要求估的')
+      // 只读标签如实说「未标注口径」，原始内容附注出来
+      expect(vm.methodLabel(vm.formModel.calculationMethod as string)).toBe('未标注口径')
+      expect(vm.showLegacyRaw).toBe(true)
+      expect(vm.rawMethodText).toBe('按老板要求估的')
+      wrapper.unmount()
+    })
+
+    it('表单不再渲染 data-testid="create-method" 的 textarea（口径不可手填）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="create-method"]').exists()).toBe(false)
+      // 只剩只读标签
+      expect(wrapper.find('[data-testid="calc-method-readonly"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="calc-method-tag"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('表单里的口径标签对空值显示「未标注口径」而不是国标核算', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      const tag = wrapper.find('[data-testid="calc-method-tag"]')
+      expect(tag.text()).toBe('未标注口径')
+      // 附注原文为「无」
+      const raw = wrapper.find('[data-testid="calc-method-raw"]')
+      expect(raw.exists()).toBe(true)
+      expect(raw.text()).toContain('无')
+      wrapper.unmount()
+    })
+
+    it('口径反解覆盖后端两种真实导入字符串（Phase 9/10 存量不被误标）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.methodLabel('GB/T 32150-2015 发电企业25参数国标公式（导入）')).toBe('国标模板参数法')
+      expect(vm.methodLabel('GB/T 32150-2015 电网企业9参数国标公式（导入）')).toBe('国标模板参数法')
       wrapper.unmount()
     })
   })

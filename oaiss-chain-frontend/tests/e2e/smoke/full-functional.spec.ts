@@ -946,7 +946,7 @@ test.describe('OAISS CHAIN frontend full functional matrix', () => {
         scope2: [{ activity_data: '2', emission_factor: '1' }],
         scope3: [{ activity_data: '0', emission_factor: '1' }],
       }))
-      await dialog.locator('[data-testid="create-method"] textarea').fill('automated UI create')
+      // 口径已由系统按来源写入（REQ-P-10），表单不再有可填写的口径输入框
       await dialog.locator('.el-dialog__footer .el-button--primary').click()
       const toastText = await waitForAnyToast(page, 6000)
       await waitForDialogToClose(page, dialog, 8000).catch(() => undefined)

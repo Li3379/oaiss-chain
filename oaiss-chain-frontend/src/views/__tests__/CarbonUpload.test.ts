@@ -496,6 +496,38 @@ describe('CarbonUpload.vue（列表与送审编排）', () => {
     wrapper.unmount()
     localStorage.clear()
   })
+
+  /**
+   * 判据 5 的可执行回归锚（15-04 Task 3）。
+   *
+   * 四条填报路径已收敛为：折叠表单（主）/ 模板导入 / 裸 JSON（高级）。
+   * 三列估算器整体删除后，这条测试防止它被「重新加回来」——
+   * 一旦有人恢复 radio 或三列区块，这里立刻变红。
+   */
+  it('填报路径收敛：无「按项目填写」、无三列估算、模板导出/导入仍在', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    await vmOf(wrapper).openAddDialog()
+    await flushPromises()
+
+    const dialog = wrapper.find('.el-dialog')
+    expect(dialog.exists()).toBe(true)
+
+    // 1. 不出现「按项目填写（推荐）」这个默认选中项
+    expect(dialog.text()).not.toContain('按项目填写')
+    // 2. 三列估算容器不存在
+    expect(wrapper.find('[data-testid="structured-emission"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="structured-total"]').exists()).toBe(false)
+    // 3. 顶部模板导出/导入按钮仍是唯一批量入口
+    expect(wrapper.find('[data-testid="template-export"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="template-import"]').exists()).toBe(true)
+    // 4. JSON 文本区是高级组内唯一直接编辑入口
+    expect(wrapper.find('[data-testid="create-emission"]').exists()).toBe(true)
+
+    wrapper.unmount()
+    localStorage.clear()
+  })
 })
 
 /**

@@ -67,6 +67,11 @@ import {
   type FuelPrefix,
   type MeasuredInputs,
 } from '../../config/reportPayload'
+import {
+  METHOD_CODE,
+  isUnlabeledMethod,
+  methodLabel,
+} from '../../config/reportMethod'
 
 const props = withDefaults(
   defineProps<{
@@ -368,11 +373,7 @@ function togglePresetOverride(key: SystemPresetKey) {
   if (key === 'gridEmissionFactor') electricityEmissionFactorOverride.value = null
 }
 
-/* ==================== 排放数据：结构化填写（15-04 前的旧编辑器，本计划保留） ==================== */
-type EmissionRow = { name: string; activity: number | null; factor: number | null }
-type ScopeKey = 'scope1' | 'scope2' | 'scope3'
-
-const emissionMode = ref<'structured' | 'json'>('structured')
+/* ==================== 排放数据：JSON 单一载体（15-04 收敛） ==================== */
 
 /**
  * JSON 文本区是否被用户手工编辑过。
@@ -382,85 +383,15 @@ const emissionMode = ref<'structured' | 'json'>('structured')
  */
 const jsonManuallyEdited = ref(false)
 
-function emptyScopeRows(): EmissionRow[] {
-  return [{ name: '', activity: null, factor: null }]
-}
-
-const structuredScopes = reactive<Record<ScopeKey, EmissionRow[]>>({
-  scope1: emptyScopeRows(),
-  scope2: emptyScopeRows(),
-  scope3: emptyScopeRows(),
-})
-
-const scopeMeta = computed(() => [
-  { key: 'scope1' as ScopeKey, title: t('structuredForm.scope1Title'), tip: 'scope1' },
-  { key: 'scope2' as ScopeKey, title: t('structuredForm.scope2Title'), tip: 'scope2' },
-  { key: 'scope3' as ScopeKey, title: t('structuredForm.scope3Title'), tip: 'scope3' },
-])
-
-function addRow(scope: ScopeKey) {
-  structuredScopes[scope].push({ name: '', activity: null, factor: null })
-}
-
-function removeRow(scope: ScopeKey, index: number) {
-  structuredScopes[scope].splice(index, 1)
-}
-
-const validRows = (rows: EmissionRow[]) =>
-  rows.filter(
-    (row) =>
-      typeof row.activity === 'number' &&
-      typeof row.factor === 'number' &&
-      row.activity >= 0 &&
-      row.factor >= 0,
-  )
-
-const scopeSubtotal = (rows: EmissionRow[]) =>
-  validRows(rows).reduce((sum, row) => sum + (row.activity as number) * (row.factor as number), 0)
-
-const structuredRowCount = computed(() =>
-  scopeMeta.value.reduce((sum, scope) => sum + validRows(structuredScopes[scope.key]).length, 0),
-)
-
-const grandTotal = computed(() =>
-  scopeMeta.value.reduce((sum, scope) => sum + scopeSubtotal(structuredScopes[scope.key]), 0),
-)
-
-function formatEmissionNumber(value: number): string {
-  return value.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
-}
-
 /**
- * 旧的三列估算器（`排放源 × 活动 × 因子`）。
+ * emissionData 的唯一写入点（15-04 收敛后只剩两条来源）。
  *
- * 15-04 会删除它；本计划保留是为了让「路径收敛」那一步独立可回滚。
- * 实测层一旦有值，实测层优先（见 `syncEmissionData`）。
- */
-function buildEmissionJson(): string {
-  const payload: Record<string, Array<Record<string, unknown>>> = {}
-  for (const scope of scopeMeta.value) {
-    const rows = validRows(structuredScopes[scope.key]).map((row) => {
-      const item: Record<string, unknown> = {
-        activity_data: row.activity,
-        emission_factor: row.factor,
-      }
-      const name = row.name.trim()
-      if (name) item.name = name
-      return item
-    })
-    if (rows.length > 0) payload[scope.key] = rows
-  }
-  return Object.keys(payload).length > 0 ? JSON.stringify(payload, null, 2) : ''
-}
-
-/**
- * emissionData 的唯一写入点。
- *
- * 优先级（高 → 低）：
+ * 来源优先级（高 → 低）：
  *   1. 用户手工编辑过 JSON → 不覆盖（由 `jsonManuallyEdited` 保护）
- *   2. 本期实测层有值 → `buildEmissionData`（本阶段的地基）
- *   3. 旧三列估算器（15-04 前保留）
- *   4. 空串（`validateEmissionData` 据此报「请填写排放数据」）
+ *   2. 本期实测层有值 → `buildEmissionData`（本阶段唯一构造器）
+ *
+ * 三列「排放源 × 活动 × 因子」估算器已按 D-15-08 整体删除，
+ * 因此不再存在第三条来源；模板导入走 `onConfirmImport` 直接写载荷。
  *
  * 全部为空时写空串而不是 `{}`：空对象会让校验器的「非空」判断通过，
  * 产生一份零排放草稿。
@@ -471,16 +402,21 @@ function syncEmissionData() {
   const fromMeasured = buildEmissionData(currentMeasuredInputs())
   if (fromMeasured) {
     formModel.emissionData = fromMeasured
-    return
-  }
-
-  if (emissionMode.value === 'structured') {
-    formModel.emissionData = buildEmissionJson()
+    // 口径由来源写入（REQ-P-10）：本期实测层一旦产出载荷，口径就是国标参数法。
+    // 编辑态若用户没动实测层，上面的 jsonManuallyEdited 守卫已提前 return，
+    // 存量口径（可能是自由文本）不会被覆盖（T-15-51）。
+    formModel.calculationMethod = METHOD_CODE.STANDARD_FORM
     return
   }
 
   formModel.emissionData = ''
 }
+
+/** 存量口径原文（未标注时详情/表单要如实展示，不改写） */
+const rawMethodText = computed(() => (formModel.calculationMethod || '').trim())
+
+/** 口径是否未标注——未标注时附注原始内容，避免「看起来像国标」 */
+const showLegacyRaw = computed(() => isUnlabeledMethod(formModel.calculationMethod))
 
 /** 用户点「重新生成」时强制用实测层覆盖已手改的 JSON */
 function regenerateEmissionData() {
@@ -492,14 +428,6 @@ function regenerateEmissionData() {
 function onEmissionDataManualInput() {
   jsonManuallyEdited.value = true
 }
-
-watch(
-  () => JSON.stringify(structuredScopes),
-  () => {
-    if (emissionMode.value === 'structured') syncEmissionData()
-  },
-  { immediate: true },
-)
 
 /**
  * 实测层接线：四个实测值 + 各煤种字段变化 → 重算 emissionData。
@@ -524,13 +452,6 @@ watch(
   { immediate: true },
 )
 
-function resetStructuredScopes() {
-  structuredScopes.scope1 = emptyScopeRows()
-  structuredScopes.scope2 = emptyScopeRows()
-  structuredScopes.scope3 = emptyScopeRows()
-  formModel.emissionData = ''
-}
-
 /** 重置实测层：换周期 / 关弹窗后必须清空，避免上一周期的值粘在新周期上 */
 function resetMeasuredLayer() {
   for (const prefix of FUEL_PREFIXES) Object.assign(measuredFuels[prefix], emptyMeasuredFuel())
@@ -544,34 +465,9 @@ function resetMeasuredLayer() {
   jsonManuallyEdited.value = false
 }
 
-// 常见排放源国家推荐因子下拉预设
-const presetSources = computed<Record<string, Array<{ name: string; factor: number; unit: string }>>>(() => ({
-  scope1: [
-    { name: t('presetEmissions.coalAnthracite'), factor: 2.77, unit: 'tCO2/t' },
-    { name: t('presetEmissions.coalBituminous'), factor: 2.49, unit: 'tCO2/t' },
-    { name: t('presetEmissions.naturalGas'), factor: 2.16, unit: 'tCO2/万m³' },
-    { name: t('presetEmissions.gasoline'), factor: 2.98, unit: 'tCO2/t' },
-    { name: t('presetEmissions.diesel'), factor: 3.10, unit: 'tCO2/t' },
-  ],
-  scope2: [
-    { name: t('presetEmissions.gridEast'), factor: 0.70, unit: 'tCO2/MWh' },
-    { name: t('presetEmissions.gridNorth'), factor: 0.88, unit: 'tCO2/MWh' },
-    { name: t('presetEmissions.gridNational'), factor: 0.58, unit: 'tCO2/MWh' },
-  ],
-  scope3: [
-    { name: t('presetEmissions.commute'), factor: 0.15, unit: 'tCO2/人次' },
-    { name: t('presetEmissions.flightEconomy'), factor: 0.11, unit: 'tCO2/千人公里' },
-  ],
-}))
-
-function onSelectPreset(scopeKey: 'scope1' | 'scope2' | 'scope3', index: number, presetName: string) {
-  const list = presetSources.value[scopeKey] || []
-  const match = list.find((p) => p.name === presetName)
-  if (match && structuredScopes[scopeKey][index]) {
-    structuredScopes[scopeKey][index].name = match.name
-    structuredScopes[scopeKey][index].factor = match.factor
-  }
-}
+// 常见排放源「推荐因子」下拉已按 D-15-08 随三列估算器一并删除：
+// 那些因子没有逐条出处，与国标口径永远对不上，保留下拉等于把无来源的数
+// 伪装成国标参数。
 
 /* ---------- 附件：真实文件上传与 SHA-256 存证指纹计算 ---------- */
 // objectName 是 MinIO 对象的真实主键，审核端凭它换取预签名链接；
@@ -727,7 +623,11 @@ function parseAccountingPeriod(value: string | undefined): { year: number | null
  *
  * emissionData 原样来自预览体，落库复用既有 POST /carbon/reports；
  * 服务端会重跑 EmissionDataValidator，预览与落库因此不可能分裂。
- * 不把结果反填 structuredScopes —— 国标 25 参不是「排放源 × 活动 × 因子」三列模型。
+ * 三列估算器已删除，导入结果只作为 JSON 载荷原样保存。
+ *
+ * **口径由来源写入**（REQ-P-10）：优先用后端给的 `suggestedMeta.calculationMethod`
+ * （带「（导入）」后缀的既有落库值，`methodLabel` 能精确识别）；
+ * 该值为空时落 `METHOD_CODE.STANDARD_TEMPLATE`，绝不回落到国标标准名。
  *
  * **D-15-09：不再被 `unitType` 空值拦截**。机组类型是配额参数，
  * 缺省不填也能存草稿；有值就带进请求体，无值就是 undefined。
@@ -751,11 +651,12 @@ async function onConfirmImport() {
     jsonManuallyEdited.value = true
     formModel.accountingPeriod = suggestedMeta.accountingPeriod ?? formModel.accountingPeriod
     formModel.title = suggestedMeta.title ?? formModel.title
-    formModel.calculationMethod = suggestedMeta.calculationMethod ?? formModel.calculationMethod
+    // 口径由来源写入（REQ-P-10 / 判据 7）：后端带「（导入）」的既有值优先，
+    // 缺省才落模板口径常量；绝不回落到国标标准名。
+    formModel.calculationMethod = suggestedMeta.calculationMethod || METHOD_CODE.STANDARD_TEMPLATE
     formModel.periodYear = periodYear ?? null
     formModel.periodQuarter = periodQuarter ?? null
     formModel.outputQuantity = outputQuantity ?? null
-    emissionMode.value = 'json'
 
     const report = await createReport({
       accountingPeriod: formModel.accountingPeriod.trim(),
@@ -791,9 +692,12 @@ async function onConfirmImport() {
 /**
  * emissionData 校验器。
  *
- * 只判「非空 + 可解析」——载荷要么来自实测层构造器、要么来自三列估算器、
- * 要么来自模板导入，三者都已是合法 JSON。判空不判「谁生成的」，
+ * 只判「非空 + 可解析」——载荷要么来自实测层构造器、要么来自模板导入，
+ * 两条来源都已是合法 JSON。判空不判「谁生成的」，
  * 避免把新增的构造路径挡在门外。
+ *
+ * 三列估算器删除后不再有「行数」分支：错误文案指向
+ * JSON 语法本身，而不是「请至少为任一范围填写一行」。
  */
 const validateEmissionData = (_rule: unknown, value: string, callback: (error?: Error) => void) => {
   if (!value) {
@@ -886,11 +790,15 @@ const formRules = {
  *
  * 等价于原宿主页的 `openAddDialog()` / `openEditDialog(row)` 两段状态赋值：
  * - 创建态：清空全部字段后，若有草稿 initial 再回填（草稿来自 localStorage）；
- * - 编辑态：回填 openEditDialog 当时回填的六个字段，并切到 JSON 模式
- *   （已存 JSON 不强行解析成结构化行，避免覆盖写把数据改形）。
+ * - 编辑态：回填 openEditDialog 当时回填的字段（已存 JSON 原样回填文本区，
+ *   不强行解析成结构化行——三列模型已删除，图形化重建通道不存在）。
  *
  * 编辑态**不重置** periodYear/periodQuarter/outputQuantity/unitType：
  * 原实现同样不回填这四项（响应 DTO 没有这些字段），此处保持等价。
+ *
+ * **口径不被覆盖**（T-15-51）：编辑态保留 `init.calculationMethod` 原文
+ * （存量可能是自由文本），仅当用户真的改动排放数据时由 `syncEmissionData`
+ * 之外的提交路径按来源置位。
  */
 function hydrateFromProps() {
   editingReportId.value = props.mode === 'edit' ? props.reportId ?? null : null
@@ -912,9 +820,8 @@ function hydrateFromProps() {
     formModel.outputQuantity = null
     formModel.outputUnit = 'MWh'
     formModel.unitType = ''
+    formModel.emissionData = ''
     attachmentList.value = []
-    emissionMode.value = 'structured'
-    resetStructuredScopes()
 
     if (init) {
       // localStorage 草稿：只回填宿主页原本回填的三项 + 排放数据
@@ -922,7 +829,6 @@ function hydrateFromProps() {
       formModel.accountingPeriod = init.accountingPeriod || ''
       formModel.calculationMethod = init.calculationMethod || ''
       if (init.emissionData) {
-        emissionMode.value = 'json'
         formModel.emissionData = init.emissionData
         // 已存草稿的载荷是权威内容：实测层不得覆盖
         jsonManuallyEdited.value = true
@@ -931,7 +837,7 @@ function hydrateFromProps() {
     return
   }
 
-  // 编辑态：等价原 openEditDialog 的字段回填
+  // 编辑态：等价原 openEditDialog 的字段回填（口径原文照留，不改写）
   formModel.accountingPeriod = init?.accountingPeriod || ''
   formModel.title = init?.title || ''
   formModel.reportType = init?.reportType ?? 1
@@ -939,10 +845,7 @@ function hydrateFromProps() {
   formModel.attachments = init?.attachments || ''
   attachmentList.value = []
   formModel.emissionData = init?.emissionData || ''
-  emissionMode.value = 'json'
   jsonManuallyEdited.value = !!init?.emissionData
-  resetStructuredScopes()
-  formModel.emissionData = init?.emissionData || ''
 }
 
 watch(
@@ -1285,6 +1188,11 @@ defineExpose({
   syncEmissionData,
   regenerateEmissionData,
   jsonManuallyEdited,
+  // 口径（系统写入 + 只读反解）
+  methodLabel,
+  rawMethodText,
+  showLegacyRaw,
+  METHOD_CODE,
   PARAM_LAYER,
   PARAM_LAYER_ORDER,
 })
@@ -1729,88 +1637,14 @@ defineExpose({
               </el-button>
             </div>
 
-            <el-radio-group v-model="emissionMode" size="small" class="emission-mode">
-              <el-radio-button value="structured">{{ t('structuredForm.modeStructured') }}</el-radio-button>
-              <el-radio-button value="json">{{ t('structuredForm.modeJson') }}</el-radio-button>
-            </el-radio-group>
-
             <el-form-item prop="emissionData">
-              <div v-if="emissionMode === 'structured'" class="scope-list" data-testid="structured-emission">
-                <p class="structured-intro">{{ t('carbonUpload.placeholderEmissionData') }}</p>
-                <div v-for="scope in scopeMeta" :key="scope.key" class="scope-block">
-                  <div class="scope-head">
-                    <span class="scope-title">
-                      {{ scope.title }}<TermTip :term="scope.tip" />
-                    </span>
-                    <span class="scope-subtotal">
-                      {{ t('structuredForm.subtotal') }}: {{ formatEmissionNumber(scopeSubtotal(structuredScopes[scope.key])) }} tCO2e
-                    </span>
-                  </div>
-
-                  <div v-for="(row, index) in structuredScopes[scope.key]" :key="index" class="scope-row">
-                    <el-select
-                      v-if="presetSources[scope.key]?.length"
-                      placeholder="常见预设"
-                      style="width: 140px;"
-                      @change="(val: string) => onSelectPreset(scope.key, index, val)"
-                    >
-                      <el-option
-                        v-for="item in presetSources[scope.key]"
-                        :key="item.name"
-                        :label="item.name"
-                        :value="item.name"
-                      >
-                        <span>{{ item.name }}</span>
-                        <small class="scope-row__unit">({{ item.factor }} {{ item.unit }})</small>
-                      </el-option>
-                    </el-select>
-                    <el-input
-                      v-model="row.name"
-                      class="row-name"
-                      :placeholder="t('structuredForm.namePlaceholder')"
-                      :aria-label="t('structuredForm.colName')"
-                    />
-                    <el-input-number
-                      v-model="row.activity"
-                      class="row-num"
-                      :min="0"
-                      :controls="false"
-                      :aria-label="t('structuredForm.colActivity')"
-                      :placeholder="t('structuredForm.colActivity')"
-                    />
-                    <span class="row-times">×</span>
-                    <el-input-number
-                      v-model="row.factor"
-                      class="row-num"
-                      :min="0"
-                      :step="0.01"
-                      :controls="false"
-                      :aria-label="t('structuredForm.colFactor')"
-                      :placeholder="t('structuredForm.colFactor')"
-                    />
-                    <el-button link type="danger" class="row-remove" @click="removeRow(scope.key, index)">
-                      {{ t('structuredForm.removeRow') }}
-                    </el-button>
-                  </div>
-                  <p v-if="structuredScopes[scope.key].length === 0" class="scope-empty">
-                    {{ t('structuredForm.emptyScope') }}
-                  </p>
-                  <el-button link type="primary" class="add-row" @click="addRow(scope.key)">
-                    ＋ {{ t('structuredForm.addRow') }}
-                  </el-button>
-                </div>
-
-                <div class="scope-total">
-                  <span>{{ t('structuredForm.totalLabel') }}</span>
-                  <strong data-testid="structured-total">{{ formatEmissionNumber(grandTotal) }}</strong>
-                  <span>tCO2e</span>
-                </div>
-
-                <!-- D0：总量构成清单——用户填完就能逐项核对总量怎么加出来的 -->
-                <EmissionComposition :data="formModel.emissionData" :authoritative-total="grandTotal" />
-              </div>
-
-              <template v-else>
+              <!--
+                D-15-08 / 判据 5：三列估算器（排放源 × 活动 × 因子）已整体删除。
+                JSON 文本区是「高级」组内唯一的直接编辑入口，默认不展开；
+                主路径是上方「本期实测」层。
+              -->
+              <div class="emission-editor__body" data-testid="json-emission-editor">
+                <p class="json-hint">{{ t('paramLayer.jsonDirectHint') }}</p>
                 <el-input
                   v-model="formModel.emissionData"
                   type="textarea"
@@ -1820,14 +1654,32 @@ defineExpose({
                   @input="onEmissionDataManualInput"
                 />
                 <p class="json-hint">{{ t('structuredForm.jsonHint') }}</p>
-              </template>
+                <!--
+                  D0 回归：三列删除后构成清单仍以 emissionData 为唯一输入。
+                  不再传 `authoritative-total`——表单侧没有「自己算的合计」可对照，
+                  传一个派生值只会让清单自我印证，失去核对意义。
+                -->
+                <EmissionComposition :data="formModel.emissionData" />
+              </div>
             </el-form-item>
           </div>
         </el-collapse-item>
       </el-collapse>
 
-      <el-form-item :label="t('carbonUpload.labelMethod')">
-        <el-input v-model="formModel.calculationMethod" type="textarea" :rows="2" :placeholder="t('carbonUpload.placeholderMethod')" data-testid="create-method" />
+      <!--
+        报告口径：只读标签，不可手填（REQ-P-10 / 判据 7 / T-15-50）。
+        口径由系统按「填数来源」写入：表单主路径 = 国标参数法，
+        模板导入 = 后端给的带「（导入）」值或国标模板参数法。
+        原 textarea（data-testid="create-method"）已删除，用户不能再自称任何标准。
+      -->
+      <el-form-item :label="t('carbonUpload.labelMethod')" data-testid="calc-method-readonly">
+        <div class="method-readonly">
+          <el-tag size="small" type="info" data-testid="calc-method-tag">{{ methodLabel(formModel.calculationMethod) }}</el-tag>
+          <TermTip :text="t('reportMethod.readonlyHint')" />
+        </div>
+        <p v-if="showLegacyRaw" class="method-raw" data-testid="calc-method-raw">
+          {{ t('reportMethod.legacyNote', { raw: rawMethodText || t('reportMethod.legacyEmpty') }) }}
+        </p>
       </el-form-item>
       <el-form-item :label="t('carbonUpload.labelAttachments')">
         <div class="attachment-field" data-testid="create-attachments">
@@ -2149,8 +2001,14 @@ defineExpose({
   flex-direction: column;
 }
 
-/* ---------- 排放数据结构化编辑器 ---------- */
+/* ---------- 排放数据（高级 JSON 组） ---------- */
 .emission-editor {
+  width: 100%;
+}
+
+.emission-editor__body {
+  display: flex;
+  flex-direction: column;
   width: 100%;
 }
 
@@ -2192,122 +2050,6 @@ defineExpose({
   font-variant-numeric: tabular-nums;
 }
 
-.emission-mode {
-  margin-bottom: 10px;
-}
-
-.structured-intro {
-  margin: 0 0 10px;
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-  line-height: 1.6;
-}
-
-.scope-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: 100%;
-}
-
-.scope-block {
-  padding: 10px 12px;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface-elevated);
-}
-
-.scope-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.scope-title {
-  font-weight: 600;
-  color: var(--color-text);
-  font-size: var(--text-base);
-}
-
-.scope-subtotal {
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-}
-
-.scope-row__unit {
-  color: var(--color-text-muted);
-  margin-left: 8px;
-}
-
-/* 排放行：用 flex 而非固定列数的 grid——"常见预设"下拉是可选渲染的，
-   写死 5 条轨道时第 6 个子元素会掉到第二行，把删除按钮挤到错误位置 */
-.scope-row {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.scope-row .el-select {
-  flex: 0 0 140px;
-  width: 140px;
-}
-
-.scope-row .row-name {
-  flex: 1 1 120px;
-  min-width: 0;
-}
-
-/* Element Plus 给 el-input-number 写死了 width:150px，会撑破轨道并压住 × */
-.scope-row .row-num {
-  flex: 1 1 110px;
-  width: auto;
-  min-width: 0;
-}
-
-.row-times {
-  flex: 0 0 auto;
-  text-align: center;
-  color: var(--color-text-muted);
-}
-
-.row-remove {
-  flex: 0 0 auto;
-  margin-left: auto;
-  white-space: nowrap;
-}
-
-.scope-empty {
-  margin: 4px 0 8px;
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-}
-
-.add-row {
-  padding-left: 0;
-}
-
-.scope-total {
-  display: flex;
-  align-items: baseline;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--pen-pill-pos-bg);
-  color: var(--color-text);
-  font-size: var(--text-base);
-}
-
-.scope-total strong {
-  font-size: 18px;
-  color: var(--el-color-primary);
-}
-
 .json-hint {
   margin: 8px 0 0;
   color: var(--color-text-muted);
@@ -2315,21 +2057,19 @@ defineExpose({
   line-height: 1.6;
 }
 
-@media (max-width: 768px) {
-  .scope-row {
-    flex-wrap: wrap;
-  }
+/* 口径只读展示：标签 + ⓘ，下方附注存量原文（未标注时） */
+.method-readonly {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 
-  .scope-row .el-select,
-  .scope-row .row-name,
-  .scope-row .row-num {
-    flex: 1 1 100%;
-    width: 100%;
-  }
-
-  .row-times {
-    display: none;
-  }
+.method-raw {
+  margin: 4px 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  word-break: break-all;
 }
 
 .attachment-field {

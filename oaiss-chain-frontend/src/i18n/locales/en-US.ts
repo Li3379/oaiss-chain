@@ -2418,25 +2418,7 @@ export default {
     empty: 'No emission data provided',
   },
   structuredForm: {
-    modeStructured: 'Fill by item (recommended)',
-    modeJson: 'Advanced: raw JSON',
-    scope1Title: 'Scope 1 - Fuel burned on site',
-    scope2Title: 'Scope 2 - Purchased power and heat',
-    scope3Title: 'Scope 3 - Upstream and downstream',
-    colName: 'Name (optional)',
-    colActivity: 'Activity data',
-    colFactor: 'Emission factor',
-    addRow: 'Add row',
-    removeRow: 'Remove',
-    subtotal: 'Subtotal',
-    totalLabel: 'Estimated total',
-    emptyScope: 'No data yet. Click "Add row" to start.',
-    namePlaceholder: 'e.g. Coal / Purchased power',
-    needRow: 'Fill at least one valid row in any scope',
-    negativeNotAllowed: 'Activity data and emission factor cannot be negative',
     jsonHint: 'JSON needs scope1 / scope2 / scope3 arrays, each item with activity_data and emission_factor',
-    generatedFromStructured: 'Generated automatically from the entries above',
-    factorTip: 'Look up factors in industry standards or past reports (e.g. coal is about 2.5 tCO2/t).',
   },
   pageHints: {
     chainOps: 'The ledger is like writing in stone: it cannot be edited or deleted. This page only does two things: check whether local records match ledger facts, and re-deliver messages that never made it on-chain.',
@@ -2509,19 +2491,6 @@ export default {
     factorTooLow: "Emission factor too low",
     missingInvoices: "Missing energy invoices",
     periodConflict: "Period conflicts with ledger"
-  },
-  presetEmissions: {
-    quickSelect: "Recommended Emission Sources",
-    coalAnthracite: "Anthracite Coal (Rec: 2.77)",
-    coalBituminous: "Bituminous Coal (Rec: 2.49)",
-    gasoline: "Gasoline (Rec: 2.98)",
-    diesel: "Diesel (Rec: 3.10)",
-    naturalGas: "Natural Gas (Rec: 2.16)",
-    gridEast: "East China Grid (Rec: 0.70)",
-    gridNorth: "North China Grid (Rec: 0.88)",
-    gridNational: "National Avg Grid (Rec: 0.58)",
-    commute: "Employee Commute (Rec: 0.15)",
-    flightEconomy: "Economy Flight (Rec: 0.11)"
   },
   submitConfirm: {
     dialogTitle: "Carbon Report Submission & Digital Signature",
@@ -2689,6 +2658,7 @@ export default {
     },
     presetActionToMeasured: 'Use measured value',
     presetActionApplied: 'Using measured value',
+    jsonDirectHint: 'The main path is "Measured this period" plus "Derivation" above; this JSON is only for bulk review and debugging — normal filing never needs it',
     jsonDirty: {
       manuallyEdited: 'Measured layer changed — click to regenerate',
       regenerate: 'Regenerate',
@@ -2720,6 +2690,15 @@ export default {
       of: 'DL/T 5142-2002: ash and slag carbon content measurement, used to back-calculate the oxidation rate',
       table1: 'GB/T 32150-2015 Table 1',
     },
+  },
+  /* Report accounting method (Phase 15 / REQ-P-10 / criterion 7): read-only, honest, no fallback */
+  reportMethod: {
+    standardForm: 'National standard parameter method',
+    standardTemplate: 'National standard template method',
+    unlabeled: 'Method not stated',
+    readonlyHint: 'The method is set automatically from the data source and cannot be typed in',
+    legacyNote: 'This report predates the method-labeling convention. Original content: {raw}',
+    legacyEmpty: 'none',
   },
   admissionBanner: {
     titleNone: 'No admission certificate issued',
