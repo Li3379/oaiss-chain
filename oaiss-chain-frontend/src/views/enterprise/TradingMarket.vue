@@ -34,6 +34,7 @@ import {
   submitBuyOrder,
   submitSellOrder,
   cancelAuctionOrder,
+  amendAuctionOrder,
   getProcurementAdvice,
   type ProcurementAdviceResponse,
 } from '../../api/auction'
@@ -305,6 +306,13 @@ const onPageChange = (current: number) => {
  */
 const canCancelOrder = (status: number) => status === 0 || status === 1
 
+/**
+ * 改单与撤单同一口径：只有 0（待撮合）/ 1（部分成交）的挂单可以改。
+ * D-02 的改单是「原子撤旧 + 挂新」，旧单必须处于可撤状态，因此两者闸门天然相同。
+ * 同上，这里只决定是否渲染入口，后端仍是权威闸门。
+ */
+const canAmendOrder = (status: number) => status === 0 || status === 1
+
 /** 正在撤单的行 id，用于单行按钮 loading 与防连点 */
 const cancelingId = ref<number | null>(null)
 
@@ -336,6 +344,12 @@ const resetForm = () => {
   formModel.price = ''
 }
 
+/**
+ * 正在改单的挂单 id：`null` 表示弹窗处于「新建」模式。
+ * 与新建复用同一个 el-dialog —— 两个弹窗意味着两份表单状态，必然漂移。
+ */
+const amendingId = ref<number | null>(null)
+
 const openAddDialog = () => {
   // 兜底拦截：即使按钮未被禁用（例如证书状态拉取晚于页面渲染），
   // 也不能让用户走到「填完表单再被服务器拒绝」这一步。
@@ -343,9 +357,40 @@ const openAddDialog = () => {
     ElMessage.warning(admissionBlockMessage.value)
     return
   }
+  amendingId.value = null
   resetForm()
   loadUserAssets()
   dialogVisible.value = true
+}
+
+/**
+ * 打开改单弹窗：复用挂单弹窗，仅预填旧单参数并锁定方向。
+ *
+ * 预填口径是 `remainingQuantity`（剩余未成交量）而不是 `quantity`：
+ * 改单只解冻旧单剩余部分的冻结资产，若预填含已成交部分的原始数量，
+ * 新单所需冻结额会超过解冻回来的资金，导致必然的余额不足失败。
+ */
+const openAmendDialog = async (row: AuctionOrderResponse) => {
+  if (!admitted.value) {
+    ElMessage.warning(admissionBlockMessage.value)
+    return
+  }
+  resetForm()
+  amendingId.value = row.id
+  formModel.direction = row.direction
+  formModel.quantity = String(row.remainingQuantity ?? row.quantity)
+  formModel.price = String(row.price)
+  await loadUserAssets()
+  dialogVisible.value = true
+}
+
+/**
+ * 关闭弹窗时统一复位改单态。
+ * 右上角关闭、`@closed` 与「取消」按钮都会走到这里——漏掉任何一处，
+ * 下一次点「创建订单」都会把新建请求误当成改单发出去。
+ */
+const resetAmendState = () => {
+  amendingId.value = null
 }
 
 /** 无证书时的提示文案，按「未签发 / 已吊销 / 已过期」区分 */
@@ -402,7 +447,13 @@ const onSave = async () => {
       price: Number.parseFloat(formModel.price),
     }
 
-    if (formModel.direction === 1) {
+    // 改单走单一 PUT 端点：后端在一个事务内完成「撤旧 + 挂新」。
+    // 绝不在这里连调 cancel + submit —— 那是两个 HTTP 请求、两个事务，
+    // 中途失败会留下「已撤销但没重新挂上」的半成品状态。
+    if (amendingId.value !== null) {
+      await amendAuctionOrder(amendingId.value, orderData)
+      ElMessage.success(t('tradingMarket.amendOrderSuccess'))
+    } else if (formModel.direction === 1) {
       await submitBuyOrder(orderData)
       ElMessage.success(`${t('tradingMarket.buySuccess')} ${t('nextSteps.afterTradeCreated')}`)
     } else {
@@ -411,9 +462,13 @@ const onSave = async () => {
     }
 
     dialogVisible.value = false
+    amendingId.value = null
     await fetchData()
   } catch {
-    ElMessage.error(t('tradingMarket.submitFailed'))
+    // 失败提示按分支区分：用户需要知道是「改单没成功」还是「新挂单没成功」
+    ElMessage.error(amendingId.value !== null
+      ? t('tradingMarket.amendOrderFailed')
+      : t('tradingMarket.submitFailed'))
   } finally {
     submitting.value = false
   }
@@ -421,6 +476,7 @@ const onSave = async () => {
 
 const onCancelDialog = () => {
   dialogVisible.value = false
+  amendingId.value = null
   ElMessage.info(t('common.cancelled'))
 }
 
@@ -684,8 +740,18 @@ const marketStats = computed(() => [
         <el-table-column prop="createdAt" :label="t('tradingMarket.colCreateTime')" min-width="180">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('tradingMarket.colActions')" width="120">
+        <el-table-column :label="t('tradingMarket.colActions')" width="160">
           <template #default="{ row }">
+            <el-button
+              v-if="canAmendOrder(row.status)"
+              link
+              type="primary"
+              size="small"
+              :data-testid="`amend-order-${row.id}`"
+              @click="openAmendDialog(row)"
+            >
+              {{ t('tradingMarket.btnAmendOrder') }}
+            </el-button>
             <el-button
               v-if="canCancelOrder(row.status)"
               link
@@ -764,13 +830,20 @@ const marketStats = computed(() => [
 
     <el-dialog
       v-model="dialogVisible"
-      :title="t('tradingMarket.dialogCreate')"
+      :title="amendingId !== null ? t('tradingMarket.dialogAmend') : t('tradingMarket.dialogCreate')"
       width="560px"
       destroy-on-close
+      @closed="resetAmendState"
     >
       <el-form ref="formRef" :model="formModel" :rules="formRules" label-width="100px" scroll-to-error>
         <el-form-item :label="t('tradingMarket.colDirection')" prop="direction">
-          <el-select v-model="formModel.direction" :placeholder="t('tradingMarket.selectDirection')" style="width: 100%">
+          <!-- 改单锁定方向：D-02 只授权改价/改量，换向等于另一笔挂单 -->
+          <el-select
+            v-model="formModel.direction"
+            :placeholder="t('tradingMarket.selectDirection')"
+            :disabled="amendingId !== null"
+            style="width: 100%"
+          >
             <el-option
               v-for="item in directionOptions"
               :key="item.value"
@@ -778,6 +851,12 @@ const marketStats = computed(() => [
               :value="item.value"
             />
           </el-select>
+          <div
+            v-if="amendingId !== null"
+            style="font-size: 12px; color: var(--color-text-muted); line-height: 1.5; margin-top: 4px;"
+          >
+            {{ t('tradingMarket.amendDirectionLocked') }}
+          </div>
         </el-form-item>
 
         <el-form-item :label="t('tradingMarket.colQuantity')" prop="quantity">

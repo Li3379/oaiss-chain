@@ -70,6 +70,19 @@ export function cancelAuctionOrder(orderId: number): Promise<AuctionOrderRespons
 }
 
 /**
+ * 【业务功能】：修改本人未成交/部分成交挂单的价格或数量（原子撤销重挂）
+ * 【对应前端页面】：TradingMarket.vue（我的挂单与全部挂单 Tab）
+ * 【界面触发操作】：操作列【改单】按钮 → 复用挂单弹窗改价/改量后提交
+ * 【后端对应端点】：DoubleAuctionController -> PUT /auction/orders/{orderId}
+ */
+export function amendAuctionOrder(orderId: number, data: AuctionOrderRequest): Promise<AuctionOrderResponse> {
+  if (!orderId) {
+    return Promise.reject(new Error('挂单ID不能为空'))
+  }
+  return request.put(`/auction/orders/${orderId}`, data)
+}
+
+/**
  * 【业务功能】：查询拍卖市场的历史撮合成交明细流水（出清价格、撮合成交量、成交时间）
  * 【对应前端页面】：TradingMarket.vue (成交历史Tab)
  * 【界面触发操作】：查看拍卖市场近期撮合成功的成交流水记录

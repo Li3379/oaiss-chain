@@ -50,6 +50,7 @@ vi.mock('../../api/auction', () => ({
   getMyOrders: vi.fn(),
   getMatchResults: vi.fn(),
   cancelAuctionOrder: vi.fn(),
+  amendAuctionOrder: vi.fn(),
   getProcurementAdvice: vi.fn(() => Promise.resolve({
     shortfall_tons: 0,
     risk_level: 'LOW',
@@ -85,6 +86,7 @@ vi.mock('element-plus', async (importOriginal) => {
 
 import TradingMarket from '../enterprise/TradingMarket.vue'
 import {
+  amendAuctionOrder,
   cancelAuctionOrder,
   getAuctionOrders,
   getMatchResults,
@@ -286,6 +288,13 @@ describe('TradingMarket.vue', () => {
     vi.mocked(submitSellOrder).mockResolvedValue({ ...orderRows[0], direction: 2, directionText: 'SELL' } as never)
     // clearAllMocks 不清实现：不复位会让撤单调用返回 undefined 并抛错
     vi.mocked(cancelAuctionOrder).mockResolvedValue({ ...orderRows[0], status: 3, statusText: 'Cancelled' } as never)
+    vi.mocked(amendAuctionOrder).mockResolvedValue({
+      ...orderRows[0],
+      id: 2,
+      quantity: 8,
+      price: 90,
+      orderNo: 'AUC-AMEND-001',
+    } as never)
     vi.mocked(getMarketPrice).mockResolvedValue(modelForecast() as never)
     vi.mocked(getMyReports).mockResolvedValue(pageOf(authoritativeReports()) as never)
     vi.mocked(getEnterpriseInfo).mockResolvedValue({ carbonTradable: 38000 } as never)
@@ -652,6 +661,83 @@ describe('TradingMarket.vue', () => {
 
     expect(cancelAuctionOrder).not.toHaveBeenCalled()
     expect(ElMessage.error).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  // ---------- D-02：改单入口 ----------
+
+  it('canAmendOrder 只允许 status 0/1', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const canAmendOrder = vmOf(wrapper).canAmendOrder
+    expect(canAmendOrder(0)).toBe(true)
+    expect(canAmendOrder(1)).toBe(true)
+    expect(canAmendOrder(2)).toBe(false)
+    expect(canAmendOrder(3)).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('openAmendDialog 预填剩余量并锁定方向', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    await vmOf(wrapper).openAmendDialog(orderRows[0])
+    await flushPromises()
+
+    // fixture: remainingQuantity=8 / quantity=10 / price=88 / direction=1
+    // 预填剩余量而非原始量：改单只解冻剩余部分，预填含已成交部分会必然余额不足
+    expect(vmOf(wrapper).formModel.quantity).toBe('8')
+    expect(vmOf(wrapper).formModel.price).toBe('88')
+    expect(vmOf(wrapper).formModel.direction).toBe(1)
+    expect(vmOf(wrapper).amendingId).toBe(1)
+    expect(vmOf(wrapper).dialogVisible).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('改单提交走 amendAuctionOrder 而不是 submitBuyOrder', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    await vmOf(wrapper).openAmendDialog(orderRows[0])
+    await flushPromises()
+
+    vmOf(wrapper).formRef = {
+      validate: vi.fn(() => Promise.resolve(true)),
+    }
+    vmOf(wrapper).formModel.price = '90'
+
+    await vmOf(wrapper).onSave()
+    await flushPromises()
+
+    expect(amendAuctionOrder).toHaveBeenCalledWith(1, {
+      direction: 1,
+      quantity: 8,
+      price: 90,
+    })
+    expect(submitBuyOrder).not.toHaveBeenCalled()
+    expect(submitSellOrder).not.toHaveBeenCalled()
+    expect(ElMessage.success).toHaveBeenCalledWith(expect.stringContaining('已修改'))
+
+    wrapper.unmount()
+  })
+
+  it('关闭弹窗后复位 amendingId，下一次新建不会被误当成改单', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    await vmOf(wrapper).openAmendDialog(orderRows[0])
+    await flushPromises()
+    expect(vmOf(wrapper).amendingId).toBe(1)
+
+    vmOf(wrapper).onCancelDialog()
+    await flushPromises()
+
+    expect(vmOf(wrapper).amendingId).toBeNull()
+    expect(vmOf(wrapper).dialogVisible).toBe(false)
 
     wrapper.unmount()
   })
