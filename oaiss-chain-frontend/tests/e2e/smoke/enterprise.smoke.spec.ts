@@ -19,24 +19,19 @@ test.describe('Role: Enterprise - Smoke', () => {
     await page.goto('/enterprise/carbon/upload')
     await page.waitForLoadState('networkidle')
     const layout = new Layout(page)
-    // pen 图标栏：12 个入口，可访问名用完整菜单名（短标签只在视觉层）
-    // 区块浏览器已移交 ADMIN / THIRD_PARTY，企业端不再渲染该入口。
-    // Phase 11 新增「智能助手」入口（位于「AI智能预测」之后、「搜索查询」之前）。
+    // pen 图标栏（D-16-04）：6 个高频主入口，可访问名用完整菜单名（短标签只在视觉层）。
+    // 折叠态是默认态（store.sidebarCollapsed = true），因此这里断言的是 rail 而不是
+    // 展开的 el-menu——13 个叶子名不会出现在 DOM 里，把它们塞进名单会全红。
+    // 叶子的可达性由顶栏「分组二级导航」承担，另见 src/config/__tests__/menu-ia.test.ts。
     await layout.expectSidebar([
-      '碳核算',
-      'P2P订单管理',
-      '双向拍卖',
-      'P2P交易',
-      '本公司信息',
-      '信誉评分',
-      '碳币账户',
-      '碳中和',
-      'AI智能预测',
+      '工作台',
+      '碳排放',
+      '碳交易',
+      '碳资产',
+      '我的',
       '智能助手',
-      '搜索查询',
-      '个人中心',
     ])
-    await layout.expectRailCount(12)
+    await layout.expectRailCount(6)
   })
 
   test('user info displayed', async ({ page }) => {

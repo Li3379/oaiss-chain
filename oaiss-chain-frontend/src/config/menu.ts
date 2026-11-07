@@ -39,6 +39,15 @@ export interface MenuItem {
   tab?: string
   /** 图标栏落位：true = 出现在 72px 图标栏；false/'rail' 缺省 = 仅通过页签内二级进入。 */
   rail?: boolean
+  /**
+   * 分组覆盖的路由前缀（仅分组项使用）。
+   *
+   * 为什么需要它：`/enterprise/trading/orders/42` 这类**参数详情路由**没有对应的菜单叶子
+   * ——叶子是 `/enterprise/orders/manage`，前缀对不上。若不额外声明，用户在详情页会看到
+   * 二级导航消失（深链分享后整页没有导航）。因此分组的覆盖范围由菜单树自己声明，
+   * `RAIL_BY_ROLE` 的 `match[]` 只是它的投影（门禁断言两者集合相等，防漂移）。
+   */
+  match?: string[]
 }
 
 /**
@@ -47,8 +56,9 @@ export interface MenuItem {
  * 设计约束（这条曾经把导航做塌过，别退化）：
  *   - `rail` 条目必须同时具备 `icon` 与 `railLabel`，否则图标栏会渲染成空白方块；
  *   - `label` 是完整菜单名，同时作为 aria-label —— e2e 的 menuitem 可访问名依赖它；
- *   - 带 `children` 的分组只落一个图标入口，其余叶子由顶栏页签下的二级导航进入，
- *     因此图标栏条目数对齐设计稿的 11 条，而不是叶子路由的 15 条。
+ *   - 带 `children` 的分组只落一个图标入口，其余叶子由顶栏的分组二级导航进入
+ *     （`groupChildrenFor` + `.sub-nav`）。因此图标栏条目数收敛为 6 个高频入口，
+ *     而不是叶子路由的数量——后者会让图标栏重新变成一条竖向菜单。
  */
 export interface RailItem {
   /** 完整菜单名 i18n 键（aria-label 与悬浮提示用） */
@@ -63,47 +73,65 @@ export interface RailItem {
   match: string[]
 }
 
+/**
+ * 企业端菜单（D-16-04：四个业务组 + 一个顶层工作台叶子）。
+ *
+ * 度量口径（门禁 `src/config/__tests__/menu-ia.test.ts` 同样以此为准）：
+ *   菜单项数 = 可点击的叶子目的地数量（不含分组标题、不含路由参数页）；
+ *   分组数   = `children` 非空的顶层项数。
+ * 当前 4 组 / 5 个顶层项 / 13 个叶子。
+ *
+ * 刻意不给企业端叶子写 `tab`：四个分组已经承担分组导航，再叠一层顶栏页签就是
+ * 两套并行的一级导航（「无多余内容」要清掉的正是这个）。`layout` 的 `tabs`
+ * 计算属性在企业端因此得到空数组、顶栏页签不渲染——**这是预期结果**。
+ */
 export const MENU_BY_ROLE: Record<RoleType, MenuItem[]> = {
   [ROLE.ENTERPRISE]: [
-    { label: 'menu.carbonAccounting', path: '/enterprise/carbon/upload', tab: 'carbon', rail: true },
-    { label: 'menu.p2pOrderManage', path: '/enterprise/orders/manage', tab: 'trade', rail: true },
+    // 工作台是顶层叶子而非分组：它是登录落地页，任何分组归类都会让它多一次点击。
+    { label: 'menu.workbench', path: '/enterprise/company/dashboard' },
     {
-      label: 'menu.carbonTrading',
+      label: 'menu.groupCarbon',
+      // match 是「超出叶子集合」的前缀：报告详情 `/enterprise/carbon/reports/:id` 不是菜单叶子。
+      match: ['/enterprise/carbon/reports'],
       children: [
-        { label: 'menu.doubleAuction', path: '/enterprise/trading/market', tab: 'trade', rail: true },
-        { label: 'menu.p2pTrading', path: '/enterprise/trading/p2p', tab: 'trade', rail: true },
+        { label: 'menu.carbonAccounting', path: '/enterprise/carbon/upload' },
+        { label: 'menu.carbonNeutralProject', path: '/enterprise/carbon-neutral/projects' },
+        { label: 'menu.emissionData', path: '/enterprise/emission/data' },
       ],
     },
     {
-      label: 'menu.companyInfo',
+      label: 'menu.groupTrade',
+      // 交易详情 `/enterprise/trading/orders/:id` 同理：列表页在「我的订单」，详情页不在菜单里。
+      match: ['/enterprise/trading/orders'],
       children: [
-        { label: 'menu.dataVisualization', path: '/enterprise/company/dashboard', tab: 'asset', rail: true },
-        { label: 'menu.enterpriseInfo', path: '/enterprise/info', tab: 'asset', rail: true },
-      ],
-    },
-    { label: 'menu.creditScore', path: '/enterprise/credit/score', tab: 'asset', rail: true },
-    { label: 'menu.carbonCoinAccount', path: '/enterprise/carbon-coin/account', tab: 'asset', rail: true },
-    {
-      label: 'menu.carbonNeutral',
-      children: [
-        { label: 'menu.carbonNeutralProject', path: '/enterprise/carbon-neutral/projects', tab: 'intel', rail: true },
-        { label: 'menu.emissionData', path: '/enterprise/emission/data', tab: 'intel', rail: false },
-        // 15-05 / D-15-13：「碳核算公式」菜单项已删除。计算器的能力并入填报弹窗的
-        // 「精确核算」折叠组——企业端只保留一条录入路径，不再有第二个入口页。
-        // 路由重定向仍保留，历史收藏不会 404。
+        { label: 'menu.doubleAuction', path: '/enterprise/trading/market' },
+        { label: 'menu.p2pTrading', path: '/enterprise/trading/p2p' },
+        { label: 'menu.p2pOrderManage', path: '/enterprise/orders/manage' },
       ],
     },
     {
-      label: 'menu.aiPrediction',
+      label: 'menu.groupAsset',
       children: [
-        { label: 'menu.marketPrediction', path: '/enterprise/market-prediction', tab: 'intel', rail: true },
+        { label: 'menu.carbonCoinAccount', path: '/enterprise/carbon-coin/account' },
+        { label: 'menu.creditScore', path: '/enterprise/credit/score' },
       ],
     },
-    // AI 智囊：与「AI智能预测」同属 intel 页签但图标栏短标签不同（railAiAssistant vs railAI），
-    // 否则图标栏会出现两个视觉完全相同的 AI 入口。
-    { label: 'menu.aiAssistant', path: '/enterprise/ai-assistant', tab: 'intel', rail: true },
-    { label: 'menu.searchCenter', path: '/search', tab: 'search', rail: true },
-    { label: 'menu.personalCenter', path: '/enterprise/user/profile', rail: true },
+    {
+      label: 'menu.groupMine',
+      children: [
+        { label: 'menu.enterpriseInfo', path: '/enterprise/info' },
+        { label: 'menu.personalCenter', path: '/enterprise/user/profile' },
+        { label: 'menu.aiAssistant', path: '/enterprise/ai-assistant' },
+        { label: 'menu.searchCenter', path: '/search' },
+      ],
+    },
+    // 已摘除的旧条目与原因（改回任何一条都会让分组重新变得冗余）：
+    //   menu.dataVisualization —— 工作台取代「数据可视化」，同一 path 已由 menu.workbench 承担；
+    //   menu.carbonTrading / menu.companyInfo —— 容器名被新的四组取代；
+    //   menu.aiPrediction —— 容器只剩一个叶子，容器本身没有信息量；
+    //   menu.marketPrediction —— 页面在 16-03 并入交易页，此处先摘掉入口，16-03 完成后本页退场。
+    // 15-05 / D-15-13：「碳核算公式」菜单项已删除，计算器的能力并入填报弹窗的「精确核算」折叠组
+    // ——企业端只保留一条录入路径。路由重定向仍保留，历史收藏不会 404。
   ],
   [ROLE.REVIEWER]: [
     {
@@ -151,24 +179,50 @@ export const MENU_BY_ROLE: Record<RoleType, MenuItem[]> = {
 }
 
 /**
+ * 取某角色下「路径所属分组」的全部子项。
+ *
+ * 这是折叠态可达性的唯一依据：图标栏只有 6 个入口，分组的其余叶子必须靠
+ * 顶栏二级导航进入。分组归属的唯一真相源是文本菜单树（`MENU_BY_ROLE`），
+ * **不读 `RAIL_BY_ROLE`**——rail 只是菜单树的投影，反向依赖会让两处各自漂移。
+ *
+ * 匹配规则：子项 `path` 精确相等，或 `path` 以「子项 path + '/'」开头
+ * （报告详情 `/enterprise/carbon/reports/7`、交易详情 `/enterprise/trading/orders/42`
+ * 这类参数路由靠前缀命中）。
+ *
+ * @returns 命中分组的 `children`；未命中（或在顶层叶子上）返回空数组，不抛异常。
+ */
+export function groupChildrenFor(role: RoleType, path: string): MenuItem[] {
+  const rows = MENU_BY_ROLE[role] || []
+  for (const item of rows) {
+    if (!item.children?.length) continue
+    const hit = item.children.some(
+      (child) => child.path === path || (path && path.startsWith(child.path + '/')),
+    )
+    // `match[]` 声明的是「没有叶子对应的路由」（详情页等）；两处命中任一即归属该组。
+    const prefixed = (item.match ?? []).some(
+      (prefix) => path === prefix || path.startsWith(prefix + '/'),
+    )
+    if (hit || prefixed) return item.children
+  }
+  return []
+}
+
+/**
  * 图标栏条目表：与 MENU_BY_ROLE 的叶子路由一一对应，但按 pen 稿收敛为图标入口。
- * 条目数（企业 11 / 审核 5 / 监管 3 / 管理 7）即设计稿的图标栏规模。
+ * 条目数（企业 6 / 审核 6 / 监管 4 / 管理 8）即设计稿的图标栏规模。
+ * 企业端 6 项是 D-16-04 的决策：13 个叶子靠分组二级导航补足可达性，
+ * 不要为了「少一次点击」把叶子塞回图标栏。
  */
 export const RAIL_BY_ROLE: Record<RoleType, RailItem[]> = {
   [ROLE.ENTERPRISE]: [
-    { label: 'menu.carbonAccounting', railLabel: 'menu.railFill', path: '/enterprise/carbon/upload', icon: 'DataAnalysis', match: ['/enterprise/carbon/upload'] },
-    { label: 'menu.p2pOrderManage', railLabel: 'menu.railOrder', path: '/enterprise/orders/manage', icon: 'Tickets', match: ['/enterprise/orders/manage'] },
-    { label: 'menu.doubleAuction', railLabel: 'menu.railAuction', path: '/enterprise/trading/market', icon: 'Coin', match: ['/enterprise/trading/market'] },
-    { label: 'menu.p2pTrading', railLabel: 'menu.railP2P', path: '/enterprise/trading/p2p', icon: 'Switch', match: ['/enterprise/trading/p2p'] },
-    { label: 'menu.companyInfo', railLabel: 'menu.railBoard', path: '/enterprise/company/dashboard', icon: 'TrendCharts', match: ['/enterprise/company/dashboard', '/enterprise/info'] },
-    { label: 'menu.creditScore', railLabel: 'menu.railCredit', path: '/enterprise/credit/score', icon: 'Medal', match: ['/enterprise/credit/score'] },
-    { label: 'menu.carbonCoinAccount', railLabel: 'menu.railCoin', path: '/enterprise/carbon-coin/account', icon: 'Wallet', match: ['/enterprise/carbon-coin/account'] },
-    { label: 'menu.carbonNeutral', railLabel: 'menu.railNeutral', path: '/enterprise/carbon-neutral/projects', icon: 'Aim', match: ['/enterprise/carbon-neutral/projects'] },
-    { label: 'menu.aiPrediction', railLabel: 'menu.railAI', path: '/enterprise/market-prediction', icon: 'Cpu', match: ['/enterprise/market-prediction'] },
-    // 图标复用已注册的 Cpu；短标签必须与 railAI 区分，否则两个入口视觉相同
+    { label: 'menu.workbench', railLabel: 'menu.railWorkbench', path: '/enterprise/company/dashboard', icon: 'DataBoard', match: ['/enterprise/company/dashboard'] },
+    // match[] 必须带参数路由的前缀（reports / trading/orders），否则详情页高亮凭空消失。
+    { label: 'menu.groupCarbon', railLabel: 'menu.railCarbon', path: '/enterprise/carbon/upload', icon: 'DataAnalysis', match: ['/enterprise/carbon/upload', '/enterprise/carbon/reports', '/enterprise/carbon-neutral/projects', '/enterprise/emission/data'] },
+    { label: 'menu.groupTrade', railLabel: 'menu.railTrade', path: '/enterprise/trading/market', icon: 'Coin', match: ['/enterprise/trading/market', '/enterprise/trading/p2p', '/enterprise/trading/orders', '/enterprise/orders/manage'] },
+    { label: 'menu.groupAsset', railLabel: 'menu.railAsset', path: '/enterprise/carbon-coin/account', icon: 'Wallet', match: ['/enterprise/carbon-coin/account', '/enterprise/credit/score'] },
+    { label: 'menu.groupMine', railLabel: 'menu.railMine', path: '/enterprise/info', icon: 'User', match: ['/enterprise/info', '/enterprise/user/profile', '/search'] },
+    // 单一 AI 入口：市场预测已并入交易页（D-16-04），railAI 随之一并消失，只剩这一枚 Cpu 图标。
     { label: 'menu.aiAssistant', railLabel: 'menu.railAiAssistant', path: '/enterprise/ai-assistant', icon: 'Cpu', match: ['/enterprise/ai-assistant'] },
-    { label: 'menu.searchCenter', railLabel: 'menu.railSearch', path: '/search', icon: 'Search', match: ['/search'] },
-    { label: 'menu.personalCenter', railLabel: 'menu.railMine', path: '/enterprise/user/profile', icon: 'User', match: ['/enterprise/user/profile'] },
   ],
   [ROLE.REVIEWER]: [
     { label: 'menu.auditMaterial', railLabel: 'menu.railAudit', path: '/auditor/audit/list', icon: 'Document', match: ['/auditor/audit/list', '/auditor/review/history'] },

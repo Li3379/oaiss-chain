@@ -49,21 +49,22 @@ import { useI18n } from 'vue-i18n'
 import { logout as apiLogout } from '../api/auth'
 import { useAppStore } from '../store'
 import AdmissionStatusBanner from '../components/AdmissionStatusBanner.vue'
-import { MENU_BY_ROLE, RAIL_BY_ROLE, ROLE, type MenuItem, type RailItem } from '../config/menu'
+import { MENU_BY_ROLE, RAIL_BY_ROLE, ROLE, groupChildrenFor, type MenuItem, type RailItem, type RoleType } from '../config/menu'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
 import NotificationBell from '../components/NotificationBell.vue'
 
 /* 菜单模块图标映射（按业务模块 label key） */
 const SECTION_ICONS: Record<string, Component> = {
-  'menu.carbonAccounting': DataAnalysis,
-  'menu.p2pOrderManage': Tickets,
-  'menu.carbonTrading': Coin,
-  'menu.companyInfo': TrendCharts,
+  // 企业端四组 + 工作台叶子（D-16-04）
+  'menu.workbench': DataBoard,
+  'menu.groupCarbon': DataAnalysis,
+  'menu.groupTrade': Coin,
+  'menu.groupAsset': Wallet,
+  'menu.groupMine': User,
   'menu.creditScore': Medal,
   'menu.carbonCoinAccount': Wallet,
   'menu.blockchain': Link,
-  'menu.carbonNeutral': Aim,
-  'menu.aiPrediction': Cpu,
+  'menu.carbonNeutralProject': Aim,
   'menu.personalCenter': User,
   'menu.auditMaterial': Document,
   'menu.projectReview': Stamp,
@@ -174,14 +175,26 @@ const activeTab = computed<string>(() => {
   return prefix || tabs.value[0]?.key || ''
 })
 
-/** 图标栏条目：pen 稿的 11 个图标入口（分组只落一个首叶子，其余叶子由页签二级进入） */
+/**
+ * 企业端刻意不设 `tab`（见 config/menu.ts 的 MENU_BY_ROLE 注释）：四个分组已经承担
+ * 分组导航，页签是第二套并行的一级导航，属于「多余内容」。上面 `tabs` 因此得到空数组、
+ * 顶栏页签不渲染——这是预期结果，不要为了「看起来一致」把 tab 加回企业端。
+ */
+
+/** 图标栏条目：pen 稿的图标入口（企业 6 项，D-16-04） */
 const railItems = computed<RailItem[]>(
   () => RAIL_BY_ROLE[appStore.role as keyof typeof RAIL_BY_ROLE] || [],
 )
 
-/** 页签内的二级条目（rail === false 的叶子，属于当前页签） */
-const tabSubItems = computed<MenuItem[]>(() =>
-  flatLeaves.value.filter((l) => l.rail === false && l.tab === activeTab.value),
+/**
+ * 顶栏二级导航：当前路由所属分组的子项。
+ *
+ * 这是图标栏收敛到 6 项之后，其余 7 个叶子的唯一入口（折叠态默认开启），
+ * 因此它必须在折叠态与展开态都渲染——用 `v-if="sidebarCollapsed"` 分叉会让
+ * 两套 UI 行为不同步。分组归属来自菜单树（`groupChildrenFor`），不是 rail。
+ */
+const groupChildren = computed<MenuItem[]>(() =>
+  groupChildrenFor(appStore.role as keyof typeof MENU_BY_ROLE as RoleType, route.path),
 )
 
 /** 图标栏高亮：路由命中条目的任一 match 片段即视为当前项（分组入口覆盖全部子页） */
@@ -421,6 +434,26 @@ onMounted(() => {
               @click="onSelectTab(tab.key)"
             >
               {{ t(tab.label) }}
+            </button>
+          </nav>
+
+          <!-- 分组二级导航：图标栏收敛到 6 项后，组内其余叶子只能从这里进入。
+               折叠态与展开态都渲染（见 groupChildren 的注释），当前项加 2px 下划线。 -->
+          <nav
+            v-if="groupChildren.length"
+            class="sub-nav"
+            :aria-label="t('layout.secondaryNav')"
+          >
+            <button
+              v-for="item in groupChildren"
+              :key="item.path"
+              type="button"
+              class="sub-nav__item"
+              :class="{ 'is-active': item.path === route.path }"
+              :aria-current="item.path === route.path ? 'page' : undefined"
+              @click="onSelectMenu(item.path as string)"
+            >
+              {{ t(item.label) }}
             </button>
           </nav>
         </div>
@@ -818,6 +851,66 @@ onMounted(() => {
 }
 
 .top-tab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--pen-chart);
+}
+
+/* ---------- 分组二级导航（折叠态下 13 个叶子的唯一入口） ---------- */
+/* 视觉语言与 .top-tab 一致（13px、墨色、当前项 2px 下划线），但用独立类名：
+   管理员/审核员仍在用 .top-tab，smoke 断言按数量计，不能改到那套布局。 */
+.sub-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-left: var(--space-4);
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--pen-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+.sub-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.sub-nav__item {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  height: 54px;
+  border-radius: 0;
+  font-family: inherit;
+  font-size: var(--fs-body);
+  color: var(--pen-faint);
+  cursor: pointer;
+  position: relative;
+  white-space: nowrap;
+  transition: color var(--motion-fast) var(--motion-ease);
+}
+
+.sub-nav__item:hover {
+  color: var(--pen-ink);
+}
+
+.sub-nav__item:focus-visible {
+  outline: 2px solid var(--pen-ink);
+  outline-offset: -2px;
+}
+
+.sub-nav__item.is-active {
+  color: var(--pen-ink);
+  font-weight: 500;
+}
+
+.sub-nav__item.is-active::after {
   content: '';
   position: absolute;
   left: 0;
