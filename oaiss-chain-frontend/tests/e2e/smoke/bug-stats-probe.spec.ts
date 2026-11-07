@@ -98,34 +98,10 @@ test('bug stats probe', async ({ page, request }) => {
     return `charts=${charts}; cards=${cards}`
   })
 
-    await record('B2', 'Carbon Formula Generation', page, async () => {
-    await page.goto(`${BASE_URL}/enterprise/carbon-formula`)
-    await settle(page)
-    const inputs = page.locator('input[role="spinbutton"]')
-    const c = await inputs.count()
-    if (c < 8) throw new Error(`spinbutton count too low: ${c}`)
-    for (let i = 0; i < 8; i += 1) await inputs.nth(i).fill(i % 4 === 3 ? '0.9' : '1')
-    await page.locator('.el-button--primary').first().click()
-    await page.waitForTimeout(1800)
-    const resultCount = await page.locator('.el-descriptions').count()
-    if (resultCount < 1) throw new Error('no result descriptions')
-    return `resultDescriptions=${resultCount}`
-  })
-
-    await record('B3', 'Carbon Formula Grid', page, async () => {
-    const tab = page.locator('.el-tabs__item').nth(1)
-    await tab.click()
-    await settle(page)
-    const inputs = page.locator('input[role="spinbutton"]')
-    const c = await inputs.count()
-    if (c < 6) throw new Error(`spinbutton count too low: ${c}`)
-    for (let i = 0; i < Math.min(c, 7); i += 1) await inputs.nth(i).fill(i === 1 ? '0.1' : '1')
-    await page.locator('.el-button--primary').first().click()
-    await page.waitForTimeout(1800)
-    const resultCount = await page.locator('.el-descriptions').count()
-    if (resultCount < 1) throw new Error('no result descriptions')
-    return `resultDescriptions=${resultCount}`
-  })
+    // B2/B3（计算器发电/电网公式）随 15-05 / D-15-13 删除计算器页面而移除：
+    // 它们断言的 tab、spinbutton 与结果描述区都已不存在。旧路径现在只是
+    // 一条纯重定向，「旧路径可访问」由
+    // tests/e2e/v1.1/blockchain-formula-flow.spec.ts 与 S12-01 覆盖。
 
     await record('B4', 'Market Prediction', page, async () => {
     const consoleErrors: string[] = []

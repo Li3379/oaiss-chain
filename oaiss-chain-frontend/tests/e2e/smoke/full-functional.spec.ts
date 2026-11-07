@@ -313,22 +313,6 @@ async function waitForAnyToast(page: Page, timeoutMs = 6000) {
   return ''
 }
 
-async function expandVisibleCollapseItems(page: Page) {
-  const headers = page.locator('.el-tab-pane:visible .el-collapse-item__header')
-  const count = await headers.count()
-  for (let i = 0; i < count; i += 1) {
-    const header = headers.nth(i)
-    const item = header.locator('xpath=ancestor::*[contains(@class,"el-collapse-item")]').first()
-    const isActive = await item.evaluate(el => el.classList.contains('is-active')).catch(() => false)
-    if (!isActive) {
-      await header.click().catch(async () => {
-        await header.click({ force: true })
-      })
-      await page.waitForTimeout(150)
-    }
-  }
-}
-
 async function openSidebarLeaf(page: Page, sectionPattern: RegExp, leafPattern: RegExp) {
   const sectionTitle = page.locator('.side-panel .el-sub-menu__title span').filter({ hasText: sectionPattern }).first()
   if ((await sectionTitle.count()) === 0) {
@@ -438,100 +422,6 @@ async function fillVisibleSpinboxes(page: Page, values: string[], timeoutMs = 80
     await inputs.nth(i).click()
     await inputs.nth(i).fill(values[i])
   }
-}
-
-async function fillGenerationFormulaMinimalValidCase(page: Page) {
-  // Set required reportingYear and enterpriseName via Vue component reactivity
-  await page.evaluate(() => {
-    const el = document.querySelector('.el-tab-pane[name="powerGeneration"]')
-    const vueInstance = (el as any)?.__vueParentComponent?.setupState
-    if (vueInstance?.pgForm) {
-      vueInstance.pgForm.reportingYear = '2024'
-      if (!vueInstance.pgForm.enterpriseName) {
-        vueInstance.pgForm.enterpriseName = 'Test Enterprise'
-      }
-    }
-  }).catch(() => {})
-
-  // Fallback: fill via UI if evaluate didn't work
-  const yearPicker = page.locator('.el-tab-pane:visible .el-date-editor--year').first()
-  if (await yearPicker.count() > 0) {
-    const yearVal = await yearPicker.locator('input').inputValue().catch(() => '')
-    if (!yearVal) {
-      await yearPicker.click()
-      await page.waitForTimeout(300)
-      const yearCell = page.locator('.el-year-table td.available').first()
-      if (await yearCell.count() > 0) {
-        await yearCell.click()
-      } else {
-        await page.keyboard.press('Escape')
-      }
-      await page.waitForTimeout(200)
-    }
-  }
-  const nameInput = page.locator('.el-tab-pane:visible .el-form-item input').nth(1)
-  if (await nameInput.count() > 0) {
-    const currentVal = await nameInput.inputValue().catch(() => '')
-    if (!currentVal) await nameInput.fill('Test Enterprise')
-  }
-
-  // Fill fuel parameters (el-input-number with role="spinbutton")
-  const inputs = page.locator('.el-tab-pane:visible input[role="spinbutton"]')
-  if ((await inputs.count()) < 23) {
-    throw new Error(`Expected at least 23 power-generation spinboxes, got ${await inputs.count()}`)
-  }
-  await inputs.nth(0).fill('1')
-  await inputs.nth(1).fill('1')
-  await inputs.nth(2).fill('1')
-  await inputs.nth(3).fill('0.9')
-  await inputs.nth(20).fill('1')
-  await inputs.nth(21).fill('1')
-  await inputs.nth(22).fill('0.9')
-}
-
-async function fillGridFormulaMinimalValidCase(page: Page) {
-  // Set required reportingYear and enterpriseName via Vue component reactivity
-  await page.evaluate(() => {
-    const el = document.querySelector('.el-tab-pane[name="powerGrid"]')
-    const vueInstance = (el as any)?.__vueParentComponent?.setupState
-    if (vueInstance?.gridForm) {
-      vueInstance.gridForm.reportingYear = '2024'
-      if (!vueInstance.gridForm.enterpriseName) {
-        vueInstance.gridForm.enterpriseName = 'Test Enterprise'
-      }
-    }
-  }).catch(() => {})
-
-  // Fallback: fill via UI if evaluate didn't work
-  const yearPicker = page.locator('.el-tab-pane:visible .el-date-editor--year').first()
-  if (await yearPicker.count() > 0) {
-    const yearVal = await yearPicker.locator('input').inputValue().catch(() => '')
-    if (!yearVal) {
-      await yearPicker.click()
-      await page.waitForTimeout(300)
-      const yearCell = page.locator('.el-year-table td.available').first()
-      if (await yearCell.count() > 0) {
-        await yearCell.click()
-      } else {
-        await page.keyboard.press('Escape')
-      }
-      await page.waitForTimeout(200)
-    }
-  }
-  const nameInput = page.locator('.el-tab-pane:visible .el-form-item input').nth(1)
-  if (await nameInput.count() > 0) {
-    const currentVal = await nameInput.inputValue().catch(() => '')
-    if (!currentVal) await nameInput.fill('Test Enterprise')
-  }
-
-  // Fill grid parameters (el-input-number with role="spinbutton")
-  const inputs = page.locator('.el-tab-pane:visible input[role="spinbutton"]')
-  if ((await inputs.count()) < 3) {
-    throw new Error(`Expected at least 3 power-grid spinboxes, got ${await inputs.count()}`)
-  }
-  await inputs.nth(0).fill('1')
-  await inputs.nth(1).fill('0.1')
-  await inputs.nth(2).fill('1')
 }
 
 async function clickButtonByTextPatterns(pageOrLocator: Page | ReturnType<Page['locator']>, patterns: RegExp[]) {
@@ -1310,51 +1200,17 @@ test.describe('OAISS CHAIN frontend full functional matrix', () => {
       await assertTableOrEmpty(page)
     })
 
-    await recordCase(page, 'S12 Formula', 'S12-01', 'formula page loads', 'P2', async () => {
+    // 15-05 / D-15-13：计算器页面已删除，其表单能力并入填报弹窗的「精确核算」组。
+    // 原先本段另有三条用例断言发电/电网 tab 与计算表单，那些 UI 已不存在，已删除。
+    // 保留的这一条锁定「旧链接不 404」——纯重定向落到填报页。
+    await recordCase(page, 'S12 Formula', 'S12-01', 'legacy formula path redirects to upload', 'P2', async () => {
       await page.goto(`${BASE_URL}/enterprise/carbon-formula`)
       await settle(page)
-      await expectAppPage(page, '/enterprise/carbon-formula')
-    })
-    await recordCase(page, 'S12 Formula', 'S12-02', 'power generation calculation', 'P2', async () => {
-      await ensureEnterpriseSession(page, request, '/enterprise/carbon-formula')
-      await page.goto(`${BASE_URL}/enterprise/carbon-formula`)
-      await settle(page)
-      await page.waitForTimeout(1000)
-      await expandVisibleCollapseItems(page)
-      await fillGenerationFormulaMinimalValidCase(page)
-      await page.locator('.el-tab-pane:visible .el-button--primary').first().click()
-      const pgToast = await waitForAnyToast(page, 6000)
-      await page.waitForFunction(
-        () => !!document.querySelector('.el-tab-pane.is-active .el-descriptions'),
-        undefined,
-        { timeout: 8000 },
-      ).catch(() => undefined)
-      if ((await page.locator('.el-tab-pane:visible .el-descriptions').count()) === 0) throw new Error(`Power generation result did not render. toast=${pgToast}`)
-    })
-    await recordCase(page, 'S12 Formula', 'S12-03', 'power grid calculation', 'P2', async () => {
-      await ensureEnterpriseSession(page, request, '/enterprise/carbon-formula')
-      await page.goto(`${BASE_URL}/enterprise/carbon-formula`)
-      await settle(page)
-      await page.locator('.el-tabs__item').nth(1).click()
-      await settle(page)
-      await page.waitForTimeout(1000)
-      await fillGridFormulaMinimalValidCase(page)
-      await page.locator('.el-tab-pane:visible .el-button--primary').first().click()
-      const gridToast = await waitForAnyToast(page, 6000)
-      await page.waitForFunction(
-        () => !!document.querySelector('.el-tab-pane.is-active .el-descriptions'),
-        undefined,
-        { timeout: 8000 },
-      ).catch(() => undefined)
-      if ((await page.locator('.el-tab-pane:visible .el-descriptions').count()) === 0) throw new Error(`Power grid result did not render. toast=${gridToast}`)
-    })
-    await recordCase(page, 'S12 Formula', 'S12-04', 'empty value validation', 'P2', async () => {
-      await page.goto(`${BASE_URL}/enterprise/carbon-formula`)
-      await settle(page)
-      await page.locator('.el-button--primary').first().click()
-      await page.waitForTimeout(800)
-      if ((await page.locator('.el-form-item__error, .el-message').count()) === 0) {
-        throw new Error('Formula calculator does not show client-side empty-field validation')
+      if (!page.url().includes('/enterprise/carbon/upload')) {
+        throw new Error(`Expected redirect to /enterprise/carbon/upload, got ${page.url()}`)
+      }
+      if ((await page.locator('.upload-page').count()) === 0) {
+        throw new Error('Upload page did not render after redirect')
       }
     })
 

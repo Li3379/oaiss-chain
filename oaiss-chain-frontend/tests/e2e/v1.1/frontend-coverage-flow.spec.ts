@@ -171,15 +171,16 @@ test.describe('Frontend Coverage Flow', () => {
       await expect(page).not.toHaveURL(/error|500/)
     })
 
-    test('carbon formula calculator page loads (v1.1 feature)', async ({ page }) => {
+    // 15-05 / D-15-13：计算器页面已删除，旧路径降级为到填报页的纯重定向。
+    // 原用例断言「有 ≥2 个 tab」——那些 tab 已随页面一起消失，保留就是静默失效。
+    // 这里改为直接覆盖落点页（填报页）可达，重定向本身由 smoke S12 与
+    // router/__tests__/carbonFormulaRedirect.test.ts 覆盖。
+    test('carbon filing page loads (legacy calculator merged in)', async ({ page }) => {
       await loginViaApi(page, TEST_USERS.enterprise.username, TEST_USERS.enterprise.password)
-      await page.goto('/enterprise/carbon-formula')
+      await page.goto('/enterprise/carbon/upload')
       await page.waitForLoadState('networkidle')
 
-      // Check for tabs (power generation + power grid)
-      const tabs = page.getByRole('tab')
-      const count = await tabs.count()
-      expect(count).toBeGreaterThanOrEqual(2)
+      await expect(page.locator('.upload-page')).toBeVisible()
     })
 
     test('enterprise can initiate carbon report creation', async ({ page }) => {

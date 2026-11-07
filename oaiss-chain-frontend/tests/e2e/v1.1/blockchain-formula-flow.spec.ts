@@ -179,28 +179,23 @@ test.describe('Flow: Blockchain & Carbon Formula', () => {
     })
   })
 
-  // ── REQ-06: Carbon Formula Calculator Frontend ──
+  // ── REQ-06: 旧计算器路径的回归保障 ──
+  //
+  // 15-05 / D-15-13 删除了 CarbonFormulaCalculator.vue，其表单能力并入填报页的
+  // 「精确核算」组，旧路径降级为**纯重定向**。原先这里的两条用例分别断言
+  // 「URL 含 carbon-formula」与「页面有 ≥2 个 tab」——后者断言的 tab 已不存在，
+  // 前者会在重定向后必然失败（URL 变成 /enterprise/carbon/upload）。
+  //
+  // 保留一条断言「旧路径可访问且落到填报页」，避免能力被无声移除。
+  // 「纯 redirect、无 name/component/meta」的结构由
+  // src/router/__tests__/carbonFormulaRedirect.test.ts 静态锁定。
 
-  test.describe('Carbon Formula Calculator Frontend (REQ-06)', () => {
-    test('enterprise user can access formula calculator page', async ({ page }) => {
-      await loginViaApi(page, TEST_USERS.enterprise.username, TEST_USERS.enterprise.password)
-      await page.goto('/enterprise/carbon-formula')
-      await page.waitForLoadState('networkidle')
+  test('legacy formula path redirects to the filing page', async ({ page }) => {
+    await loginViaApi(page, TEST_USERS.enterprise.username, TEST_USERS.enterprise.password)
+    await page.goto('/enterprise/carbon-formula')
+    await page.waitForLoadState('networkidle')
 
-      await expect(page).toHaveURL(/carbon-formula/)
-    })
-
-    test('formula calculator page has tab navigation', async ({ page }) => {
-      await loginViaApi(page, TEST_USERS.enterprise.username, TEST_USERS.enterprise.password)
-      await page.goto('/enterprise/carbon-formula')
-      await page.waitForLoadState('networkidle')
-
-      // 路由是 /enterprise/carbon-formula（早先写的 carbon-formula-calculator 不存在，
-      // 会落到 404 页，自然数不到任何 tab）
-      const tabs = page.getByRole('tab')
-      const tabCount = await tabs.count()
-      expect(tabCount).toBeGreaterThanOrEqual(2)
-    })
+    await expect(page).toHaveURL(/\/enterprise\/carbon\/upload/)
   })
 
   // ── REQ-05: Blockchain Operations ──
