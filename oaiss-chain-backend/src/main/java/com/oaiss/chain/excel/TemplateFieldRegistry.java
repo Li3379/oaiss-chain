@@ -222,6 +222,40 @@ public final class TemplateFieldRegistry {
         };
     }
 
+    /**
+     * 返回发电模板的 10 个煤质量级窗口（内部口径 GJ/t、tC/GJ）。
+     *
+     * <p><b>为什么要把这张表开放给 {@code util} 包：</b>表单/JSON 路径（{@code EmissionDataValidator}）
+     * 与模板导入路径（{@link TemplateParser}）若是两套判据，同一份报告换个入口就绕过全部量级检查
+     * ——这就是 T-15-27 的绕过面。本方法把窗口提升为共享常量，禁止在别处另写一份。</p>
+     *
+     * <p>调用方必须自己完成口径换算：这里返回的是<b>内部计算口径</b>，而
+     * {@code nationalStandardInputs} 存的是国标原始口径（kJ/kg、tC/TJ），
+     * 换算系数恒为 1000（见 {@code UnitConversionService}）。</p>
+     *
+     * @return 不可变 Map，键为 {@code <fuel>Ncv} / {@code <fuel>Cc}
+     */
+    public static Map<String, MagnitudeWindow> powgenMagnitudeWindows() {
+        return POWGEN_MAGNITUDE_WINDOWS;
+    }
+
+    /**
+     * 五个煤种共用的低位发热量窗口（内部口径 GJ/t）。
+     *
+     * <p>表里五类煤逐行重复同一对值，便捷访问器让调用方不必猜 key，
+     * 也不必假设「随便取一行就代表全部」。</p>
+     */
+    public static MagnitudeWindow coalNcvWindow() {
+        return POWGEN_MAGNITUDE_WINDOWS.get("rawCoalNcv");
+    }
+
+    /**
+     * 五个煤种共用的单位热值含碳量窗口（内部口径 tC/GJ）。
+     */
+    public static MagnitudeWindow coalCcWindow() {
+        return POWGEN_MAGNITUDE_WINDOWS.get("rawCoalCc");
+    }
+
     private static TemplateField numeric(String key, String cnName, String unit, String exampleValue) {
         return new TemplateField(key, cnName, unit,
                 BigDecimal.ZERO, null, false, TemplateField.CellKind.DECIMAL, exampleValue);

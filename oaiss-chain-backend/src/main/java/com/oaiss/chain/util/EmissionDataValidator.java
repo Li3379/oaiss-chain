@@ -3,9 +3,11 @@ package com.oaiss.chain.util;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.exception.CarbonException;
+import com.oaiss.chain.excel.TemplateFieldRegistry;
 
 import java.math.BigDecimal;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -15,7 +17,9 @@ import java.util.Map;
  * 1. 结构与语法校验：严格要求为有效 JSON 对象结构，防止畸形文本或数组结构绕过解析；
  * 2. 深度非负递归审计：遍历 JSON 树形结构的所有节点（含对象、数组、标量数值及字符串形式数值），
  *    一旦发现任何小于零的负数值，立即强阻断并抛出 {@link CarbonException}；
- * 3. 多模式汇总计算：兼容标准排放项数组（activity_data * emission_factor）、标量简写（如电网/发电公式直传）
+ * 3. 煤质参数量级校验：对 {@code nationalStandardInputs} 下的 10 个煤质键（五煤种 × NCV/CC）
+ *    做量级断言，判据与模板导入路径同源（见 {@link TemplateFieldRegistry#powgenMagnitudeWindows()}）；
+ * 4. 多模式汇总计算：兼容标准排放项数组（activity_data * emission_factor）、标量简写（如电网/发电公式直传）
  *    及显式 totalEmission，精准计算范围一、二、三及总排放量。
  * </p>
  *
@@ -23,6 +27,31 @@ import java.util.Map;
  * @since 1.0.0
  */
 public final class EmissionDataValidator {
+
+    /** 五个煤种前缀 → 中文名（报错消息必须可诊断到具体煤种）。 */
+    private static final Map<String, String> COAL_PREFIX_CN_NAMES = Map.of(
+            "rawCoal", "原煤",
+            "cleanedCoal", "洗精煤",
+            "otherWashedCoal", "其他洗煤",
+            "briquette", "型煤",
+            "otherCoal", "其他煤"
+    );
+
+    /** 煤种前缀的稳定顺序（{@code Map.of} 迭代顺序不稳定，报错与用例都需要确定性）。 */
+    private static final List<String> COAL_PREFIXES = List.of(
+            "rawCoal", "cleanedCoal", "otherWashedCoal", "briquette", "otherCoal");
+
+    /**
+     * 国标口径与内部口径之间的换算系数，恒为 1000。
+     *
+     * <p>1 GJ/t = 1000 kJ/kg，1 tC/GJ = 1000 tC/TJ（见 {@code UnitConversionService} 类注释）。
+     * 本类把<b>窗口 ×1000</b> 换算到国标口径后与原始值比较，而<b>不是</b>把值 ÷1000 换算到内部口径：
+     * 乘法不引入 scale / rounding 选择，边界值（如恰好 5000 kJ/kg）不会因舍入方向产生假阴性。</p>
+     *
+     * <p><b>方向警告：</b>绝不能把「值 ×1000」拿去和内部口径窗口比 ——
+     * {@code 20908 × 1000 = 20,908,000} 对 {@code [5, 40]} 必然越界，会让全部合法报告被拒（T-15-28）。</p>
+     */
+    private static final BigDecimal CALIBER_FACTOR = BigDecimal.valueOf(1000);
 
     private EmissionDataValidator() {
         // 工具类私有构造
@@ -78,6 +107,9 @@ public final class EmissionDataValidator {
 
         // 深度递归遍历所有叶子节点，排查任何负数值与非法格式
         assertNoNegativeValues(rootNode, "$");
+
+        // 煤质参数量级：与模板导入路径共用同一份窗口
+        assertMagnitudeReasonable(rootNode);
 
         // 计算 scope1, scope2, scope3 及总排放量
         BigDecimal scope1 = calculateScopeTotal(rootNode, "scope1");
@@ -189,6 +221,102 @@ public final class EmissionDataValidator {
                 assertNoNegativeValues(field.getValue(), path + "." + field.getKey());
             }
         }
+    }
+
+    /**
+     * 煤质参数量级断言：五煤种 × NCV/CC 共 10 个键。
+     *
+     * <p><b>为什么需要这一步：</b>模板导入路径（{@code TemplateParser}）一直有这 10 个量级窗口，
+     * 表单/JSON 路径此前一个都没有 —— 同一份报告换个入口就绕过全部量级检查，
+     * 「把 GJ/t 当 kJ/kg 填」造成的 1000× 排放偏差因此无人察觉（T-15-26 / T-15-27）。
+     * 本方法把两条路径的判据合并为同一份常量（{@link TemplateFieldRegistry#powgenMagnitudeWindows()}）。</p>
+     *
+     * <p><b>作用范围严格受限：</b>只读 {@code nationalStandardInputs} 对象，只判这 10 个键。
+     * 存量估算型（三列半）与标量型载荷没有该对象，直接跳过；{@code emission_factor} /
+     * {@code activity_data} 一律不判 —— 因子跨行业与跨区域波动极大，任何窄窗口都会误杀真实数据
+     * （理由与 {@code TemplateFieldRegistry.POWGEN_MAGNITUDE_WINDOWS} 的 javadoc 同源，不另写一套）。</p>
+     *
+     * <p><b>换算方向（本类最容易搞错的一处）：</b></p>
+     * <ul>
+     *   <li>{@code nationalStandardInputs} 里是<b>国标原始口径</b>：NCV 为 kJ/kg（如 20908）、
+     *       CC 为 tC/TJ（如 27.84）；</li>
+     *   <li>registry 的窗口是<b>内部计算口径</b>：NCV 为 GJ/t（[5, 40]）、CC 为 tC/GJ（[0.012, 0.045]）；</li>
+     *   <li>因此必须把<b>窗口 ×1000</b>（→ [5000, 40000] kJ/kg、[12, 45] tC/TJ）再与原始值比较。</li>
+     * </ul>
+     * <p>把「值 ×1000」写进实现会让 20908 变成 20,908,000，对任何窗口都越界，
+     * 结果是全部合法报告被拒（T-15-28 的误杀面）。</p>
+     *
+     * <p><b>0 与缺失跳过：</b>0 表示「本期无消耗/未启用该煤种」，模板示例行就是这么写的；
+     * 键缺失同样合法（该煤种未用）。对它们做量级判定会把系统自己的示例判成非法。</p>
+     *
+     * @param rootNode 已确认为 JSON 对象的根节点
+     * @throws CarbonException 任一非零煤质键超出合理量级时抛出，消息含中文名、实际值与允许窗口
+     */
+    private static void assertMagnitudeReasonable(JsonNode rootNode) {
+        JsonNode inputs = rootNode.get("nationalStandardInputs");
+        if (inputs == null || !inputs.isObject()) {
+            return;
+        }
+
+        TemplateFieldRegistry.MagnitudeWindow ncvWindow = TemplateFieldRegistry.coalNcvWindow();
+        TemplateFieldRegistry.MagnitudeWindow ccWindow = TemplateFieldRegistry.coalCcWindow();
+
+        for (String prefix : COAL_PREFIXES) {
+            assertSingleCoalMagnitude(inputs, prefix, "Ncv", "低位发热量", "kJ/kg",
+                    ncvWindow, "GJ/t 与 kJ/kg");
+            assertSingleCoalMagnitude(inputs, prefix, "Cc", "单位热值含碳量", "tC/TJ",
+                    ccWindow, "tC/GJ 与 tC/TJ");
+        }
+    }
+
+    private static void assertSingleCoalMagnitude(JsonNode inputs, String prefix, String suffix,
+                                                  String paramCnName, String unit,
+                                                  TemplateFieldRegistry.MagnitudeWindow window,
+                                                  String mixedUnits) {
+        if (window == null) {
+            return;
+        }
+        BigDecimal value = readNumericOrNull(inputs.get(prefix + suffix));
+        if (value == null || value.signum() == 0) {
+            // 缺失或非数值 = 该煤种未启用；0 = 本期无消耗。两者都不参与量级判定。
+            return;
+        }
+
+        // 窗口 ×1000 换算到国标口径（唯一实现方式：无除法、无舍入）
+        BigDecimal min = window.min().multiply(CALIBER_FACTOR);
+        BigDecimal max = window.max().multiply(CALIBER_FACTOR);
+
+        if (value.compareTo(min) < 0 || value.compareTo(max) > 0) {
+            String coalCn = COAL_PREFIX_CN_NAMES.getOrDefault(prefix, prefix);
+            throw CarbonException.submitFailed(
+                    coalCn + paramCnName + " " + plain(value) + " " + unit
+                            + " 超出合理量级 [" + plain(min) + ", " + plain(max) + "] " + unit
+                            + "，请检查是否把 " + mixedUnits + " 混用");
+        }
+    }
+
+    /**
+     * 读取数值节点：数值型直接取值，字符串型尝试解析；其余（缺失、null、布尔、对象）返回 null。
+     */
+    private static BigDecimal readNumericOrNull(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isNumber()) {
+            return node.decimalValue();
+        }
+        if (node.isTextual()) {
+            try {
+                return new BigDecimal(node.asText().trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static String plain(BigDecimal value) {
+        return value.stripTrailingZeros().toPlainString();
     }
 
     /**
