@@ -76,9 +76,6 @@ public final class TemplateParser {
     /** 错误码：单位量级与本列应填口径相差数量级（如把 GJ/t 当 kJ/kg 填）。 */
     private static final String CODE_MAGNITUDE_OUT_OF_RANGE = "import.magnitudeOutOfRange";
 
-    /** 量级检查的模板口径与内部口径换算倍率（GJ/t ×1000 = kJ/kg；tC/GJ ×1000 = tC/TJ）。 */
-    private static final BigDecimal MAGNITUDE_DISPLAY_FACTOR = new BigDecimal("1000");
-
     /**
      * 五组燃料的跨字段条件必填关系（权威来源：{@code PowerGenerationFormulaService.calculateFuelEmission()}）。
      *
@@ -325,17 +322,12 @@ public final class TemplateParser {
         }
 
         TemplateFieldRegistry.MagnitudeWindow window = windows.get(field.key());
-        // 0 在本模板里是「未填/无该项」的语义：registry 的示例行把未启用的燃料列写成 0，
-        // 对 0 做量级判定会把系统自己的模板示例判成非法。量级检查只对非零值生效，
-        // 它要拦的是「把另一种单位当成本单位填」造成的 1000× 偏差，而不是缺省值。
-        if (window != null && value.signum() != 0) {
-            BigDecimal internalValue = convertToInternal(field.key(), value, unitConversionService);
-            if (internalValue.compareTo(window.min()) < 0
-                    || internalValue.compareTo(window.max()) > 0) {
-                collector.add(excelRow, field.cnName(), cell, CODE_MAGNITUDE_OUT_OF_RANGE,
-                        magnitudeRangeText(field.key(), window));
-                return;
-            }
+        // 判据与报告落库路径共用一份实现（MagnitudeValidator），本类不再自带量级逻辑。
+        // 0 = 未启用、闭区间、换算规则都在校验器里，语义与重构前逐字等价。
+        if (MagnitudeValidator.isOutOfRange(field.key(), value, window, unitConversionService)) {
+            collector.add(excelRow, field.cnName(), cell, CODE_MAGNITUDE_OUT_OF_RANGE,
+                    MagnitudeValidator.rangeText(field.key(), window));
+            return;
         }
 
         if ("outputQuantity".equals(field.key())) {
@@ -398,38 +390,6 @@ public final class TemplateParser {
         collector.add(rowIndex + 1, field.cnName(),
                 CellAddress.address(rowIndex, columnIndexByKey.get(key)),
                 CODE_REQUIRED, field.rangeText());
-    }
-
-    /**
-     * 把模板口径（kJ/kg、tC/TJ）换算成量级窗口的内部口径（GJ/t、tC/GJ）。
-     *
-     * <p>换算唯一入口是 {@link UnitConversionService}；本类不复制任何换算系数。</p>
-     */
-    private static BigDecimal convertToInternal(String key, BigDecimal value,
-                                                UnitConversionService unitConversionService) {
-        if (key.endsWith("Ncv")) {
-            return unitConversionService.kjPerKgToGjPerT(value);
-        }
-        if (key.endsWith("Cc")) {
-            return unitConversionService.tcPerTjToTcPerGj(value);
-        }
-        throw CarbonException.dataFormatError("未定义量级换算规则的字段: " + key);
-    }
-
-    /**
-     * 把内部口径窗口渲染成模板口径的人读区间，如 {@code 5000 ~ 40000 kJ/kg}。
-     */
-    private static String magnitudeRangeText(String key,
-                                             TemplateFieldRegistry.MagnitudeWindow window) {
-        boolean ncv = key.endsWith("Ncv");
-        String unit = ncv ? "kJ/kg" : "tC/TJ";
-        return plain(window.min().multiply(MAGNITUDE_DISPLAY_FACTOR))
-                + " ~ " + plain(window.max().multiply(MAGNITUDE_DISPLAY_FACTOR))
-                + " " + unit;
-    }
-
-    private static String plain(BigDecimal value) {
-        return value.stripTrailingZeros().toPlainString();
     }
 
     private static void assignText(Object request, String key, String value) {
