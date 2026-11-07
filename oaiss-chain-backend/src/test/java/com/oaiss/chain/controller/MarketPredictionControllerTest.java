@@ -18,7 +18,9 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -141,6 +143,53 @@ class MarketPredictionControllerTest {
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(ErrorCode.ML_SERVICE_ERROR));
+    }
+
+    /** fillNewUserStats 是 void：用 doAnswer 就地写入，模拟 service 的真实填充。 */
+    private void stubNewUserStats(long count) {
+        doAnswer(inv -> {
+            MarketForecastResponse r = inv.getArgument(0);
+            r.setNewUserCount(count);
+            r.setNewUserWindowDays(30);
+            return null;
+        }).when(marketPredictionService).fillNewUserStats(any());
+    }
+
+    @Test
+    @DisplayName("正常路径：响应携带 newUserCount 与窗口天数")
+    @WithMockUser(roles = "ENTERPRISE")
+    void shouldAttachNewUserCountOnSuccess() throws Exception {
+        when(marketPredictionService.predictMarketTrend(anyInt()))
+                .thenReturn(sampleResponse);
+        stubNewUserStats(7L);
+
+        mockMvc.perform(post("/ai/market/trend")
+                        .with(csrf())
+                        .param("horizonDays", "30")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.trend").value("up"))
+                .andExpect(jsonPath("$.data.newUserCount").value(7))
+                .andExpect(jsonPath("$.data.newUserWindowDays").value(30));
+    }
+
+    @Test
+    @DisplayName("熔断路径：INSUFFICIENT_DATA 时 newUserCount 仍在（T-13-25 回归）")
+    @WithMockUser(roles = "ENTERPRISE")
+    void shouldKeepNewUserCountWhenForecastIsInsufficient() throws Exception {
+        when(marketPredictionService.predictMarketTrend(anyInt()))
+                .thenThrow(new BusinessException(
+                        ErrorCode.INSUFFICIENT_DATA, "not enough trading days"));
+        stubNewUserStats(7L);
+
+        mockMvc.perform(post("/ai/market/trend")
+                        .with(csrf())
+                        .param("horizonDays", "30")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.trend").value("insufficient-data"))
+                .andExpect(jsonPath("$.data.newUserCount").value(7))
+                .andExpect(jsonPath("$.data.forecastDates").isEmpty());
     }
 
 }
