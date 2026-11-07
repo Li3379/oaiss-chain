@@ -11,6 +11,8 @@ import com.oaiss.chain.dto.ReviewRequest;
 import com.oaiss.chain.dto.PriorPeriodParamsResponse;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.excel.MagnitudeValidator;
+import com.oaiss.chain.excel.TemplateType;
 import com.oaiss.chain.entity.User;
 import com.oaiss.chain.enums.AllocationStateEnum;
 import com.oaiss.chain.enums.CreditEventTypeEnum;
@@ -74,6 +76,8 @@ public class CarbonService {
     private final CertificateGateService certificateGateService;
     private final QuotaAllocationService quotaAllocationService;
     private final com.oaiss.chain.repository.IndustryBenchmarkRepository industryBenchmarkRepository;
+    /** 量级校验的换算入口（与模板导入路径共用 {@code MagnitudeValidator}）。 */
+    private final UnitConversionService unitConversionService;
     /** 2026-11-03 起，审核通过的资产产出改为碳币（不再是配额） */
     private final CarbonCoinService carbonCoinService;
 
@@ -94,6 +98,9 @@ public class CarbonService {
     public CarbonReportResponse createReport(JwtUserDetails currentUser, CarbonReportRequest request) {
         Enterprise enterprise = enterpriseRepository.findByUserId(currentUser.getUserId())
                 .orElseThrow(() -> CarbonException.submitFailed(ENTERPRISE_NOT_FOUND));
+
+        // 量级校验放在解析总量之前：越量级的值不该先参与一次求和再被拒。
+        assertMagnitudeInRange(request.getEmissionData());
 
         BigDecimal[] totals = parseEmissionTotals(request.getEmissionData());
         BigDecimal scope1 = totals[0];
@@ -1129,6 +1136,9 @@ public class CarbonService {
         // 这里改为：清空旧签名，同时在提交时必须重新签名（见 submitReport 的
         // requireFreshSignature 判断）。企业若已无可用密钥，提交会被明确拒绝，
         // 而不是静默产出一份无签名报告。
+        //
+        // 量级校验与 createReport 同一位置：在重算四列之前，越量级的值不参与求和。
+        assertMagnitudeInRange(request.getEmissionData());
         calculateEmissions(report);
 
         // 旧签名覆盖的是旧 emissionData，内容一变必然失效，先清空。
@@ -1289,6 +1299,59 @@ public class CarbonService {
 
     private BigDecimal[] parseEmissionTotals(String emissionData) {
         return EmissionDataValidator.validateAndParse(emissionData, objectMapper);
+    }
+
+    /**
+     * 对携带 {@code nationalStandardInputs} 的 {@code emissionData} 逐字段判量级（REQ-B-03）。
+     *
+     * <p><b>为什么不做在 {@code EmissionDataValidator}：</b>该工具类被上链快照等多处复用，
+     * 把量级判定塞进去会波及全链路。量级校验作为落库前的独立步骤，顺序在
+     * {@code validateAndParse} 之后、解析总量之前。</p>
+     *
+     * <p><b>覆盖边界（D-06）：</b>只覆盖 {@code nationalStandardInputs}（模板产物与单据驱动产物）。
+     * 结构化三列（{@code activity_data × emission_factor}）与计算器扁平标量路径没有该节点，
+     * 直接跳过；它们由 Phase 15 / REQ-P-08 承接（详见
+     * {@link com.oaiss.chain.excel.MagnitudeValidator} 的覆盖边界一节）。</p>
+     *
+     * <p><b>为什么解析失败直接 return：</b>结构合法性由 {@code validateAndParse} 负责并给出
+     * 更明确的错误；这里再报一次只会掩盖它的提示。</p>
+     *
+     * <p><b>为什么未知 templateType 要报错而不是跳过：</b>跳过等于让任意客户端用一个不认识
+     * 的类型名绕过全部量级校验（T-13-34）。</p>
+     *
+     * @param emissionData 客户端提交的排放数据原文
+     * @throws CarbonException 任一煤质键越出量级窗口（DATA_OUT_OF_RANGE，消息带字段名与区间），
+     *                         或 {@code templateType} 缺失/非法（DATA_FORMAT_ERROR）
+     */
+    private void assertMagnitudeInRange(String emissionData) {
+        if (emissionData == null || emissionData.isBlank()) {
+            return;
+        }
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(emissionData);
+        } catch (Exception e) {
+            // 结构错误由 validateAndParse 统一报，不在两处制造两种文案。
+            return;
+        }
+        if (root == null || !root.isObject()) {
+            return;
+        }
+        JsonNode inputs = root.get("nationalStandardInputs");
+        if (inputs == null || !inputs.isObject()) {
+            // 三列 / 计算器路径：本阶段不覆盖（D-06），承接方 Phase 15 / REQ-P-08。
+            return;
+        }
+
+        // 缺 templateType 或取值非法都应由 fromCode 抛出可操作的 3003，不静默跳过。
+        TemplateType type = TemplateType.fromCode(inputs.path("templateType").asText(null));
+        List<String> violations = MagnitudeValidator.collectOutOfRangeFields(
+                inputs, type, unitConversionService);
+        if (!violations.isEmpty()) {
+            // 3005 而非 3003：这不是格式问题，是数值量级问题。
+            throw new CarbonException(ErrorCode.DATA_OUT_OF_RANGE,
+                    "排放数据量级校验未通过：" + String.join("；", violations));
+        }
     }
 
     private CarbonReportResponse toResponse(CarbonReport report) {
