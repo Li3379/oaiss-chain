@@ -85,6 +85,39 @@ export interface BatchCertifyResponse {
   errorMessages: string[]
 }
 
+/**
+ * 上一期可沿用的稳定参数与来源（REQ-P-04 / REQ-P-05）。
+ *
+ * <p><b>键名与持久化口径显式区分</b>：`nationalStandardInputs` 里的 `*Cc` 是 tC/TJ、
+ * `*Ncv` 是国标口径，而这里 `*CarbonPercent` 是百分数、`*NcvKjPerKg` 是 kJ/kg。
+ * 同名键会让两套量纲混成一套（27.84 与 58.2 都是「碳含量」，差着 100 倍）。</p>
+ *
+ * <p><b>这里没有消耗量</b>：`*Fc`、净购入电量、发电量是本期实测值，
+ * 沿用上期等于「忘改旧值就提交」。后端返回体里根本没有这些键。</p>
+ */
+export interface PriorPeriodParamsResponse {
+  found: boolean
+  /** 未找到时的原因：「无上期报告」/「无可用上期参数」/「上期参数格式不可解析」/「上期报告被驳回，无可用参数」 */
+  reason?: string | null
+  priorReportId?: number | null
+  priorReportNo?: string | null
+  periodYear?: number | null
+  periodQuarter?: number | null
+  status?: number | null
+  statusText?: string | null
+  /** 上期报告最后更新时间（实体真实列） */
+  updatedAt?: string | null
+  /** 提交人姓名——注意是「提交人」不是「修改人」：实体无 updatedBy 列 */
+  submitterName?: string | null
+  templateType?: string | null
+  /** 稳定参数：10 个 `*CarbonPercent`/`*NcvKjPerKg` + 脱硫 2 + 电网 1 */
+  params: Record<string, number | undefined>
+  /** 由其他量反算而非原样留存的键（当前为五个 `*CarbonPercent`） */
+  derivedKeys?: string[]
+  /** 被跳过的「已驳回」期次，如 `["2025-Q4"]` */
+  skippedRejectedPeriods?: string[]
+}
+
 /** 碳报告实体 (ThirdParty接口返回) */
 export interface CarbonReport {
   id: number

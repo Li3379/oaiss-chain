@@ -19,7 +19,9 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,8 +31,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class TemplateGeneratorTest {
 
+    /**
+     * Sheet2 六列表头。前五项是 09 阶段约定，第六项「数据来源」由 15-02 追加在末尾。
+     */
     private static final List<String> DOC_HEADERS =
-            List.of("字段名", "中文名", "单位", "国标取值范围", "是否必填");
+            List.of("字段名", "中文名", "单位", "国标取值范围", "是否必填", "数据来源");
 
     @Test
     @DisplayName("每个模板恰好两个 sheet，顺序为「数据录入」在前、「字段说明」在后")
@@ -92,7 +97,7 @@ class TemplateGeneratorTest {
     }
 
     @Test
-    @DisplayName("Sheet2 行数 == 列数 + 1，五个表头逐字匹配")
+    @DisplayName("Sheet2 行数 == 列数 + 1，六个表头逐字匹配")
     void documentationSheet_hasHeaderPlusOneRowPerField() throws IOException {
         for (TemplateType type : TemplateType.values()) {
             int columns = TemplateFieldRegistry.fieldsOf(type).size();
@@ -102,12 +107,92 @@ class TemplateGeneratorTest {
                         type + " 的说明行数必须是表头 1 行 + 字段行");
                 DataFormatter formatter = new DataFormatter();
                 Row header = sheet.getRow(0);
+                assertEquals(DOC_HEADERS.size(), header.getLastCellNum(),
+                        type + " 说明表头必须恰好 " + DOC_HEADERS.size() + " 列");
                 for (int i = 0; i < DOC_HEADERS.size(); i++) {
                     assertEquals(DOC_HEADERS.get(i), formatter.formatCellValue(header.getCell(i)),
                             type + " 说明表头第 " + i + " 列");
                 }
             }
         }
+    }
+
+    @Test
+    @DisplayName("Sheet2 第 6 列「数据来源」每行非空，且与 TemplateSourceHints 同源")
+    void documentationSourceColumn_isFilledForEveryField() throws IOException {
+        for (TemplateType type : TemplateType.values()) {
+            List<TemplateField> fields = TemplateFieldRegistry.fieldsOf(type);
+            try (XSSFWorkbook workbook = open(type)) {
+                Sheet sheet = workbook.getSheetAt(1);
+                DataFormatter formatter = new DataFormatter();
+                for (int i = 0; i < fields.size(); i++) {
+                    TemplateField field = fields.get(i);
+                    Row row = sheet.getRow(i + 1);
+                    assertNotNull(row, type + " 缺少第 " + (i + 1) + " 行说明");
+                    String source = formatter.formatCellValue(row.getCell(5));
+                    assertEquals(TemplateSourceHints.of(field.key()), source,
+                            type + " 字段 " + field.key() + " 的来源列与提示表不一致");
+                    assertFalse(source.isBlank(),
+                            type + " 字段 " + field.key() + " 的来源列不得为空");
+                    assertNotEquals("—", source,
+                            type + " 字段 " + field.key() + " 的来源列落到了未知 key 占位");
+                }
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("Sheet2 原五列零位移：列 0-4 逐字段等于 key/cnName/unit/rangeText/required")
+    void documentationFirstFiveColumns_didNotShift() throws IOException {
+        for (TemplateType type : TemplateType.values()) {
+            List<TemplateField> fields = TemplateFieldRegistry.fieldsOf(type);
+            try (XSSFWorkbook workbook = open(type)) {
+                Sheet sheet = workbook.getSheetAt(1);
+                DataFormatter formatter = new DataFormatter();
+                for (int i = 0; i < fields.size(); i++) {
+                    TemplateField field = fields.get(i);
+                    Row row = sheet.getRow(i + 1);
+                    assertNotNull(row, type + " 缺少第 " + (i + 1) + " 行说明");
+                    assertEquals(field.key(), formatter.formatCellValue(row.getCell(0)),
+                            type + " 第 " + (i + 1) + " 行列 0 位移");
+                    assertEquals(field.cnName(), formatter.formatCellValue(row.getCell(1)),
+                            type + " 第 " + (i + 1) + " 行列 1 位移");
+                    assertEquals(field.unit(), formatter.formatCellValue(row.getCell(2)),
+                            type + " 第 " + (i + 1) + " 行列 2 位移");
+                    assertEquals(field.rangeText(), formatter.formatCellValue(row.getCell(3)),
+                            type + " 第 " + (i + 1) + " 行列 3 位移");
+                    assertEquals(field.required() ? "是" : "否",
+                            formatter.formatCellValue(row.getCell(4)),
+                            type + " 第 " + (i + 1) + " 行列 4 位移");
+                }
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("五个煤种的发热量与含碳量共 10 行：来源列写「必须实测」且不含数值区间")
+    void coalMeasuredRows_sourceColumnSaysMustMeasure() throws IOException {
+        int checked = 0;
+        for (TemplateType type : TemplateType.values()) {
+            List<TemplateField> fields = TemplateFieldRegistry.fieldsOf(type);
+            try (XSSFWorkbook workbook = open(type)) {
+                Sheet sheet = workbook.getSheetAt(1);
+                DataFormatter formatter = new DataFormatter();
+                for (int i = 0; i < fields.size(); i++) {
+                    TemplateField field = fields.get(i);
+                    if (!field.key().endsWith("Ncv") && !field.key().endsWith("Cc")) {
+                        continue;
+                    }
+                    String source = formatter.formatCellValue(sheet.getRow(i + 1).getCell(5));
+                    assertTrue(source.contains("必须实测"),
+                            type + " 字段 " + field.key() + " 的来源列必须写明「必须实测」，实际：" + source);
+                    assertFalse(source.matches(".*\\d+\\s*[~-]\\s*\\d+.*"),
+                            type + " 字段 " + field.key() + " 的来源列不得出现数值区间，实际：" + source);
+                    checked++;
+                }
+            }
+        }
+        assertEquals(10, checked, "五类煤 × (发热量 + 含碳量) 应恰好 10 行");
     }
 
     @Test

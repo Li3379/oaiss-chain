@@ -871,4 +871,74 @@ class CarbonControllerTest {
 
         verify(carbonTemplateService, times(1)).exportReportExcel(any(JwtUserDetails.class), eq(999L));
     }
+
+    // ==================== 沿用上期参数（REQ-P-04 / REQ-P-05） ====================
+
+    @Test
+    @DisplayName("沿用上期参数-企业角色调用返回 200 且响应体含 found 字段")
+    void testGetPriorPeriodParamsReturnsFound() throws Exception {
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        PriorPeriodParamsResponse response = PriorPeriodParamsResponse.builder()
+                .found(true)
+                .priorReportId(88L)
+                .priorReportNo("CR2025Q4001")
+                .periodYear(2025)
+                .periodQuarter(4)
+                .status(3)
+                .statusText("审核通过")
+                // 「提交人」而非「修改人」：实体无 updatedBy 列（D-15-06 登记偏差）
+                .submitterName("张三")
+                .updatedAt(LocalDateTime.of(2026, 1, 5, 10, 30))
+                .templateType("POWGEN_25")
+                .params(java.util.Map.of("rawCoalCarbonPercent", new BigDecimal("58.21")))
+                .derivedKeys(List.of("rawCoalCarbonPercent"))
+                .skippedRejectedPeriods(List.of())
+                .build();
+
+        when(carbonService.getPriorPeriodParams(any(JwtUserDetails.class), eq(2026), eq(1)))
+                .thenReturn(response);
+
+        mockMvc.perform(get("/carbon/prior-params").param("year", "2026").param("quarter", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.found").value(true))
+                .andExpect(jsonPath("$.data.priorReportNo").value("CR2025Q4001"))
+                .andExpect(jsonPath("$.data.submitterName").value("张三"))
+                .andExpect(jsonPath("$.data.statusText").value("审核通过"));
+
+        verify(carbonService, times(1))
+                .getPriorPeriodParams(any(JwtUserDetails.class), eq(2026), eq(1));
+    }
+
+    @Test
+    @DisplayName("沿用上期参数-found=false 时 reason 原样透出（业务结果，仍是 200）")
+    void testGetPriorPeriodParamsNotFoundIsBusinessResult() throws Exception {
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        when(carbonService.getPriorPeriodParams(any(JwtUserDetails.class), eq(2026), isNull()))
+                .thenReturn(PriorPeriodParamsResponse.builder()
+                        .found(false)
+                        .reason("上期报告被驳回，无可用参数")
+                        .params(java.util.Map.of())
+                        .derivedKeys(List.of())
+                        .skippedRejectedPeriods(List.of("2025-Q4"))
+                        .build());
+
+        // 年度报告（不带 quarter）也必须是合法请求
+        mockMvc.perform(get("/carbon/prior-params").param("year", "2026"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.found").value(false))
+                .andExpect(jsonPath("$.data.reason").value("上期报告被驳回，无可用参数"))
+                .andExpect(jsonPath("$.data.skippedRejectedPeriods[0]").value("2025-Q4"));
+
+        verify(carbonService, times(1))
+                .getPriorPeriodParams(any(JwtUserDetails.class), eq(2026), isNull());
+    }
 }

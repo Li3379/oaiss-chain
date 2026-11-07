@@ -183,4 +183,66 @@ public interface CarbonReportRepository extends JpaRepository<CarbonReport, Long
             @Param("enterpriseId") Long enterpriseId,
             @Param("periodPrefix") String periodPrefix,
             @Param("statuses") List<Integer> statuses);
+
+    /**
+     * 取「严格早于目标周期」的报告候选，用于沿用上期参数（REQ-P-04）。
+     *
+     * <p><b>为什么要排除 {@code REJECTED}</b>：被驳回报告的数据是被审核员否定过的，
+     * 静默沿用它等于把已否决的数字带进新一期。排除条件由调用方传入
+     * {@code ReportStatusEnum.REJECTED.getCode()}，不写字面量 4——状态语义调整时
+     * 这里会跟着枚举走。</p>
+     *
+     * <p><b>周期比较口径</b>（对 {@code period_year} / {@code period_quarter} 做比较，
+     * 不解析自由文本 {@code accountingPeriod}）：</p>
+     * <ul>
+     *   <li>{@code periodYear} 非空是硬性前提——历史上未回填年度的存量报告无法参与比较；</li>
+     *   <li>年度早于目标年度，或年度相同且目标季度非空且季度早于目标季度；</li>
+     *   <li>目标季度为空表示目标是年度报告，此时只比较年度；</li>
+     *   <li>同年度内季度为 null（年度报告）的候选排在所有季度报告之后。</li>
+     * </ul>
+     *
+     * <p><b>排序</b>：年度降序、季度降序（null 排后）。调用方带 {@code Pageable} 上限，
+     * 避免历史报告多时全量加载（T-15-05）。</p>
+     */
+    @Query("SELECT r FROM CarbonReport r WHERE r.deleted = false "
+            + "AND r.enterpriseId = :enterpriseId "
+            + "AND r.periodYear IS NOT NULL "
+            + "AND r.status <> :excludedStatus "
+            + "AND (r.periodYear < :year "
+            + "     OR (r.periodYear = :year AND :quarter IS NOT NULL "
+            + "         AND r.periodQuarter IS NOT NULL AND r.periodQuarter < :quarter)) "
+            + "ORDER BY r.periodYear DESC, r.periodQuarter DESC")
+    List<CarbonReport> findPriorPeriodCandidates(
+            @Param("enterpriseId") Long enterpriseId,
+            @Param("year") Integer year,
+            @Param("quarter") Integer quarter,
+            @Param("excludedStatus") Integer excludedStatus,
+            Pageable pageable);
+
+    /**
+     * 取「严格早于目标周期」且处于指定状态的报告（沿用上期的「被驳回期次」探测）。
+     *
+     * <p>周期口径与 {@link #findPriorPeriodCandidates} **逐字相同**——只把状态谓词反过来
+     * （候选是 {@code <> :excludedStatus}，这里是 {@code = :status}）。
+     * 两者口径若不一致会出现「候选里没有、驳回探测里也没有」的盲区：例如目标 2026-Q3、
+     * 上期 2026-Q2 被驳回时，若探测只比年度（{@code periodYear < 2026}）就会漏掉它，
+     * 从而把「上期报告被驳回」误报成「无上期报告」，企业得不到「去修改重提」的提示。</p>
+     *
+     * <p>返回实体（而不是 count）是因为前端要显示**被跳过的具体期次**
+     * （{@code skippedRejectedPeriods = ["2025-Q4"]}）——只给个数没法让跳过这件事可见。</p>
+     */
+    @Query("SELECT r FROM CarbonReport r WHERE r.deleted = false "
+            + "AND r.enterpriseId = :enterpriseId "
+            + "AND r.periodYear IS NOT NULL "
+            + "AND r.status = :status "
+            + "AND (r.periodYear < :year "
+            + "     OR (r.periodYear = :year AND :quarter IS NOT NULL "
+            + "         AND r.periodQuarter IS NOT NULL AND r.periodQuarter < :quarter)) "
+            + "ORDER BY r.periodYear DESC, r.periodQuarter DESC")
+    List<CarbonReport> findPriorPeriodByStatus(
+            @Param("enterpriseId") Long enterpriseId,
+            @Param("year") Integer year,
+            @Param("quarter") Integer quarter,
+            @Param("status") Integer status,
+            Pageable pageable);
 }

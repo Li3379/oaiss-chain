@@ -12,6 +12,7 @@ import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
 import com.oaiss.chain.dto.PowerGenerationCalculationResponse;
 import com.oaiss.chain.dto.PowerGridCalculationRequest;
 import com.oaiss.chain.dto.PowerGridCalculationResponse;
+import com.oaiss.chain.dto.PriorPeriodParamsResponse;
 import com.oaiss.chain.dto.ReviewRequest;
 import com.oaiss.chain.dto.TemplatePreviewResponse;
 import com.oaiss.chain.excel.TemplateType;
@@ -458,6 +459,48 @@ public class CarbonController {
             case POWGEN_25 -> "OAISS_发电企业碳核算模板.xlsx";
             case POWERGRID_9 -> "OAISS_电网企业碳核算模板.xlsx";
         };
+    }
+
+    /**
+     * 【业务功能】：查询本企业上一期可沿用的稳定参数与来源（REQ-P-04 / REQ-P-05）
+     * 【对应前端页面】：views/enterprise/CarbonUpload.vue (/enterprise/carbon/upload) 的报表单弹窗
+     * 【对应前端API】：api/carbon.ts -> getPriorPeriodParams()
+     * 【可见UI操作】：创建态选定核算周期后，煤种小节的化验单字段被预填并在每个值旁显示 ⓘ 来源
+     * <p>
+     * <b>本端点不接受任何企业或报告标识</b>：企业由 {@code @AuthenticationPrincipal} 派生。
+     * 这是 T-15-01 / T-15-02 的结构性防线——query 可自由构造，但构造不出「查别家企业」。
+     * <p>
+     * {@code found=false} 仍是 HTTP 200：它是业务结果（无上期/上期被驳回），
+     * 前端据 {@code reason} 显示一行说明，不需要当成错误处理。
+     */
+    @AuditLog(module = "碳核算管理", action = "PRIORPERIODPARAMS", description = "碳核算管理 查询沿用上期参数")
+    @GetMapping("/prior-params")
+    @Operation(
+            summary = "Get prior period params",
+            description = "Derive the previous reporting period's stable carbon params for the "
+                    + "authenticated enterprise, with provenance. Rejected reports are excluded.",
+            security = @SecurityRequirement(name = "Bearer Authentication")
+    )
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "200",
+                    description = "Prior period params (found=false carries a reason instead)",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = PriorPeriodParamsResponse.class))
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "403",
+                    description = "Forbidden - caller is not an enterprise account"
+            )
+    })
+    @PreAuthorize("hasRole('ENTERPRISE')")
+    public ApiResponse<PriorPeriodParamsResponse> getPriorPeriodParams(
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
+            @Parameter(description = "目标核算年度", required = true)
+            @RequestParam Integer year,
+            @Parameter(description = "目标核算季度 1-4；年度报告不传")
+            @RequestParam(required = false) Integer quarter) {
+        return ApiResponse.success(carbonService.getPriorPeriodParams(currentUser, year, quarter));
     }
 
     /**

@@ -8,6 +8,7 @@ import com.oaiss.chain.dto.BatchCertifyResponse;
 import com.oaiss.chain.dto.CarbonReportRequest;
 import com.oaiss.chain.dto.CarbonReportResponse;
 import com.oaiss.chain.dto.ReviewRequest;
+import com.oaiss.chain.dto.PriorPeriodParamsResponse;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.User;
@@ -37,8 +38,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 @Slf4j
 @Service
@@ -647,6 +651,241 @@ public class CarbonService {
         CarbonReportResponse response = toResponse(report);
         response.setSignatureValid(signatureValid);
         return response;
+    }
+
+    // ==================== 沿用上期参数（REQ-P-04 / REQ-P-05） ====================
+
+    /** 沿用查询的候选上限：单企业报告量级为数十份，5 条足够回溯到最近一份含国家参数的 */
+    private static final int PRIOR_PERIOD_CANDIDATE_LIMIT = 5;
+
+    /** 五个煤种在 {@code nationalStandardInputs} 里的键前缀（与 EmissionDataMapper 逐字一致） */
+    private static final List<String> PRIOR_PERIOD_FUEL_PREFIXES = List.of(
+            "rawCoal", "cleanedCoal", "otherWashedCoal", "briquette", "otherCoal");
+
+    /** 无量纲碰撞的三个原名键：脱硫排放因子 / 脱硫转化率 / 电网排放因子 */
+    private static final List<String> PRIOR_PERIOD_PLAIN_KEYS = List.of(
+            "desulfEmissionFactor", "desulfConversionRate", "gridEmissionFactor");
+
+    private static final String PRIOR_REASON_NO_REPORT = "无上期报告";
+    private static final String PRIOR_REASON_NO_PARAMS = "无可用上期参数";
+    private static final String PRIOR_REASON_UNPARSABLE = "上期参数格式不可解析";
+    private static final String PRIOR_REASON_REJECTED = "上期报告被驳回，无可用参数";
+
+    /**
+     * 取上一期可沿用的稳定参数与来源（REQ-P-04 / REQ-P-05）。
+     *
+     * <h2>租户边界（T-15-01 / T-15-02）</h2>
+     *
+     * <p>企业 ID **只**来自 {@code enterpriseRepository.findByUserId(当前登录用户)}，
+     * 本方法签名里不存在任何企业 ID 或报告 ID 入参——跨租户读取在服务层结构性地不可能。
+     * 前端也没有可传的此类参数。</p>
+     *
+     * <h2>被驳回报告的边界（REQ-P-04）</h2>
+     *
+     * <p>候选查询在 JPQL 层就排除 {@code ReportStatusEnum.REJECTED}。排除后若仍有更早期次，
+     * 正常取那一期，并把被跳过的期次写进 {@code skippedRejectedPeriods} 让「跳过」可见
+     * 而不是无声发生；排除后若无候选但确实存在被驳回期次，返回 {@code found=false} +
+     * 明确原因，绝不静默沿用一个已被审核员否决的数字。</p>
+     *
+     * <h2>只返回稳定参数（D-15-04）</h2>
+     *
+     * <p>返回体里不存在任何消耗量键（{@code *Fc}）、净购入电量、发电量——
+     * 前端没有字段可预填，物理上不可能「忘改旧值就提交」（T-15-03）。</p>
+     *
+     * <h2>含碳量为什么是反算值（T-15-04）</h2>
+     *
+     * <p>原始化验单口径（元素碳含量百分数）尚未持久化（REQ-P-06 延后），
+     * 持久化的只有国标口径 {@code *Cc}（tC/TJ）。因此 {@code *CarbonPercent} 由
+     * {@code cc × ncv ÷ 10000} 反算得出，并登记进 {@code derivedKeys}，浮层如实标注「反算」。
+     * 该式与前端 {@code gbTable1.deriveCarbonContent} 的
+     * {@code C × 1e6 / NCV / 100} 互为逆运算，单测断言互逆。</p>
+     *
+     * @param currentUser 已认证用户（企业 ID 的唯一来源）
+     * @param year        目标核算年度（必填）
+     * @param quarter     目标核算季度 1-4；年度报告传 null 或 0
+     */
+    @Transactional(readOnly = true)
+    public PriorPeriodParamsResponse getPriorPeriodParams(JwtUserDetails currentUser,
+                                                           Integer year, Integer quarter) {
+        Enterprise enterprise = enterpriseRepository.findByUserId(currentUser.getUserId())
+                .orElseThrow(() -> CarbonException.submitFailed(ENTERPRISE_NOT_FOUND));
+
+        // 0 是前端「年度报告」选项的取值，语义等同「不限定季度」——不归一的话
+        // `periodQuarter < 0` 恒假，年度报告会一条上期都取不到。
+        Integer effectiveQuarter = (quarter == null || quarter <= 0) ? null : quarter;
+        Integer rejectedCode = ReportStatusEnum.REJECTED.getCode();
+
+        List<CarbonReport> rejected = carbonReportRepository.findPriorPeriodByStatus(
+                enterprise.getId(), year, effectiveQuarter, rejectedCode,
+                PageRequest.of(0, PRIOR_PERIOD_CANDIDATE_LIMIT));
+        List<String> skippedRejectedPeriods = rejected.stream()
+                .map(r -> describePeriod(r.getPeriodYear(), r.getPeriodQuarter()))
+                .toList();
+
+        List<CarbonReport> candidates = carbonReportRepository.findPriorPeriodCandidates(
+                enterprise.getId(), year, effectiveQuarter, rejectedCode,
+                PageRequest.of(0, PRIOR_PERIOD_CANDIDATE_LIMIT));
+
+        if (candidates.isEmpty()) {
+            // 区分「本来就没有上期」与「有上期但被驳回」：后者要给出可操作的原因，
+            // 而不是让企业以为系统没找到任何历史数据。
+            boolean onlyRejected = !skippedRejectedPeriods.isEmpty();
+            return PriorPeriodParamsResponse.builder()
+                    .found(false)
+                    .reason(onlyRejected ? PRIOR_REASON_REJECTED : PRIOR_REASON_NO_REPORT)
+                    .params(Map.of())
+                    .derivedKeys(List.of())
+                    .skippedRejectedPeriods(skippedRejectedPeriods)
+                    .build();
+        }
+
+        // 逐份回溯：最近一期缺国家参数时继续向前，而不是直接判「无可用上期参数」
+        boolean anyUnparsable = false;
+        for (CarbonReport candidate : candidates) {
+            InputsProbe probe = readNationalStandardInputs(candidate.getEmissionData());
+            if (probe.inputs == null) {
+                // 三种「不可用」要区分：坏 JSON 记 anyUnparsable；没有该节点只是「这一期没填国标参数」。
+                // 全部候选都没有参数时报「无可用上期参数」，全部是坏 JSON 时才报「格式不可解析」，
+                // 否则「缺参数」会被误报成「数据损坏」，企业会去做不该做的事（删掉重填）。
+                anyUnparsable = anyUnparsable || probe.unparsable;
+                continue;
+            }
+            ParsedPriorParams p = extractPriorPeriodParams(probe.inputs);
+            if (p == null) {
+                continue;
+            }
+            String submitterName = userRepository.findById(candidate.getSubmitterId())
+                    .map(User::getRealName)
+                    .orElse(null);
+            ReportStatusEnum status = candidate.getStatus() == null
+                    ? null : ReportStatusEnum.fromCode(candidate.getStatus());
+            return PriorPeriodParamsResponse.builder()
+                    .found(true)
+                    .reason(null)
+                    .priorReportId(candidate.getId())
+                    .priorReportNo(candidate.getReportNo())
+                    .periodYear(candidate.getPeriodYear())
+                    .periodQuarter(candidate.getPeriodQuarter())
+                    .status(candidate.getStatus())
+                    .statusText(status == null ? null : status.getDescription())
+                    .updatedAt(candidate.getUpdatedAt())
+                    // 「提交人」而非「修改人」：实体无 updatedBy 列（D-15-06 登记偏差）
+                    .submitterName(submitterName)
+                    .templateType(p.templateType)
+                    .params(p.params)
+                    .derivedKeys(p.derivedKeys)
+                    .skippedRejectedPeriods(skippedRejectedPeriods)
+                    .build();
+        }
+
+        // 有候选但没有一份能给出稳定参数。全部解析失败时报「格式不可解析」，
+        // 其余报「无可用上期参数」——两种原因企业要做的事不同（删掉重填 vs 补化验单数据）。
+        return PriorPeriodParamsResponse.builder()
+                .found(false)
+                .reason(anyUnparsable ? PRIOR_REASON_UNPARSABLE : PRIOR_REASON_NO_PARAMS)
+                .params(Map.of())
+                .derivedKeys(List.of())
+                .skippedRejectedPeriods(skippedRejectedPeriods)
+                .build();
+    }
+
+    /** 从一份报告的 {@code emissionData} 抽出的稳定参数（内部载体，不外泄） */
+    private record ParsedPriorParams(String templateType,
+                                     Map<String, BigDecimal> params,
+                                     List<String> derivedKeys) { }
+
+    /**
+     * {@code nationalStandardInputs} 探测结果。
+     *
+     * <p>{@code unparsable} 与「节点缺失」必须分开：前者是数据损坏（值得报「格式不可解析」），
+     * 后者只是这一期没用模板填报（应报「无可用上期参数」）。</p>
+     */
+    private record InputsProbe(JsonNode inputs, boolean unparsable) {
+        static InputsProbe missing() { return new InputsProbe(null, false); }
+        static InputsProbe broken() { return new InputsProbe(null, true); }
+    }
+
+    /**
+     * 取 {@code emissionData.nationalStandardInputs}。
+     *
+     * <p>只认这个节点——不在 {@code summary}、{@code fuelDetails} 等展示层字段里猜参数
+     * （那些字段的量纲注释与真实值不一致，见 {@code EmissionDataMapper.fillPowerGenerationInputs}）。</p>
+     */
+    private InputsProbe readNationalStandardInputs(String emissionData) {
+        if (emissionData == null || emissionData.isBlank()) {
+            return InputsProbe.missing();
+        }
+        try {
+            JsonNode inputs = objectMapper.readTree(emissionData).path("nationalStandardInputs");
+            return inputs.isObject() ? new InputsProbe(inputs, false) : InputsProbe.missing();
+        } catch (Exception e) {
+            log.warn("沿用上期：emissionData 不可解析，跳过该期次: {}", e.getMessage());
+            return InputsProbe.broken();
+        }
+    }
+
+    /**
+     * 从 {@code nationalStandardInputs} 组装稳定参数；一个稳定值都没有时返回 null。
+     *
+     * <p>返回 null 意味着「这一期不可沿用」，调用方应继续向前回溯。</p>
+     *
+     * <p>键的写入顺序固定为「每个煤种先 CarbonPercent 再 NcvKjPerKg」，与 {@code must_haves}
+     * 里列出的键序一致——测试逐字断言过这个顺序，避免后续新增键时顺序随机漂移。</p>
+     */
+    private ParsedPriorParams extractPriorPeriodParams(JsonNode inputs) {
+        String templateType = inputs.path("templateType").asText(null);
+        Map<String, BigDecimal> params = new LinkedHashMap<>();
+        List<String> derivedKeys = new ArrayList<>();
+
+        for (String prefix : PRIOR_PERIOD_FUEL_PREFIXES) {
+            BigDecimal cc = decimalOrNull(inputs, prefix + "Cc");
+            BigDecimal ncv = decimalOrNull(inputs, prefix + "Ncv");
+            // 含碳量只能反算：持久化的 *Cc 是 tC/TJ，界面要的是百分数（与
+            // gbTable1.deriveCarbonContent 的 C×1e6/NCV/100 互逆）。
+            // 只有 cc 与 ncv 同时可用才反算，否则跳过该键——绝不写 0 或猜一个值。
+            if (cc != null && ncv != null && ncv.compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal percent = cc.multiply(ncv)
+                        .divide(BigDecimal.valueOf(10000), 2, java.math.RoundingMode.HALF_UP);
+                params.put(prefix + "CarbonPercent", percent);
+                derivedKeys.add(prefix + "CarbonPercent");
+            }
+            // 发热量是化验单原值，可原样沿用（kJ/kg，量纲无歧义）
+            if (ncv != null) {
+                params.put(prefix + "NcvKjPerKg", ncv);
+            }
+        }
+
+        for (String key : PRIOR_PERIOD_PLAIN_KEYS) {
+            BigDecimal value = decimalOrNull(inputs, key);
+            if (value != null) {
+                params.put(key, value);
+            }
+        }
+
+        if (params.isEmpty()) {
+            return null;
+        }
+        return new ParsedPriorParams(templateType, params, List.copyOf(derivedKeys));
+    }
+
+    /** 读一个数值键；缺失 / null / 非数值一律返回 null（不把 0 当成「有值」） */
+    private static BigDecimal decimalOrNull(JsonNode parent, String key) {
+        JsonNode node = parent.path(key);
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        if (node.isNumber()) {
+            return node.decimalValue();
+        }
+        String text = node.asText("").trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            return new BigDecimal(text);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     @Transactional

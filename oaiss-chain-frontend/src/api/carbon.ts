@@ -18,6 +18,7 @@ import type {
   CarbonReportResponse,
   PageRequest,
   PageResponse,
+  PriorPeriodParamsResponse,
 } from '../types'
 import { ReportStatusEnum } from '../types'
 
@@ -151,6 +152,23 @@ export function getReport(reportId: number): Promise<CarbonReportResponse> {
 export function exportReportExcel(reportId: number): Promise<Blob> {
   if (!reportId) return Promise.reject(new Error('Report ID is required'))
   return request.get(`/carbon/reports/${reportId}/export/excel`, { responseType: 'blob' })
+}
+
+/**
+ * 【业务功能】：查询本企业上一期可沿用的稳定参数与来源（REQ-P-04 / REQ-P-05）
+ * 【对应前端页面】：CarbonReportForm.vue（CarbonUpload.vue 的报表单弹窗）
+ * 【界面触发操作】：创建态选定核算周期后，煤种小节自动预填并显示 ⓘ 来源
+ * 【后端对应端点】：CarbonController -> GET /carbon/prior-params
+ *
+ * 刻意只接受 year / quarter：企业身份由后端从登录凭据派生。
+ * 任何「传企业 ID」的形态都会给跨租户读取留出入参，这里结构性地不提供。
+ */
+export function getPriorPeriodParams(params: {
+  year: number
+  quarter?: number | null
+}): Promise<PriorPeriodParamsResponse> {
+  if (!params?.year) return Promise.reject(new Error('Year is required'))
+  return request.get('/carbon/prior-params', { params })
 }
 
 export interface AiReportAnalysisResponse {

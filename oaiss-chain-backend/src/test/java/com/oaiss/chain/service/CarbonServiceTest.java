@@ -7,6 +7,7 @@ import com.oaiss.chain.dto.BatchCertifyResponse;
 import com.oaiss.chain.dto.CarbonReportRequest;
 import com.oaiss.chain.dto.CarbonReportResponse;
 import com.oaiss.chain.dto.ReviewRequest;
+import com.oaiss.chain.dto.PriorPeriodParamsResponse;
 import com.oaiss.chain.dto.SignatureResult;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
@@ -39,11 +40,13 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -1630,5 +1633,377 @@ class CarbonServiceTest {
         assertEquals("0", snap.getScope3Emission());
         assertEquals("sig-abc", snap.getSignature(), "快照必须带签名，链上才能独立验证内容未被改");
         assertNotNull(snap.getData(), "快照必须带 emissionData 原文明细");
+    }
+
+    // ==================== 沿用上期参数（REQ-P-04 / REQ-P-05） ====================
+
+    /** 一份「含完整国家参数」的历史报告：5 煤种 × (Cc,Ncv) + 脱硫 2 + 电网 1 */
+    private static final String PRIOR_FULL_INPUTS = "{\"nationalStandardInputs\":{"
+            + "\"templateType\":\"POWGEN_25\","
+            + "\"rawCoalCc\":27.84,\"rawCoalNcv\":20908,"
+            + "\"cleanedCoalCc\":25.1,\"cleanedCoalNcv\":26000,"
+            + "\"otherWashedCoalCc\":24.5,\"otherWashedCoalNcv\":18000,"
+            + "\"briquetteCc\":23.9,\"briquetteNcv\":17000,"
+            + "\"otherCoalCc\":22.8,\"otherCoalNcv\":15000,"
+            + "\"desulfEmissionFactor\":0.5,\"desulfConversionRate\":0.9,"
+            + "\"gridEmissionFactor\":0.5703,"
+            // 下面这些「消耗量」类键必须永远不出现在返回体，即便历史数据里有
+            + "\"rawCoalFc\":1000,\"purchasedElectricity\":500,\"outputQuantity\":60000"
+            + "}}";
+
+    /** 组装一份历史报告（只设沿用查询真正读到的字段） */
+    private CarbonReport priorReport(Long id, Integer year, Integer quarter, Integer status,
+                                    String reportNo, String emissionData) {
+        CarbonReport report = CarbonReport.builder()
+                .reportNo(reportNo)
+                .enterpriseId(1L)
+                .submitterId(7L)
+                .accountingPeriod(quarter == null ? String.valueOf(year) : year + "-Q" + quarter)
+                .title("上期报告")
+                .reportType(1)
+                .emissionData(emissionData)
+                .status(status)
+                .periodYear(year)
+                .periodQuarter(quarter)
+                .build();
+        // Lombok 的 @Builder 不继承父类字段，id 必须显式 set（否则 priorReportId 恒为 null）
+        report.setId(id);
+        return report;
+    }
+
+    /** 让 objectMapper.readTree 对这批 payload 返回真实的 Jackson 节点（被测代码要读 JSON） */
+    private void useRealObjectMapperFor(String... payloads) {
+        ObjectMapper real = new ObjectMapper();
+        for (String payload : payloads) {
+            try {
+                when(objectMapper.readTree(payload)).thenReturn(real.readTree(payload));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("沿用上期-找到候选时返回完整来源四要素与模板类型")
+    void testGetPriorPeriodParamsFound() {
+        CarbonReport prior = priorReport(88L, 2025, 4, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q4001", PRIOR_FULL_INPUTS);
+        prior.setUpdatedAt(LocalDateTime.of(2026, 1, 5, 10, 30));
+        User submitter = new User();
+        submitter.setRealName("张三");
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(eq(1L), eq(2026), eq(1), eq(4), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(eq(1L), eq(2026), eq(1), eq(4), any(Pageable.class)))
+                .thenReturn(List.of(prior));
+        when(userRepository.findById(7L)).thenReturn(Optional.of(submitter));
+        useRealObjectMapperFor(PRIOR_FULL_INPUTS);
+
+        PriorPeriodParamsResponse res =
+                carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        assertTrue(res.getFound());
+        assertNull(res.getReason());
+        assertEquals(Long.valueOf(88L), res.getPriorReportId());
+        assertEquals("CR2025Q4001", res.getPriorReportNo());
+        assertEquals(Integer.valueOf(2025), res.getPeriodYear());
+        assertEquals(Integer.valueOf(4), res.getPeriodQuarter());
+        assertEquals(Integer.valueOf(ReportStatusEnum.APPROVED.getCode()), res.getStatus());
+        assertEquals("审核通过", res.getStatusText());
+        assertEquals(LocalDateTime.of(2026, 1, 5, 10, 30), res.getUpdatedAt());
+        assertEquals("张三", res.getSubmitterName());
+        assertEquals("POWGEN_25", res.getTemplateType());
+        assertTrue(res.getSkippedRejectedPeriods().isEmpty());
+    }
+
+    @Test
+    @DisplayName("沿用上期-键集逐字等于 13 个稳定键，且不含任何消耗量/电量/发电量键")
+    void testGetPriorPeriodParamsKeySetIsStableOnly() {
+        CarbonReport prior = priorReport(88L, 2025, 4, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q4001", PRIOR_FULL_INPUTS);
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of(prior));
+        useRealObjectMapperFor(PRIOR_FULL_INPUTS);
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        // 13 键逐字锁定：多一个或少一个都失败
+        assertEquals(
+                List.of(
+                        "rawCoalCarbonPercent", "rawCoalNcvKjPerKg",
+                        "cleanedCoalCarbonPercent", "cleanedCoalNcvKjPerKg",
+                        "otherWashedCoalCarbonPercent", "otherWashedCoalNcvKjPerKg",
+                        "briquetteCarbonPercent", "briquetteNcvKjPerKg",
+                        "otherCoalCarbonPercent", "otherCoalNcvKjPerKg",
+                        "desulfEmissionFactor", "desulfConversionRate", "gridEmissionFactor"),
+                List.copyOf(res.getParams().keySet()));
+
+        // 消耗量/电量/发电量物理上不在返回体里（T-15-03）
+        for (String key : res.getParams().keySet()) {
+            assertFalse(key.endsWith("Fc"), "不得出现消耗量键: " + key);
+        }
+        assertFalse(res.getParams().containsKey("purchasedElectricity"));
+        assertFalse(res.getParams().containsKey("outputQuantity"));
+        // 不得出现与持久化口径碰撞的裸 Cc / Ncv 键
+        for (String key : res.getParams().keySet()) {
+            assertFalse(key.endsWith("Cc"), "不得出现裸 *Cc 键: " + key);
+            assertFalse(key.endsWith("Ncv"), "不得出现裸 *Ncv 键: " + key);
+        }
+    }
+
+    @Test
+    @DisplayName("沿用上期-反算的含碳量百分比与 gbTable1.deriveCarbonContent 互逆（±0.01）")
+    void testGetPriorPeriodParamsCarbonPercentRoundTrips() {
+        CarbonReport prior = priorReport(88L, 2025, 4, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q4001", PRIOR_FULL_INPUTS);
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of(prior));
+        useRealObjectMapperFor(PRIOR_FULL_INPUTS);
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        // 前端正算：CC = C% × 1e6 / NCV / 100；后端反算：C% = CC × NCV / 10000
+        // CC=27.84, NCV=20908 → 27.84 × 20908 / 10000 = 58.2084… → 58.21
+        assertEquals(0, new BigDecimal("58.21").compareTo(res.getParams().get("rawCoalCarbonPercent")),
+                "反算值必须是 58.21");
+        // 用前端正算公式复核，必须落在 ±0.01 内（互逆）
+        BigDecimal back = res.getParams().get("rawCoalCarbonPercent")
+                .multiply(BigDecimal.valueOf(1_000_000))
+                .divide(BigDecimal.valueOf(20908), 6, java.math.RoundingMode.HALF_UP)
+                .divide(BigDecimal.valueOf(100), 6, java.math.RoundingMode.HALF_UP);
+        assertTrue(back.subtract(new BigDecimal("27.84")).abs().compareTo(new BigDecimal("0.01")) <= 0,
+                "正算回 CC 必须落在 ±0.01 内，实际 " + back);
+        // 反算键全部登记进 derivedKeys（5 个煤种）
+        assertEquals(5, res.getDerivedKeys().size());
+        assertTrue(res.getDerivedKeys().contains("rawCoalCarbonPercent"));
+    }
+
+    @Test
+    @DisplayName("沿用上期-最近一期缺国家参数时继续向前回溯")
+    void testGetPriorPeriodParamsSkipsCandidateWithoutInputs() {
+        CarbonReport noInputs = priorReport(90L, 2025, 4, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q4002", "{\"scope1\":[]}");
+        CarbonReport withInputs = priorReport(89L, 2025, 3, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q3001", PRIOR_FULL_INPUTS);
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of(noInputs, withInputs));
+        useRealObjectMapperFor("{\"scope1\":[]}", PRIOR_FULL_INPUTS);
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        assertTrue(res.getFound());
+        assertEquals(Long.valueOf(89L), res.getPriorReportId(), "必须回溯到含国家参数的那一期");
+        assertEquals(Integer.valueOf(3), res.getPeriodQuarter());
+    }
+
+    @Test
+    @DisplayName("沿用上期-全部候选缺国家参数时 found=false 且原因为「无可用上期参数」")
+    void testGetPriorPeriodParamsNoUsableParams() {
+        CarbonReport noInputs = priorReport(90L, 2025, 4, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q4002", "{\"scope1\":[]}");
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of(noInputs));
+        useRealObjectMapperFor("{\"scope1\":[]}");
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        assertFalse(res.getFound());
+        assertEquals("无可用上期参数", res.getReason());
+        assertTrue(res.getParams().isEmpty(), "未找到时 params 必须为空 map，不得有兜底值");
+    }
+
+    @Test
+    @DisplayName("沿用上期-该企业无任何历史报告时 found=false 且原因为「无上期报告」，不抛异常")
+    void testGetPriorPeriodParamsNoHistory() {
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        assertFalse(res.getFound());
+        assertEquals("无上期报告", res.getReason());
+        assertTrue(res.getParams().isEmpty());
+        assertTrue(res.getSkippedRejectedPeriods().isEmpty());
+    }
+
+    @Test
+    @DisplayName("沿用上期-最近一期被驳回而更早一期通过：取更早那期并明示跳过")
+    void testGetPriorPeriodParamsSkipsRejectedAndUsesEarlier() {
+        CarbonReport rejected = priorReport(95L, 2025, 4, ReportStatusEnum.REJECTED.getCode(),
+                "CR2025Q4009", PRIOR_FULL_INPUTS);
+        CarbonReport approved = priorReport(94L, 2025, 3, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q3009", PRIOR_FULL_INPUTS);
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(eq(1L), eq(2026), eq(1),
+                eq(ReportStatusEnum.REJECTED.getCode()), any(Pageable.class)))
+                .thenReturn(List.of(rejected));
+        when(carbonReportRepository.findPriorPeriodCandidates(eq(1L), eq(2026), eq(1),
+                eq(ReportStatusEnum.REJECTED.getCode()), any(Pageable.class)))
+                .thenReturn(List.of(approved));
+        useRealObjectMapperFor(PRIOR_FULL_INPUTS);
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        assertTrue(res.getFound());
+        assertEquals(Long.valueOf(94L), res.getPriorReportId(), "必须取更早的已通过期次");
+        assertEquals(List.of("2025-Q4"), res.getSkippedRejectedPeriods(),
+                "被跳过的期次必须明示，不能无声发生");
+    }
+
+    @Test
+    @DisplayName("沿用上期-只有被驳回报告时 found=false、原因为被驳回、params 为空")
+    void testGetPriorPeriodParamsOnlyRejected() {
+        CarbonReport rejected = priorReport(95L, 2025, 4, ReportStatusEnum.REJECTED.getCode(),
+                "CR2025Q4009", PRIOR_FULL_INPUTS);
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of(rejected));
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        assertFalse(res.getFound());
+        assertEquals("上期报告被驳回，无可用参数", res.getReason());
+        assertTrue(res.getParams().isEmpty(), "绝不静默沿用被驳回参数");
+        assertEquals(List.of("2025-Q4"), res.getSkippedRejectedPeriods());
+    }
+
+    @Test
+    @DisplayName("沿用上期-仓库排除条件取自 ReportStatusEnum.REJECTED.getCode()，不是字面量 4")
+    void testGetPriorPeriodParamsExclusionUsesEnumCode() {
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+
+        carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        org.mockito.ArgumentCaptor<Integer> excluded =
+                org.mockito.ArgumentCaptor.forClass(Integer.class);
+        verify(carbonReportRepository).findPriorPeriodCandidates(
+                anyLong(), anyInt(), any(), excluded.capture(), any(Pageable.class));
+        assertEquals(ReportStatusEnum.REJECTED.getCode(), excluded.getValue());
+        assertEquals(Integer.valueOf(4), excluded.getValue(), "枚举值当前应为 4");
+    }
+
+    @Test
+    @DisplayName("沿用上期-仓库以登录用户派生的企业 ID 查询（不接受外部企业/报告 ID）")
+    void testGetPriorPeriodParamsUsesDerivedEnterpriseId() {
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+
+        carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        org.mockito.ArgumentCaptor<Long> enterpriseId = org.mockito.ArgumentCaptor.forClass(Long.class);
+        verify(carbonReportRepository).findPriorPeriodCandidates(
+                enterpriseId.capture(), anyInt(), any(), anyInt(), any(Pageable.class));
+        assertEquals(testEnterprise.getId(), enterpriseId.getValue(),
+                "企业 ID 必须等于 findByUserId 派生出的企业 ID");
+
+        // 方法签名里不存在企业/报告 ID 入参——用反射把这条结构性约束钉住
+        boolean hasForbiddenParam = Arrays.stream(CarbonService.class.getMethods())
+                .filter(m -> m.getName().equals("getPriorPeriodParams"))
+                .flatMap(m -> Arrays.stream(m.getParameterTypes()))
+                .anyMatch(t -> t.equals(Long.class) || t.equals(long.class));
+        assertFalse(hasForbiddenParam,
+                "getPriorPeriodParams 不得接受任何 Long 入参（企业 ID / 报告 ID）");
+    }
+
+    @Test
+    @DisplayName("沿用上期-JSON 不可解析且全部失败时原因为格式不可解析")
+    void testGetPriorPeriodParamsUnparsableJson() {
+        CarbonReport broken = priorReport(90L, 2025, 4, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q4003", "not-a-json");
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of(broken));
+        try {
+            when(objectMapper.readTree("not-a-json")).thenThrow(new RuntimeException("bad json"));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        assertFalse(res.getFound());
+        assertEquals("上期参数格式不可解析", res.getReason());
+    }
+
+    @Test
+    @DisplayName("沿用上期-未关联企业时抛业务异常（与同类方法口径一致）")
+    void testGetPriorPeriodParamsNoEnterprise() {
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.empty());
+
+        assertThrows(CarbonException.class,
+                () -> carbonService.getPriorPeriodParams(currentUser, 2026, 1));
+        verify(carbonReportRepository, never()).findPriorPeriodCandidates(
+                anyLong(), anyInt(), any(), anyInt(), any(Pageable.class));
+    }
+
+    @Test
+    @DisplayName("沿用上期-季度传 0（年度报告）时归一为 null，只比较年度")
+    void testGetPriorPeriodParamsAnnualNormalizesQuarter() {
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), isNull(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), isNull(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, 2026, 0);
+
+        assertFalse(res.getFound());
+        assertEquals("无上期报告", res.getReason());
+        verify(carbonReportRepository).findPriorPeriodCandidates(
+                eq(1L), eq(2026), isNull(), eq(4), any(Pageable.class));
+    }
+
+    @Test
+    @DisplayName("沿用上期-提交人姓名查不到时留 null，不编造")
+    void testGetPriorPeriodParamsSubmitterNameMissing() {
+        CarbonReport prior = priorReport(88L, 2025, 4, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q4001", PRIOR_FULL_INPUTS);
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of(prior));
+        when(userRepository.findById(7L)).thenReturn(Optional.empty());
+        useRealObjectMapperFor(PRIOR_FULL_INPUTS);
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, 2026, 1);
+
+        assertTrue(res.getFound());
+        assertNull(res.getSubmitterName(), "查不到姓名必须留 null，不能臆造");
     }
 }
