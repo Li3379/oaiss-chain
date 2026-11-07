@@ -1308,10 +1308,10 @@ public class CarbonService {
      * 把量级判定塞进去会波及全链路。量级校验作为落库前的独立步骤，顺序在
      * {@code validateAndParse} 之后、解析总量之前。</p>
      *
-     * <p><b>覆盖边界（D-06）：</b>只覆盖 {@code nationalStandardInputs}（模板产物与单据驱动产物）。
+     * <p><b>覆盖边界（D-06）：</b>本方法只覆盖 {@code nationalStandardInputs}（模板产物与单据驱动产物）。
      * 结构化三列（{@code activity_data × emission_factor}）与计算器扁平标量路径没有该节点，
-     * 直接跳过；它们由 Phase 15 / REQ-P-08 承接（详见
-     * {@link com.oaiss.chain.excel.MagnitudeValidator} 的覆盖边界一节）。</p>
+     * 直接跳过；它们由 <b>Phase 15 / REQ-P-08</b> 承接（详见
+     * {@link com.oaiss.chain.excel.MagnitudeValidator} 的「覆盖边界（D-06）」一节）。</p>
      *
      * <p><b>为什么解析失败直接 return：</b>结构合法性由 {@code validateAndParse} 负责并给出
      * 更明确的错误；这里再报一次只会掩盖它的提示。</p>

@@ -22,6 +22,27 @@ import java.util.Map;
  * <p><b>唯一真相源：</b>量级窗口只来自 {@link TemplateFieldRegistry#magnitudeWindows(TemplateType)}。
  * 本类不新增阈值、不新增窗口；窗口表的唯一维护点是 {@link TemplateFieldRegistry}。</p>
  *
+ * <h2>覆盖边界（D-06）</h2>
+ *
+ * <p>「填报全字段量级校验」在本阶段只交付一半，边界如下 —— 承接方与未覆盖项必须显式登记，
+ * 否则后续会把「全字段」误认为已完成（T-13-36）。</p>
+ *
+ * <ul>
+ *   <li>✅ <b>模板导入路径</b>：由 {@link TemplateParser} 消费（唯一真相源仍是
+ *       {@link TemplateFieldRegistry#magnitudeWindows(TemplateType)}）。</li>
+ *   <li>✅ <b>携带 {@code nationalStandardInputs} 的 {@code emissionData}</b>
+ *       （模板产物、单据驱动产物）：由 {@code CarbonService#assertMagnitudeInRange} 消费，
+ *       经 {@link #collectOutOfRangeFields} 汇总全部越界字段。</li>
+ *   <li>❌ <b>结构化三列路径</b>（{@code activity_data × emission_factor}）：因子是「排放因子」
+ *       不是 NCV/CC，量级窗口定义不存在。<b>承接方：Phase 15 / REQ-P-08。</b></li>
+ *   <li>❌ <b>计算器扁平标量路径</b>：提交前已用 {@code carbonUnit.ts} 做过量级归一，
+ *       后端无字段可判。<b>承接方：Phase 15 / REQ-P-08。</b></li>
+ *   <li>❌ <b>电网模板（{@code POWERGRID_9}）</b>：窗口表为空 —— 无有出处的阈值，
+ *       补表需领域决策（RESEARCH P8）。不得为让「全字段」字面成立而臆造区间。</li>
+ * </ul>
+ *
+ * <p>本类不新增阈值、不新增窗口；窗口表的唯一维护点是 {@code TemplateFieldRegistry}。</p>
+ *
  * @author OAISS Team
  */
 public final class MagnitudeValidator {
