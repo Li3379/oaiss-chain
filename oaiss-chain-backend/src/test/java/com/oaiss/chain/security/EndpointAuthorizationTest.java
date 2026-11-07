@@ -723,4 +723,77 @@ class EndpointAuthorizationTest {
             assertEquals(3, response.getData().getStatus(), "撤销后状态应为 CANCELLED(3)");
         }
     }
+
+    // ==================== PUT /auction/orders/{orderId}（REQ-D-08，T-13-17） ====================
+
+    /** 改单请求体：三个字段均必填，供授权用例构造合法入参 */
+    private com.oaiss.chain.dto.AuctionOrderRequest amendRequest() {
+        com.oaiss.chain.dto.AuctionOrderRequest request = new com.oaiss.chain.dto.AuctionOrderRequest();
+        request.setDirection(1);
+        request.setQuantity(new BigDecimal("60.00"));
+        request.setPrice(new BigDecimal("55.00"));
+        return request;
+    }
+
+    /**
+     * 拒绝发生在方法体之前，因此不需要 stub service、currentUser 传 null 亦可。
+     * 刻意传 null：若 security 代理失效而方法体被执行，会因 NPE 而非「静默通过」暴露。
+     */
+    @Test
+    @DisplayName("修改挂单-第三方监管角色被方法级安全拒绝")
+    void amendOrder_thirdPartyRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.DoubleAuctionController controller =
+                    ctx.getBean(com.oaiss.chain.controller.DoubleAuctionController.class);
+            authenticateAs("THIRD_PARTY");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.amendOrder(null, 1L, amendRequest()),
+                    "第三方监管为只读核查角色，不应能修改企业拍卖挂单");
+        }
+    }
+
+    @Test
+    @DisplayName("修改挂单-审核员角色被方法级安全拒绝")
+    void amendOrder_reviewerRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.DoubleAuctionController controller =
+                    ctx.getBean(com.oaiss.chain.controller.DoubleAuctionController.class);
+            authenticateAs("REVIEWER");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.amendOrder(null, 1L, amendRequest()),
+                    "审核员不应能修改企业拍卖挂单");
+        }
+    }
+
+    @Test
+    @DisplayName("修改挂单-企业角色放行")
+    void amendOrder_enterpriseRole_isAllowed() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.DoubleAuctionController controller =
+                    ctx.getBean(com.oaiss.chain.controller.DoubleAuctionController.class);
+            com.oaiss.chain.service.DoubleAuctionService doubleAuctionService =
+                    ctx.getBean(com.oaiss.chain.service.DoubleAuctionService.class);
+
+            Mockito.when(doubleAuctionService.amendOrder(Mockito.any(), Mockito.eq(1L), Mockito.any()))
+                    .thenReturn(com.oaiss.chain.dto.AuctionOrderResponse.builder()
+                            .id(2L)
+                            .userId(1L)
+                            .direction(1)
+                            .quantity(new BigDecimal("60.00"))
+                            .price(new BigDecimal("55.00"))
+                            .status(0)
+                            .build());
+
+            authenticateAs("ENTERPRISE");
+
+            ApiResponse<com.oaiss.chain.dto.AuctionOrderResponse> response =
+                    controller.amendOrder(currentPrincipal(), 1L, amendRequest());
+
+            assertNotNull(response, "企业角色修改本人挂单应放行");
+            assertEquals(new BigDecimal("60.00"), response.getData().getQuantity(),
+                    "改单后应返回按新参数挂出的新单");
+        }
+    }
 }

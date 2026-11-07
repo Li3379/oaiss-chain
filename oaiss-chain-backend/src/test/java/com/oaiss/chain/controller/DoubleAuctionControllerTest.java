@@ -314,6 +314,62 @@ class DoubleAuctionControllerTest {
     }
 
     @Test
+    @DisplayName("修改挂单成功")
+    void testAmendOrderSuccess() throws Exception {
+        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                enterpriseUser, null, List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+
+        AuctionOrderRequest request = new AuctionOrderRequest();
+        request.setDirection(1);
+        request.setQuantity(new BigDecimal("60"));
+        request.setPrice(new BigDecimal("55.00"));
+
+        AuctionOrderResponse amended = AuctionOrderResponse.builder()
+                .id(100L)
+                .orderNo("AU20250101100")
+                .direction(1)
+                .quantity(new BigDecimal("60"))
+                .price(new BigDecimal("55.00"))
+                .status(0)
+                .build();
+
+        when(doubleAuctionService.amendOrder(any(JwtUserDetails.class), eq(99L), any(AuctionOrderRequest.class)))
+                .thenReturn(amended);
+
+        mockMvc.perform(put("/auction/orders/99")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.quantity").value(60))
+                .andExpect(jsonPath("$.data.price").value(55.00));
+
+        verify(doubleAuctionService).amendOrder(any(JwtUserDetails.class), eq(99L), any(AuctionOrderRequest.class));
+    }
+
+    /**
+     * 缺 direction 时由 @Valid 在控制器边界拒绝，服务层不会被调用：
+     * 因此本用例刻意不 stub service——若校验被漏掉，调用会走到未 stub 的方法并返回 null，
+     * 断言 200 会失败而不是静默通过。
+     */
+    @Test
+    @DisplayName("修改挂单失败-缺少买卖方向参数校验")
+    void testAmendOrderRejectsMissingDirection() throws Exception {
+        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                enterpriseUser, null, List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+
+        mockMvc.perform(put("/auction/orders/99")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quantity\":60,\"price\":55}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001));
+
+        verify(doubleAuctionService, never()).amendOrder(any(), any(), any());
+    }
+
+    @Test
     @DisplayName("查询撮合结果成功")
     void testListMatchingResultsSuccess() throws Exception {
         UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(

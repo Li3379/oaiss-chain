@@ -234,6 +234,35 @@ public class DoubleAuctionController {
     }
 
     /**
+     * 【业务功能】：企业修改本人未成交/部分成交挂单的价格或数量，原子地撤销旧单并按新参数重挂
+     * 【对应前端页面】：views/enterprise/TradingMarket.vue (/enterprise/trading/market) 我的挂单 Tab
+     * 【对应前端API】：api/auction.ts -> amendAuctionOrder()
+     * 【可见UI操作】：在挂单列表操作列点击【改单】按钮，在复用弹窗中改价/改量后提交
+     * 【补充说明】：一个请求 = 一个事务，不接受前端分两步调用（先撤单再挂单会是两个事务，
+     *   中途失败会留下「已撤销但没重新挂上」的半成品状态）。解冻口径、四道闸门与回滚
+     *   全部由 Service 承担——本端点只做接线，不含任何业务判断。
+     */
+    @AuditLog(module = "双向拍卖", action = "AMENDORDER", description = "双向拍卖 AMENDORDER")
+    @PutMapping("/orders/{orderId}")
+    @Operation(summary = "修改挂单", description = "原子地撤销本人未成交挂单并按新价格/新数量重新挂单；冻结资产先解冻再按新参数冻结，任一步失败整体回滚")
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "改单成功"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "参数无效或方向变更"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "未授权访问"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "非企业用户或非本人挂单"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "挂单不存在"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "另一轮撮合或撤单进行中")
+    })
+    @SecurityRequirement(name = "Bearer Authentication")
+    @PreAuthorize("hasRole('ENTERPRISE')")
+    public ApiResponse<AuctionOrderResponse> amendOrder(
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
+            @Parameter(description = "挂单ID", required = true, example = "1") @PathVariable Long orderId,
+            @Valid @RequestBody AuctionOrderRequest request) {
+        return ApiResponse.success(doubleAuctionService.amendOrder(currentUser, orderId, request));
+    }
+
+    /**
      * 【业务功能】：查询拍卖市场的历史撮合成交明细流水（出清价格、撮合成交量、成交时间）
      * 【对应前端页面】：views/enterprise/TradingMarket.vue (成交历史Tab)
      * 【对应前端API】：api/auction.ts -> getMatchResults()
