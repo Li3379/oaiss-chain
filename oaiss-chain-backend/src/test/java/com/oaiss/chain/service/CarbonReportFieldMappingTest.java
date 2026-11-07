@@ -71,6 +71,7 @@ class CarbonReportFieldMappingTest {
                 mock(CertificateGateService.class),
                 mock(QuotaAllocationService.class),
                 mock(com.oaiss.chain.repository.IndustryBenchmarkRepository.class),
+                new UnitConversionService(),
                 org.mockito.Mockito.mock(CarbonCoinService.class));
     }
 

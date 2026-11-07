@@ -85,6 +85,7 @@ class QuotaRevokeOnCertifyTest {
                 mock(CertificateGateService.class),
                 quotaAllocationService,
                 mock(com.oaiss.chain.repository.IndustryBenchmarkRepository.class),
+                new UnitConversionService(),
                 carbonCoinService);
         ReflectionTestUtils.setField(carbonService, "quotaAllocationEnabled", true);
 

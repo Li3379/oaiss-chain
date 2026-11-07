@@ -51,6 +51,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -94,6 +95,15 @@ class CarbonServiceTest {
     @Mock
     private com.oaiss.chain.repository.IndustryBenchmarkRepository industryBenchmarkRepository;
 
+    /**
+     * 量级校验依赖的换算服务。
+     *
+     * <p><b>不能留空 mock：</b>{@code kjPerKgToGjPerT} 返回 null 会让量级判定静默放行
+     * （T-13-33），用例就测不出任何越界。setUp 里按真实系数 1000 打桩。</p>
+     */
+    @Mock
+    private UnitConversionService unitConversionService;
+
     @InjectMocks
     private CarbonService carbonService;
 
@@ -104,6 +114,14 @@ class CarbonServiceTest {
 
     @BeforeEach
     void setUp() {
+        // 真实换算（系数恒为 1000）。留空 mock 会返回 null → 量级判定静默放行（T-13-33）。
+        lenient().when(unitConversionService.kjPerKgToGjPerT(any()))
+                .thenAnswer(inv -> ((BigDecimal) inv.getArgument(0))
+                        .divide(new BigDecimal("1000"), 8, java.math.RoundingMode.HALF_UP));
+        lenient().when(unitConversionService.tcPerTjToTcPerGj(any()))
+                .thenAnswer(inv -> ((BigDecimal) inv.getArgument(0))
+                        .divide(new BigDecimal("1000"), 8, java.math.RoundingMode.HALF_UP));
+
         currentUser = new JwtUserDetails();
         currentUser.setUserId(1L);
         currentUser.setUsername("testuser");
@@ -848,7 +866,10 @@ class CarbonServiceTest {
     @Test
     @DisplayName("create report rejects out-of-magnitude coal NCV (rawCoalNcv=20.908 填成 GJ/t 口径)")
     void testCreateReportRejectsOutOfMagnitudeCoalNcv() throws Exception {
-        String emissionJson = "{\"scope1\":[],\"nationalStandardInputs\":{\"rawCoalNcv\":20.908}}";
+        // 13-06：载荷补 templateType —— EmissionDataMapper 产出的 nationalStandardInputs 恒带该字段；
+        // 缺失它会先被 TemplateType.fromCode 拒绝（T-13-34），测不到量级门禁本身。
+        String emissionJson = "{\"scope1\":[],\"nationalStandardInputs\":"
+                + "{\"templateType\":\"POWGEN_25\",\"rawCoalNcv\":20.908}}";
         reportRequest.setEmissionData(emissionJson);
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
         when(objectMapper.readTree(emissionJson))
@@ -875,7 +896,7 @@ class CarbonServiceTest {
     @DisplayName("create report accepts in-range national standard coal parameters (20908 / 27.84)")
     void testCreateReportAcceptsInRangeNationalStandardInputs() throws Exception {
         String emissionJson = "{\"scope1\":[],\"nationalStandardInputs\":"
-                + "{\"rawCoalNcv\":20908,\"rawCoalCc\":27.84}}";
+                + "{\"templateType\":\"POWGEN_25\",\"rawCoalNcv\":20908,\"rawCoalCc\":27.84}}";
         reportRequest.setEmissionData(emissionJson);
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
         when(objectMapper.readTree(emissionJson))
@@ -2184,5 +2205,92 @@ class CarbonServiceTest {
         assertEquals("tx-auto-intensity", response.getBlockchainTxHash());
         // 审核链路不得因强度异常而查基准值或拒绝审核
         verifyNoInteractions(industryBenchmarkRepository);
+    }
+
+    // ==================== nationalStandardInputs 量级校验（13-06 / REQ-B-03） ====================
+
+    /** 把 GJ/t 当 kJ/kg 填的最小越界载荷。 */
+    private static final String OUT_OF_RANGE_NATIONAL_INPUTS =
+            "{\"scope1\":[],\"nationalStandardInputs\":{\"templateType\":\"POWGEN_25\",\"rawCoalNcv\":22.0}}";
+
+    @Test
+    @DisplayName("createReport 拦截 nationalStandardInputs 量级越界（GJ/t 当 kJ/kg 填 22.0）")
+    void createReport_rejectsOutOfRangeNationalStandardInputs() throws Exception {
+        reportRequest.setEmissionData(OUT_OF_RANGE_NATIONAL_INPUTS);
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        stubRealReadTree();
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> carbonService.createReport(currentUser, reportRequest));
+
+        assertTrue(ex.getMessage().contains("原煤低位发热量"), "实际: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("5000 ~ 40000 kJ/kg"), "实际: " + ex.getMessage());
+        verify(carbonReportRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("updateReport 同样拦截量级越界（两条入口都覆盖）")
+    void updateReport_rejectsOutOfRangeNationalStandardInputs() throws Exception {
+        reportRequest.setEmissionData(OUT_OF_RANGE_NATIONAL_INPUTS);
+        testReport.setStatus(ReportStatusEnum.DRAFT.getCode());
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+        stubRealReadTree();
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> carbonService.updateReport(currentUser, 1L, reportRequest));
+
+        assertTrue(ex.getMessage().contains("原煤低位发热量"), "实际: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("5000 ~ 40000 kJ/kg"), "实际: " + ex.getMessage());
+        verify(carbonReportRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("不含 nationalStandardInputs 的载荷照旧成功（本阶段不扩展三列/计算器路径）")
+    void createReport_acceptsLegacyEmissionDataWithoutNationalStandardInputs() {
+        reportRequest.setEmissionData("{\"scope1\":[]}");
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.save(any(CarbonReport.class))).thenReturn(testReport);
+
+        CarbonReportResponse response = carbonService.createReport(currentUser, reportRequest);
+
+        assertNotNull(response);
+        verify(carbonReportRepository, times(1)).save(any(CarbonReport.class));
+    }
+
+    @Test
+    @DisplayName("未知 templateType → 报「不支持模板类型」，不静默跳过全部量级校验")
+    void createReport_rejectsUnknownTemplateType() throws Exception {
+        reportRequest.setEmissionData(
+                "{\"scope1\":[],\"nationalStandardInputs\":{\"templateType\":\"UNKNOWN\"}}");
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        stubRealReadTree();
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> carbonService.createReport(currentUser, reportRequest));
+
+        assertTrue(ex.getMessage().contains("不支持模板类型"), "实际: " + ex.getMessage());
+        verify(carbonReportRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("0 值不判量级（模板语义：0 = 该燃料未启用）")
+    void createReport_skipsZeroMagnitudeValues() throws Exception {
+        reportRequest.setEmissionData(
+                "{\"scope1\":[],\"nationalStandardInputs\":{\"templateType\":\"POWGEN_25\",\"rawCoalNcv\":0}}");
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.save(any(CarbonReport.class))).thenReturn(testReport);
+        stubRealReadTree();
+
+        CarbonReportResponse response = carbonService.createReport(currentUser, reportRequest);
+
+        assertNotNull(response);
+        verify(carbonReportRepository, times(1)).save(any(CarbonReport.class));
+    }
+
+    /** 让 {@code objectMapper.readTree} 对任意字符串真实解析（量级校验与既有校验共用同一个 mapper）。 */
+    private void stubRealReadTree() throws Exception {
+        ObjectMapper realMapper = new ObjectMapper();
+        lenient().when(objectMapper.readTree(any(String.class)))
+                .thenAnswer(inv -> realMapper.readTree((String) inv.getArgument(0)));
     }
 }
