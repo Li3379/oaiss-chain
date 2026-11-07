@@ -458,7 +458,15 @@ describe('CarbonUpload.vue（列表与送审编排）', () => {
     wrapper.unmount()
   })
 
-  it('本地草稿缓存被消费后以创建态打开表单并携带初始值', async () => {
+  /**
+   * 15-05 / D-15-13：计算器并入填报弹窗后，`oaiss_prefilled_carbon_draft`
+   * 不再被写入，因此本页也不再有消费它的分支。
+   *
+   * 这条测试锁定「已死的通道不得复活」：即便用户浏览器里残留旧键，
+   * 打开页面也不该凭空弹出一张草稿表单——那会让用户以为系统读到了一份
+   * 他从未创建过的数据。
+   */
+  it('不再消费旧的计算器草稿键（精确核算改为同屏写回后该通道已删除）', async () => {
     localStorage.setItem(
       'oaiss_prefilled_carbon_draft',
       JSON.stringify({ title: '预填标题', accountingPeriod: '2024-Q3', emissionData: '{"scope1":[]}' }),
@@ -468,14 +476,11 @@ describe('CarbonUpload.vue（列表与送审编排）', () => {
     await flushPromises()
 
     const vm = vmOf(wrapper)
-    expect(vm.dialogVisible).toBe(true)
-    expect(vm.formMode).toBe('create')
-    // 缓存立刻清除，避免刷新重复弹窗
-    expect(localStorage.getItem('oaiss_prefilled_carbon_draft')).toBeNull()
-
-    const form = wrapper.findComponent(CarbonReportForm)
-    expect(form.props('initial')).toMatchObject({ title: '预填标题', accountingPeriod: '2024-Q3' })
+    expect(vm.dialogVisible).toBe(false)
+    // 也不主动删除用户数据：既然不读，就什么都不做
+    expect(localStorage.getItem('oaiss_prefilled_carbon_draft')).not.toBeNull()
     wrapper.unmount()
+    localStorage.clear()
   })
 
   it('列表页不再承载表单逻辑（拆分边界回归）', async () => {

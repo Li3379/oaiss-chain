@@ -175,6 +175,19 @@ const stubs = {
     template: '<div class="el-collapse-item" :data-name="name"><slot name="title" /><slot /></div>',
     props: ['name', 'title'],
   },
+  // 精确核算组内部的 Element Plus 组件（CarbonExactCalc 真实挂载，不整体 stub 掉组件本身）
+  'el-tabs': { template: '<div class="el-tabs"><slot /></div>', props: ['modelValue'] },
+  'el-tab-pane': {
+    template: '<div class="el-tab-pane" :data-name="name" :data-label="label"><slot /></div>',
+    props: ['label', 'name'],
+  },
+  'el-row': { template: '<div class="el-row"><slot /></div>', props: ['gutter'] },
+  'el-col': { template: '<div class="el-col"><slot /></div>', props: ['span'] },
+  'el-date-picker': {
+    template: '<input class="date-picker" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+    props: ['modelValue', 'type', 'valueFormat', 'placeholder'],
+    emits: ['update:modelValue'],
+  },
 }
 
 /**
@@ -274,6 +287,11 @@ type ComponentVm = {
   rawMethodText: string
   showLegacyRaw: boolean
   METHOD_CODE: Record<string, string>
+  // 精确核算组（15-05）
+  exactSummary: { total: number; tab: string } | null
+  exactInitialFuel: Record<string, Record<string, number | null>>
+  exactEnterpriseName: string
+  onExactApply: (payload: { emissionData: string; totalEmission: number; tab: 'powerGeneration' | 'powerGrid' }) => void
 }
 
 const vmOf = (wrapper: ReturnType<typeof mountForm>) => wrapper.vm as unknown as ComponentVm
@@ -890,27 +908,33 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
 
   /* ==================== Phase 15 / 15-03：六层折叠结构 ==================== */
 
-  describe('六层折叠结构（D-15-01 / D-15-02 / D-15-03 / 判据 1）', () => {
-    it('本计划恰好 7 个折叠项：6 个 PARAM_LAYER 键 + json（15-05 插入 exact 后变 8）', async () => {
+  describe('八组折叠结构（D-15-01 / D-15-02 / D-15-03 / D-15-13）', () => {
+    it('恰好 8 个折叠项：6 个 PARAM_LAYER 键 + exact + json（15-05 插入 exact 后）', async () => {
       const wrapper = mountForm()
       await flushPromises()
       const vm = vmOf(wrapper)
 
-      expect(vm.COLLAPSE_GROUPS).toHaveLength(7)
+      expect(vm.COLLAPSE_GROUPS).toHaveLength(8)
       expect(vm.COLLAPSE_GROUPS).toEqual([
         'measured',
         'enterpriseProfile',
         'carriedOver',
         'systemPreset',
         'derived',
+        'exact',
         'quotaOptional',
         'json',
       ])
-      // 6 个带层徽标，json 是「高级」入口不是参数层
+      // 6 个带层徽标：exact 是工具组、json 是「高级」入口，都不是参数层
       expect(vm.badgedGroups).toHaveLength(6)
       expect(vm.badgedGroups).not.toContain('json')
-      // 本计划不得预先写出 exact（那个组在 15-05 才创建）
-      expect(vm.COLLAPSE_GROUPS).not.toContain('exact')
+      expect(vm.badgedGroups).not.toContain('exact')
+
+      // exact 组真的渲染出来了，且内部承载的是 CarbonExactCalc（不是空壳）
+      const exactLayer = wrapper.find('[data-testid="layer-exact"]')
+      expect(exactLayer.exists()).toBe(true)
+      expect(exactLayer.find('[data-testid="carbon-exact-calc"]').exists()).toBe(true)
+      expect(exactLayer.find('[data-testid="exact-layer"]').exists()).toBe(true)
       wrapper.unmount()
     })
 
@@ -967,16 +991,150 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
       wrapper2.unmount()
     })
 
-    it('六个层徽标与 PARAM_LAYER 一一对应，且顺序为 measured 在前、quotaOptional 倒数第二', async () => {
+    it('六个层徽标与 PARAM_LAYER 一一对应，且顺序为 measured 在前、exact 在 derived 之后、quotaOptional 倒数第二', async () => {
       const wrapper = mountForm()
       await flushPromises()
       const vm = vmOf(wrapper)
 
-      // 渲染顺序：measured → enterpriseProfile → carriedOver → systemPreset → derived → quotaOptional → json
+      // measured → enterpriseProfile → carriedOver → systemPreset → derived → exact → quotaOptional → json
       expect(vm.COLLAPSE_GROUPS[0]).toBe('measured')
+      // enterpriseProfile 必须留在第二位（REQ-P-01 / REQ-P-02：企业档案与三年基准值表）
       expect(vm.COLLAPSE_GROUPS[1]).toBe('enterpriseProfile')
-      expect(vm.COLLAPSE_GROUPS[5]).toBe('quotaOptional')
-      expect(vm.COLLAPSE_GROUPS[6]).toBe('json')
+      expect(vm.COLLAPSE_GROUPS[5]).toBe('exact')
+      expect(vm.COLLAPSE_GROUPS[6]).toBe('quotaOptional')
+      expect(vm.COLLAPSE_GROUPS[7]).toBe('json')
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 精确核算组（15-05 / D-15-13 第二步「再并」） ==================== */
+
+  describe('精确核算组（15-05 / D-15-13 / REQ-P-07）', () => {
+    it('exact 组默认不展开；有上期时展开集合仍是 measured + carriedOver', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      expect(vmOf(wrapper).activeGroups).toEqual(['measured'])
+      expect(vmOf(wrapper).activeGroups).not.toContain('exact')
+      wrapper.unmount()
+
+      vi.mocked(getPriorPeriodParams).mockResolvedValue({
+        found: true,
+        priorReportId: 88,
+        priorReportNo: 'CR2025Q4001',
+        periodYear: 2025,
+        periodQuarter: 4,
+        params: { rawCoalCarbonPercent: 58.2, rawCoalNcvKjPerKg: 20908 },
+        derivedKeys: [],
+        skippedRejectedPeriods: [],
+      } as never)
+
+      const wrapper2 = mountForm()
+      await flushPromises()
+      const vm2 = vmOf(wrapper2)
+      vm2.formModel.periodYear = 2026
+      await flushPromises()
+      await wrapper2.vm.$nextTick()
+      await flushPromises()
+
+      expect(vm2.activeGroups).toEqual(['measured', 'carriedOver'])
+      expect(vm2.activeGroups).not.toContain('exact')
+      wrapper2.unmount()
+    })
+
+    it('apply 后 formModel.emissionData 与载荷逐字相同，且口径变为 STANDARD_FORM', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      // 先让实测层产出一份载荷，再被精确核算覆盖——验证「覆盖」而不是「追加」
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.fc = 1000
+      vm.measuredFuels.rawCoal.carbonPercent = 58.2
+      vm.measuredFuels.rawCoal.ncv = 20908
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+      expect(vm.formModel.emissionData).not.toBe('')
+
+      const payload = {
+        emissionData: '{"scope1":80,"scope2":0,"desulf":20,"totalEmission":100}',
+        totalEmission: 100,
+        tab: 'powerGeneration' as const,
+      }
+      vm.onExactApply(payload)
+      await flushPromises()
+
+      // 逐字相同：不重新序列化、不补字段
+      expect(vm.formModel.emissionData).toBe(payload.emissionData)
+      expect(vm.formModel.calculationMethod).toBe(vm.METHOD_CODE.STANDARD_FORM)
+      expect(vm.exactSummary).toEqual({ total: 100, tab: 'powerGeneration' })
+      wrapper.unmount()
+    })
+
+    it('精确核算接管后，实测层变化不再静默覆盖它的载荷（jsonManuallyEdited 保护）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      const applied = '{"scope1":0,"scope2":30,"transmissionLoss":50,"sf6":7,"totalEmission":87}'
+      vm.onExactApply({ emissionData: applied, totalEmission: 87, tab: 'powerGrid' })
+      await flushPromises()
+
+      expect(vm.jsonManuallyEdited).toBe(true)
+
+      // 实测层改数 → 不得覆盖精确核算写入的载荷
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.fc = 2000
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      expect(vm.formModel.emissionData).toBe(applied)
+      wrapper.unmount()
+    })
+
+    it('exactInitialFuel 由实测层组装（碳含量/发热量/消耗量带进精确核算组）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.fc = 1000
+      vm.measuredFuels.rawCoal.carbonPercent = 58.2
+      vm.measuredFuels.rawCoal.ncv = 20908
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      expect(vm.exactInitialFuel.rawCoal).toMatchObject({
+        fc: 1000,
+        carbonPercent: 58.2,
+        ncvMeasured: 20908,
+      })
+      // 未填的煤种不编造值
+      expect(vm.exactInitialFuel.cleanedCoal).toMatchObject({
+        fc: null,
+        carbonPercent: null,
+        ncvMeasured: null,
+      })
+      wrapper.unmount()
+    })
+
+    it('「本期实测」组在 emissionData 非空时渲染构成清单（保存前核对）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      // 空载荷时不渲染（不制造空壳）
+      expect(wrapper.find('[data-testid="measured-composition"]').exists()).toBe(false)
+
+      const vm = vmOf(wrapper)
+      vm.measuredFuels.rawCoal.state = 'on'
+      vm.measuredFuels.rawCoal.fc = 1000
+      vm.measuredFuels.rawCoal.carbonPercent = 58.2
+      vm.measuredFuels.rawCoal.ncv = 20908
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.find('[data-testid="measured-composition"]').exists()).toBe(true)
+      // 构成清单来自 EmissionComposition（组件内部根类）
+      expect(wrapper.find('[data-testid="measured-composition"]').html()).toContain('composition')
       wrapper.unmount()
     })
   })

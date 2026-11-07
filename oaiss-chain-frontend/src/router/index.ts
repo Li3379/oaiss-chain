@@ -124,10 +124,13 @@ const routes: RouteRecordRaw[] = [
         meta: { title: 'AI市场预测', roles: [ROLE.ENTERPRISE] },
       },
       {
+        // 15-05 / D-15-13：计算器页面已删除，其表单能力并入填报弹窗的「精确核算」组。
+        // 这里保留**纯重定向**（无 name / 无 component / 无 meta）：历史收藏与外部
+        // 引用不会 404，但没有任何代码能 `router.push({ name })` 到这里——
+        // 带 name 会让「按名字跳转」继续编译通过而语义已不存在。
+        // 不带 meta.roles 也刻意为之一：重定向本身不需要授权，落点页面自己校验。
         path: 'enterprise/carbon-formula',
-        name: 'EnterpriseCarbonFormula',
-        component: () => import('../views/enterprise/CarbonFormulaCalculator.vue'),
-        meta: { title: '碳核算公式', roles: [ROLE.ENTERPRISE] },
+        redirect: '/enterprise/carbon/upload',
       },
       {
         path: 'enterprise/info',

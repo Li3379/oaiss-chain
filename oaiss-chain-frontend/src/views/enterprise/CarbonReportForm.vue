@@ -17,16 +17,19 @@
  * 【对外契约】：props = visible / mode / reportId / initial；events = update:visible / saved
  * ==============================================================================
  *
- * ## 七组折叠（本计划；15-05 会插入 `exact` 变八组）
+ * ## 八组折叠（15-05 在 derived 之后插入 `exact`）
  *
  *   measured（本期实测，默认展开）→ enterpriseProfile（企业档案，只读）
  *   → carriedOver（沿用上期）→ systemPreset（系统预置，只读）
- *   → derived（专业推导，只读）→ quotaOptional（配额参数，可选）→ json（高级）
+ *   → derived（专业推导，只读）→ exact（精确核算，国标公式辅助）
+ *   → quotaOptional（配额参数，可选）→ json（高级）
  *
  * 顺序不是随意的：`measured` 排第一是因为它是用户唯一必须动手的一层；
- * `enterpriseProfile` 紧随其后，它是「我是谁」的上下文，属于只读参考；
+ * `enterpriseProfile` 必须紧随其后，它是「我是谁」的上下文，属于只读参考
+ * （REQ-P-01 / REQ-P-02 的三年基准值表就在这里，删掉即回归）；
  * 两个只读层（systemPreset / derived）排在输入层之后，避免抢走注意力；
- * `quotaOptional` 倒数第二（D-15-09：不填也能存草稿）；`json` 最后。
+ * `exact` 排在 `derived` 之后、`quotaOptional` 之前：它是「想用国标公式精算」时的
+ * 可选深水区，不是主路径；`quotaOptional` 倒数第二（D-15-09：不填也能存草稿）；`json` 最后。
  */
 import { reactive, ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -50,9 +53,11 @@ import type { TemplatePreviewResponse, TemplateSuggestedMeta, TemplateType } fro
 import { formatDateTime, formatNumber } from '../../utils/format'
 import EmissionComposition from '../../components/EmissionComposition.vue'
 import EmissionDataPanel from '../../components/EmissionDataPanel.vue'
+import CarbonExactCalc from '../../components/CarbonExactCalc.vue'
 import TermTip from '../../components/TermTip.vue'
 import ParameterSourceTag from '../../components/ParameterSourceTag.vue'
 import DerivationChain from '../../components/DerivationChain.vue'
+import type { FuelDocParams } from '../../config/fuelDocParams'
 import {
   PARAM_LAYER,
   PARAM_LAYER_ORDER,
@@ -125,33 +130,49 @@ const formModel = reactive({
   unitType: '' as string,
 })
 
-/* ==================== 六层折叠结构（D-15-01 / D-15-02 / D-15-03） ==================== */
+/* ==================== 八层折叠结构（D-15-01 / D-15-02 / D-15-03 / D-15-13） ==================== */
 
-/** 折叠组名：六个参数层 + 一个无徽标的「高级 JSON」 */
-type CollapseGroup = ParamLayer | 'json'
+/** 折叠组名：六个参数层 + 「精确核算」+ 一个无徽标的「高级 JSON」 */
+type CollapseGroup = ParamLayer | 'exact' | 'json'
 
-/** 本计划的 7 个折叠项（15-05 会在 derived 之后插入 exact，届时为 8 项） */
+/**
+ * 本计划的 8 个折叠项。
+ *
+ * `exact` 不是 `PARAM_LAYER` 的成员：它不是一个「参数层」（参数层讲的是
+ * 「这个数谁提供」），而是一个**可选的计算工具组**。放进 `PARAM_LAYER`
+ * 会让 `ParameterSourceTag` 的六层徽标语义多出一层无意义的分类。
+ *
+ * 序列：measured → enterpriseProfile → carriedOver → systemPreset → derived
+ *       → exact → quotaOptional → json
+ */
 const COLLAPSE_GROUPS: CollapseGroup[] = [
   PARAM_LAYER.measured,
   PARAM_LAYER.enterpriseProfile,
   PARAM_LAYER.carriedOver,
   PARAM_LAYER.systemPreset,
   PARAM_LAYER.derived,
+  'exact',
   PARAM_LAYER.quotaOptional,
   'json',
 ]
 
 /**
  * 当前展开的组。默认只展开「本期实测」（D-15-02）：
- * 打开表单时用户的第一件事是填本期数，不该先看到七个组的目录。
+ * 打开表单时用户的第一件事是填本期数，不该先看到八个组的目录。
+ *
+ * `exact` **不得**默认展开：它会把 30 多个专业参数一次性摊在用户面前，
+ * 而主路径是「本期实测 + 系统预置」。
  */
 const activeGroups = ref<CollapseGroup[]>([PARAM_LAYER.measured])
 
-/** 有层徽标的组（`json` 是「高级」入口，不是参数层，故无徽标） */
-const badgedGroups = computed(() => COLLAPSE_GROUPS.filter((g): g is ParamLayer => g !== 'json'))
+/** 有层徽标的组（`exact` 是工具组、`json` 是「高级」入口，都不是参数层，故无徽标） */
+const badgedGroups = computed(() =>
+  COLLAPSE_GROUPS.filter((g): g is ParamLayer => g !== 'json' && g !== 'exact'),
+)
 
-/** 组标题文案：六个层走 `paramLayer.*`，json 走 `paramLayer.json` */
-const groupTitle = (group: CollapseGroup): string => t(`paramLayer.${group}`)
+/** 组标题文案：参数层走 `paramLayer.*`，exact / json 各走自己的键 */
+const groupTitle = (group: CollapseGroup): string =>
+  group === 'exact' ? t('paramLayer.exact') : t(`paramLayer.${group}`)
 
 /* ==================== 企业档案（只读层，REQ-P-01 / REQ-P-02） ==================== */
 
@@ -222,6 +243,62 @@ async function fetchBenchmarks() {
     benchmarks.value = []
     benchmarksUnavailable.value = true
   }
+}
+
+/* ==================== 精确核算组（15-05 / D-15-13 第二步「再并」） ==================== */
+
+/**
+ * 精确核算组算出的总量摘要（组标题右侧的「已算得 N tCO2e」）。
+ *
+ * 只存父级从 `apply` 事件收到的 `totalEmission`——**不在表单里再算一次**。
+ * 两套计算必然会在浮点尾数上分裂，而审核员复算的是后端那份。
+ */
+const exactSummary = ref<{ total: number; tab: 'powerGeneration' | 'powerGrid' } | null>(null)
+
+/**
+ * 传给 `CarbonExactCalc` 的化验单值（五个煤种）。
+ *
+ * 由实测层组装成 `FuelDocParams`：碳含量 / 发热量已在实测层填过时带过去，
+ * 让「精确核算」组的输入与实测层不出现两份不同数字。
+ * 消耗量 `fc` 也一并带——同一报告期的燃料消耗量是同一个数。
+ */
+const exactInitialFuel = computed(() => {
+  const build = (prefix: FuelPrefix): FuelDocParams => ({
+    fc: measuredFuels[prefix].fc,
+    carbonPercent: measuredFuels[prefix].carbonPercent,
+    ncvMeasured: measuredFuels[prefix].ncv,
+    ashOf: null,
+    ccManual: null,
+    ofManual: null,
+  })
+  return Object.fromEntries(
+    FUEL_PREFIXES.map((prefix) => [prefix, build(prefix)]),
+  ) as Record<FuelPrefix, FuelDocParams>
+})
+
+/** 企业档案里的企业名（精确核算组件用它预填；为空时组件自行两级回退） */
+const exactEnterpriseName = computed(() => enterpriseProfile.value?.enterpriseName ?? '')
+
+/**
+ * 接收精确核算组写回的载荷。
+ *
+ * 三条约束（本任务最容易做错的地方）：
+ *   1. `formModel.emissionData` **逐字**等于组件给的字符串——不重新序列化、
+ *      不补 `nationalStandardInputs`。后端 `EmissionDataValidator` 认的就是这段文本。
+ *   2. 口径写 `STANDARD_FORM`：精确核算走的就是国标参数法，与主路径同一口径标识。
+ *   3. 不碰 `outputQuantity`：计算器没有发电量，凭排放量反推配额会造假（D-15-09）。
+ */
+function onExactApply(payload: {
+  emissionData: string
+  totalEmission: number
+  tab: 'powerGeneration' | 'powerGrid'
+}) {
+  formModel.emissionData = payload.emissionData
+  formModel.calculationMethod = METHOD_CODE.STANDARD_FORM
+  exactSummary.value = { total: payload.totalEmission, tab: payload.tab }
+  // 组件算出的载荷是权威内容：实测层后续变化不得静默覆盖它
+  jsonManuallyEdited.value = true
+  ElMessage.success(t('paramLayer.exactApplied', { total: formatNumber(payload.totalEmission) }))
 }
 
 /* ==================== 本期实测层（唯一必须本期填写的层） ==================== */
@@ -1160,6 +1237,11 @@ defineExpose({
   COLLAPSE_GROUPS,
   badgedGroups,
   groupTitle,
+  // 精确核算组（15-05）
+  exactSummary,
+  exactInitialFuel,
+  exactEnterpriseName,
+  onExactApply,
   measuredFuels,
   activeFuelPrefixes,
   measuredFieldKeys,
@@ -1230,7 +1312,7 @@ defineExpose({
         </el-select>
       </el-form-item>
 
-      <!-- ============ 七组折叠（6 个参数层 + 高级 JSON） ============ -->
+      <!-- ============ 八组折叠（6 个参数层 + 精确核算 + 高级 JSON） ============ -->
       <el-collapse v-model="activeGroups" class="param-layers" data-testid="param-layers">
         <!-- 1. 本期实测：默认展开、排第一，是用户唯一必须动手的一层 -->
         <el-collapse-item :name="PARAM_LAYER.measured" :data-testid="`layer-${PARAM_LAYER.measured}`">
@@ -1359,6 +1441,24 @@ defineExpose({
                   data-testid="measured-electricity-factor"
                 />
               </el-form-item>
+            </div>
+
+            <!--
+              保存前的最终核对（15-05）。
+
+              15-04 删掉了列表页那处 EmissionComposition 引用；这里把它补回**表单内**，
+              让用户在点「创建/保存」之前能自己逐项对上总量构成。
+              `authoritative-total` 刻意不传：精确核算与模板导入的载荷都自带
+              `totalEmission`，组件按载荷自身解析即可——传一个前端算出的值
+              只会让清单自我印证，失去核对意义（不引入第二套计算）。
+            -->
+            <div
+              v-if="formModel.emissionData"
+              class="measured-composition"
+              data-testid="measured-composition"
+            >
+              <p class="measured-composition__hint">{{ t('paramLayer.measuredLabels.compositionHint') }}</p>
+              <EmissionComposition :data="formModel.emissionData" />
             </div>
           </div>
         </el-collapse-item>
@@ -1572,7 +1672,30 @@ defineExpose({
           </div>
         </el-collapse-item>
 
-        <!-- 6. 配额参数（可选）：默认折叠，不阻塞草稿（D-15-09 / D-15-10） -->
+        <!-- 6. 精确核算：国标公式辅助路径，默认折叠（D-15-13 第二步「再并」） -->
+        <el-collapse-item :name="'exact'" :data-testid="'layer-exact'">
+          <template #title>
+            <span class="layer-head">
+              <span class="layer-head__plain">{{ t('paramLayer.exact') }}</span>
+              <span class="layer-head__hint">{{ t('paramLayer.hintExact') }}</span>
+              <span v-if="exactSummary" class="exact-summary" data-testid="exact-summary">
+                {{ t('paramLayer.exactSummary', { total: formatNumber(exactSummary.total) }) }}
+              </span>
+            </span>
+          </template>
+
+          <div class="exact-layer" data-testid="exact-layer">
+            <!-- 计算结果同屏写回 emissionData，不跳页、不写 localStorage -->
+            <CarbonExactCalc
+              :initial-fuel="exactInitialFuel"
+              :initial-enterprise-name="exactEnterpriseName"
+              :initial-year="formModel.periodYear"
+              @apply="onExactApply"
+            />
+          </div>
+        </el-collapse-item>
+
+        <!-- 7. 配额参数（可选）：默认折叠，不阻塞草稿（D-15-09 / D-15-10） -->
         <el-collapse-item :name="PARAM_LAYER.quotaOptional" :data-testid="`layer-${PARAM_LAYER.quotaOptional}`">
           <template #title>
             <span class="layer-head">
@@ -1594,7 +1717,7 @@ defineExpose({
           </div>
         </el-collapse-item>
 
-        <!-- 7. 高级：JSON（无层徽标；原结构化编辑器与 JSON 文本区都在这里） -->
+        <!-- 8. 高级：JSON（无层徽标；原结构化编辑器与 JSON 文本区都在这里） -->
         <el-collapse-item :name="'json'" :data-testid="'layer-json'">
           <template #title>
             <span class="layer-head">
@@ -1999,6 +2122,37 @@ defineExpose({
 .quota-layer {
   display: flex;
   flex-direction: column;
+}
+
+/* ---------- 精确核算（工具组，无层徽标） ---------- */
+.exact-layer {
+  display: flex;
+  flex-direction: column;
+}
+
+.exact-summary {
+  margin-left: auto;
+  padding: 0 8px;
+  border: 1px solid var(--pen-pill-pos-bd);
+  border-radius: 999px;
+  background: var(--pen-pill-pos-bg);
+  color: var(--pen-pill-pos-ink);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 实测层底部的构成清单：保存前最终核对 */
+.measured-composition {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--pen-note-bd);
+}
+
+.measured-composition__hint {
+  margin: 0 0 6px;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
 }
 
 /* ---------- 排放数据（高级 JSON 组） ---------- */

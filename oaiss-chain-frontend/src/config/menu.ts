@@ -77,7 +77,9 @@ export const MENU_BY_ROLE: Record<RoleType, MenuItem[]> = {
       children: [
         { label: 'menu.carbonNeutralProject', path: '/enterprise/carbon-neutral/projects', tab: 'intel', rail: true },
         { label: 'menu.emissionData', path: '/enterprise/emission/data', tab: 'intel', rail: false },
-        { label: 'menu.carbonFormula', path: '/enterprise/carbon-formula', tab: 'intel', rail: false },
+        // 15-05 / D-15-13：「碳核算公式」菜单项已删除。计算器的能力并入填报弹窗的
+        // 「精确核算」折叠组——企业端只保留一条录入路径，不再有第二个入口页。
+        // 路由重定向仍保留，历史收藏不会 404。
       ],
     },
     {

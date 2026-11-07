@@ -387,21 +387,11 @@ const applyReviseQuery = async () => {
 onMounted(async () => {
   await fetchData()
   await applyReviseQuery()
-  // 由 15-05 删除：计算器并入后该键不再被写入
-  // （本计划刻意保留这段：15-04 恒早于 15-05，此刻 CarbonFormulaCalculator.vue 仍存在，
-  //  写「若计算器不存在则删除」的分支永远是死代码。删除责任显式移交 15-05 Task 2。）
-  const cachedDraft = localStorage.getItem('oaiss_prefilled_carbon_draft')
-  if (cachedDraft) {
-    try {
-      const parsed = JSON.parse(cachedDraft)
-      localStorage.removeItem('oaiss_prefilled_carbon_draft')
-      // 草稿原样转交给表单（表单内部按 JSON 原样回填，不做结构化重建）
-      openAddDialog(parsed)
-      ElMessage.success(t('carbonUpload.prefillLoadedTip'))
-    } catch {
-      // ignore
-    }
-  }
+  // 15-05 / D-15-13：计算器并入填报弹窗后，「精确核算」的计算结果同屏写回
+  // `emissionData`，不再经 localStorage 跨页传递。`oaiss_prefilled_carbon_draft`
+  // 这个键从此刻起永不再被写入，因此这里也没有消费它的分支了
+  // （保留读取等于给一条已死的通道续命：任何残留旧键都会在打开页面时
+  //   凭空弹出一张草稿表单）。
 })
 
 // 离开页面时清掉上下文：否则下一个进入的页面（或同一浏览器会话里的另一角色）
