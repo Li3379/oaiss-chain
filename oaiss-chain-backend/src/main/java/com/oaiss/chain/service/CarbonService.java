@@ -25,6 +25,7 @@ import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.util.CommonUtils;
 import com.oaiss.chain.util.EmissionDataValidator;
+import com.oaiss.chain.util.EmissionIntensitySanity;
 import com.oaiss.chain.util.MessageUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -999,7 +1000,10 @@ public class CarbonService {
                 .orElseThrow(() -> CarbonException.reportNotFound(reportId));
         assertEnterpriseOwnsReport(currentUser, report, "无权查看其他企业的碳报告");
         // 与接口文档契约一致：详情响应携带验签结果（无签名 → null）
-        return toResponseWithSignature(report, verifyReportSignature(report));
+        CarbonReportResponse response = toResponseWithSignature(report, verifyReportSignature(report));
+        // 强度评估只在这里做（单条，一次查库）。列表路径 toResponse 刻意不查（N+1）。
+        enrichIntensity(response, report);
+        return response;
     }
 
     /**
@@ -1353,6 +1357,63 @@ public class CarbonService {
                 .allocationState(report.getAllocationState())
                 .quotaSurplusOrGap(quotaSurplusOrGap)
                 .quotaJudgement(quotaJudgement)
+                // 配额依据（实体字段，零额外查库）
+                .outputQuantity(report.getOutputQuantity())
+                .outputUnit(report.getOutputUnit())
+                .unitType(report.getUnitType())
+                .periodYear(report.getPeriodYear())
+                .periodQuarter(report.getPeriodQuarter())
+                // 强度评估**故意**不在列表路径做：toResponse 会被列表页调用 N 次，
+                // 每条查一次 IndustryBenchmark 就是 N+1（T-15-41）。真正的评估入口
+                // 只有 getReport（单条详情），由 enrichIntensity 后置填充。
+                .intensityAssessable(false)
+                .intensityTco2PerMwh(null)
+                .intensityCode(EmissionIntensitySanity.CODE_NO_BENCHMARK)
+                .intensityDetail(null)
                 .build();
+    }
+
+    /**
+     * 单条详情路径的强度后置填充（判据 6 第二半 / REQ-P-09）。
+     *
+     * <p><b>只允许 getReport 调用</b>：这里会查一次 {@code industry_benchmark}，
+     * 放到列表路径就变成 N+1（T-15-41）。
+     *
+     * <p>基准值查询复用本类已有的 {@code industryBenchmarkRepository}，与
+     * {@link #assertBenchmarkAvailable(CarbonReport)} 同一查法。<b>不得</b>改用
+     * {@code IndustryBenchmarkService}：本类没有该字段，给构造器新增参数会让既有
+     * {@code @InjectMocks} 测试注入 null（{@code @RequiredArgsConstructor} 生成的
+     * 构造参数一旦多一个，Mockito 就会给未 mock 的那个塞 null）。
+     *
+     * <p>查不到基准值时不抛异常：审核员仍然可以审核，只是没有强度提示。
+     */
+    private void enrichIntensity(CarbonReportResponse response, CarbonReport report) {
+        String unitType = report.getUnitType();
+        Integer periodYear = report.getPeriodYear();
+
+        // 先判「能不能算强度」，不能算就不查基准值——配额开关关闭时 outputQuantity
+        // 常为空，此时查库纯属浪费（每打开一次详情就多一次无意义 SQL）。
+        boolean intensityComputable = report.getTotalEmission() != null
+                && report.getOutputQuantity() != null
+                && report.getOutputQuantity().signum() > 0;
+
+        BigDecimal benchmarkValue = null;
+        if (intensityComputable && unitType != null && periodYear != null) {
+            benchmarkValue = industryBenchmarkRepository
+                    .findByIndustryCodeAndUnitTypeAndBenchmarkYearAndBenchmarkKindAndDeletedFalse(
+                            com.oaiss.chain.entity.IndustryBenchmark.INDUSTRY_POWER,
+                            unitType, periodYear,
+                            com.oaiss.chain.entity.IndustryBenchmark.KIND_GENERATION)
+                    .map(com.oaiss.chain.entity.IndustryBenchmark::getBenchmarkValue)
+                    .orElse(null);
+        }
+
+        EmissionIntensitySanity.Assessment assessment = EmissionIntensitySanity.assess(
+                report.getTotalEmission(), report.getOutputQuantity(), benchmarkValue);
+
+        response.setIntensityAssessable(assessment.assessable());
+        response.setIntensityTco2PerMwh(assessment.intensity());
+        response.setIntensityCode(assessment.code());
+        response.setIntensityDetail(assessment.detail());
     }
 }

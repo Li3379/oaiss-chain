@@ -84,4 +84,41 @@ public class CarbonReportResponse {
 
     /** 判定结论：SURPLUS / SHORTFALL / UNDETERMINED；未发放为 null */
     private String quotaJudgement;
+
+    // ==================== 排放强度合理性提示（判据 6 第二半 / REQ-P-09）====================
+    //
+    // 数据源分工是硬约束：只有 getReport（单条详情）会填 intensity* 四字段；
+    // toResponse（列表路径）不查 IndustryBenchmark，一律 intensityAssessable=false
+    // + INTENSITY_NO_BENCHMARK。列表页每行查一次基准值就是 N+1。
+
+    /** 报告产量/发电量（MWh）；配额开关关闭时通常为 null */
+    private BigDecimal outputQuantity;
+
+    /** 产量单位，本轮固定 MWh */
+    private String outputUnit;
+
+    /** 机组类别 I/II/III/IV，决定查哪一行基准值 */
+    private String unitType;
+
+    /** 核算年份（基准值按该年度查） */
+    private Integer periodYear;
+
+    /** 核算季度 1-4；年度报告为 null */
+    private Integer periodQuarter;
+
+    /** 强度是否可评估；false 表示缺产量或缺基准值，前端不渲染任何提示 */
+    private Boolean intensityAssessable;
+
+    /** 强度 tCO2/MWh（排放量 ÷ 产量，6 位小数）；不可评估时为 null */
+    private BigDecimal intensityTco2PerMwh;
+
+    /**
+     * 强度结论码：
+     * INTENSITY_NORMAL / INTENSITY_OUT_OF_RANGE / INTENSITY_UNAVAILABLE / INTENSITY_NO_BENCHMARK。
+     * 只有 INTENSITY_OUT_OF_RANGE 会让前端渲染提示块。
+     */
+    private String intensityCode;
+
+    /** 给审核员看的可解释文案；仅 INTENSITY_OUT_OF_RANGE 时非空 */
+    private String intensityDetail;
 }

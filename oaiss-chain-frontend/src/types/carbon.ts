@@ -62,6 +62,28 @@ export interface CarbonReportResponse {
   quotaSurplusOrGap?: number | null
   /** 判定：SURPLUS/SHORTFALL/UNDETERMINED；未发放为 null */
   quotaJudgement?: string | null
+  // ===== 排放强度合理性提示（判据 6 第二半 / REQ-P-09）=====
+  // 注意：这四个 intensity* 字段**只有 getReport（详情）**会填。
+  // 待审列表走 getPendingReports，返回的是实体（Page<CarbonReport>），
+  // 因此列表行上 intensityCode 恒为 undefined —— 审核弹窗必须显式取详情。
+  /** 报告产量/发电量（MWh）；配额开关关闭时通常为 null */
+  outputQuantity?: number | null
+  /** 产量单位，本轮固定 MWh */
+  outputUnit?: string | null
+  /** 机组类别 I/II/III/IV，决定查哪一行基准值 */
+  unitType?: string | null
+  /** 核算年份（基准值按该年度查） */
+  periodYear?: number | null
+  /** 核算季度 1-4；年度报告为 null */
+  periodQuarter?: number | null
+  /** 强度是否可评估；false 表示缺产量或缺基准值，不渲染任何提示 */
+  intensityAssessable?: boolean | null
+  /** 强度 tCO2/MWh（排放量 ÷ 产量，6 位小数）；不可评估时为 null */
+  intensityTco2PerMwh?: number | null
+  /** INTENSITY_NORMAL / INTENSITY_OUT_OF_RANGE / INTENSITY_UNAVAILABLE / INTENSITY_NO_BENCHMARK */
+  intensityCode?: string | null
+  /** 给审核员看的可解释文案；仅 INTENSITY_OUT_OF_RANGE 时非空 */
+  intensityDetail?: string | null
 }
 
 /** 审核请求 */

@@ -12,6 +12,7 @@ vi.mock('vue-i18n', () => ({
 
 vi.mock('../../api/carbon', () => ({
   reviewReport: vi.fn(() => Promise.resolve()),
+  getReport: vi.fn(() => Promise.resolve({})),
 }))
 
 vi.mock('../../api/reviewer', () => ({
@@ -32,7 +33,7 @@ vi.mock('element-plus', async (importOriginal) => {
 })
 
 import AuditList from '../auditor/AuditList.vue'
-import { reviewReport } from '../../api/carbon'
+import { getReport, reviewReport } from '../../api/carbon'
 import {
   getMyReviewerQualification,
   getPendingReports,
@@ -101,6 +102,14 @@ const stubs = {
   'el-tab-pane': {
     template: '<div class="el-tab-pane"><slot /></div>',
     props: ['label', 'name'],
+  },
+  'el-alert': {
+    template: '<div class="el-alert" data-testid="el-alert"><slot name="title" /><slot /></div>',
+    props: ['type', 'closable', 'showIcon', 'title'],
+  },
+  'el-skeleton': {
+    template: '<div class="el-skeleton" data-testid="el-skeleton"></div>',
+    props: ['rows', 'animated'],
   },
 }
 
@@ -316,6 +325,167 @@ describe('AuditList.vue', () => {
     expect(ElMessage.success).toHaveBeenCalledWith(expect.stringContaining('auditList.approveSuccess'))
     expect(getPendingReports).toHaveBeenCalledTimes(2)
     expect(getStatistics).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  // ==================== 排放强度合理性提示（判据 6 第二半 / REQ-P-09）====================
+
+  it('打开审核弹窗时用 getReport(row.id) 取详情并合并进 reviewingRow（强度字段来自详情响应）', async () => {
+    vi.mocked(getReport).mockResolvedValueOnce({
+      id: 10,
+      intensityAssessable: true,
+      intensityCode: 'INTENSITY_OUT_OF_RANGE',
+      intensityDetail: '本报告强度 10.000000 tCO2/MWh，该机组类型年度基准 0.7894 tCO2/MWh，偏差 12.7 倍',
+      intensityTco2PerMwh: 10,
+    } as unknown as Awaited<ReturnType<typeof getReport>>)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewingRow: Record<string, unknown> | null
+    }
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    // 列表路径不含强度：必须显式取详情
+    expect(getReport).toHaveBeenCalledTimes(1)
+    expect(getReport).toHaveBeenCalledWith(10)
+    expect(vm.reviewingRow?.intensityCode).toBe('INTENSITY_OUT_OF_RANGE')
+    expect(vm.reviewingRow?.intensityAssessable).toBe(true)
+    // 列表行字段仍在（合并而非替换）
+    expect(vm.reviewingRow?.reportNo).toBe('RPT-010')
+
+    wrapper.unmount()
+  })
+
+  it('getReport 加载中显示 loading，失败时回退列表行并提示且不阻塞审核按钮', async () => {
+    let rejectDetail: (reason?: unknown) => void = () => {}
+    vi.mocked(getReport).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectDetail = reject
+    }) as ReturnType<typeof getReport>)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewingRow: Record<string, unknown> | null
+      reviewForm: { reportId: number | null; approved: boolean; comment: string }
+    }
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    // 加载中：抽屉顶部有 loading 块
+    expect(wrapper.find('[data-testid="intensity-loading"]').exists()).toBe(true)
+    // 列表行数据已经可用（抽屉秒开）
+    expect(vm.reviewingRow?.reportNo).toBe('RPT-010')
+
+    rejectDetail(new Error('detail failed'))
+    await flushPromises()
+
+    expect(ElMessage.warning).toHaveBeenCalledWith('auditList.intensityLoadFailed')
+    // 回退到列表行：审核表单仍然可用
+    expect(vm.reviewingRow?.reportNo).toBe('RPT-010')
+    expect(vm.reviewForm.reportId).toBe(10)
+    expect(wrapper.find('[data-testid="intensity-loading"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('仅在 INTENSITY_OUT_OF_RANGE 时渲染提示块，UNAVAILABLE / NO_BENCHMARK 不渲染', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      closeReviewDialog: () => void
+    }
+
+    // 1) OUT_OF_RANGE → 渲染，文案含「不阻断审核」与「提示阈值」
+    vi.mocked(getReport).mockResolvedValueOnce({
+      id: 10,
+      intensityAssessable: true,
+      intensityCode: 'INTENSITY_OUT_OF_RANGE',
+      intensityDetail: '本报告强度 10.000000 tCO2/MWh，该机组类型年度基准 0.7894 tCO2/MWh，偏差 12.7 倍',
+    } as unknown as Awaited<ReturnType<typeof getReport>>)
+
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    const alert = wrapper.find('[data-testid="intensity-alert"]')
+    expect(alert.exists()).toBe(true)
+    expect(alert.text()).toContain('auditList.intensityAlertTitle')
+    expect(alert.text()).toContain('10.000000')
+    expect(alert.text()).toContain('auditList.intensityAlertNote')
+
+    vm.closeReviewDialog()
+    await flushPromises()
+
+    // 2) INTENSITY_UNAVAILABLE（缺产量）→ 不渲染
+    vi.mocked(getReport).mockResolvedValueOnce({
+      id: 10,
+      intensityAssessable: false,
+      intensityCode: 'INTENSITY_UNAVAILABLE',
+      intensityDetail: null,
+    } as unknown as Awaited<ReturnType<typeof getReport>>)
+
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="intensity-alert"]').exists()).toBe(false)
+
+    vm.closeReviewDialog()
+    await flushPromises()
+
+    // 3) INTENSITY_NO_BENCHMARK（缺基准值）→ 不渲染
+    vi.mocked(getReport).mockResolvedValueOnce({
+      id: 10,
+      intensityAssessable: false,
+      intensityCode: 'INTENSITY_NO_BENCHMARK',
+      intensityDetail: null,
+    } as unknown as Awaited<ReturnType<typeof getReport>>)
+
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="intensity-alert"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('快速切换报告时丢弃过期详情响应（reviewRequestSeq 序号比对）', async () => {
+    const deferreds: Array<(value: unknown) => void> = []
+    vi.mocked(getReport).mockImplementation(() => new Promise((resolve) => {
+      deferreds.push(resolve as (value: unknown) => void)
+    }) as ReturnType<typeof getReport>)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewingRow: Record<string, unknown> | null
+    }
+
+    // 先打开报告 10，再立刻打开报告 11（第二个请求后到先返回）
+    vm.openReviewDialog(baseReport)
+    vm.openReviewDialog({ ...baseReport, id: 11, reportNo: 'RPT-011' })
+    await flushPromises()
+
+    expect(deferreds).toHaveLength(2)
+
+    // 旧响应迟到：必须被丢弃，不得覆盖当前弹窗
+    deferreds[0]({ id: 10, intensityCode: 'INTENSITY_OUT_OF_RANGE', intensityDetail: 'stale' })
+    await flushPromises()
+    expect(vm.reviewingRow?.reportNo).toBe('RPT-011')
+    expect(vm.reviewingRow?.intensityCode).toBeUndefined()
+
+    // 新响应到达：正常写入
+    deferreds[1]({ id: 11, intensityCode: 'INTENSITY_NORMAL' })
+    await flushPromises()
+    expect(vm.reviewingRow?.reportNo).toBe('RPT-011')
+    expect(vm.reviewingRow?.intensityCode).toBe('INTENSITY_NORMAL')
+
     wrapper.unmount()
   })
 })

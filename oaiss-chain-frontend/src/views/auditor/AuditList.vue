@@ -25,7 +25,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { CircleCheck, CircleClose, Cpu, Key, Odometer, Warning } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { reviewReport } from '../../api/carbon'
+import { reviewReport, getReport } from '../../api/carbon'
 import { getPresignedUrl } from '../../api/file'
 import {
   getMyReviewerQualification,
@@ -103,10 +103,37 @@ function applyQuickRejectReason(reasonKey: string) {
 }
 const reviewingRow = ref<ReviewerTableRow | null>(null)
 
+/**
+ * 强度评估加载态（判据 6 第二半 / REQ-P-09）。
+ *
+ * 待审列表走 getPendingReports，后端返回的是 CarbonReport 实体，**不含**
+ * intensity* 字段；只有 getReport（单条详情）才计算强度。因此打开审核弹窗时
+ * 必须补一次详情请求，否则提示块永远不会渲染。
+ */
+const intensityLoading = ref(false)
+/** 请求序号：用户快速切换报告时丢弃旧响应，避免把上一张的强度写进新弹窗 */
+let reviewRequestSeq = 0
+
 // 审核前验签状态（服务端在待审列表中已完成验签）：
 // 无签名 null → 未签名；验签失败 → 红色警示，通过前必须显式确认
 const rowSignatureValid = computed<boolean | null | undefined>(() => reviewingRow.value?.signatureValid)
 const rowHasSignature = computed(() => Boolean(reviewingRow.value?.signatureData))
+
+/**
+ * 强度偏离提示（判据 6 第二半 / REQ-P-09）。
+ *
+ * 只在 INTENSITY_OUT_OF_RANGE 时返回文案；INTENSITY_UNAVAILABLE（缺产量）与
+ * INTENSITY_NO_BENCHMARK（缺基准值）都不渲染任何块——缺信息不是异常。
+ *
+ * 文案刻意写明「提示阈值，非核查判定」「不阻断审核」：官方核查靠
+ * 「装机容量 × 运行小时 × 负荷系数」，系统没有这两个字段，所以这只是数量级哨兵。
+ */
+const intensityWarning = computed<string | null>(() => {
+  const row = reviewingRow.value
+  if (!row || row.intensityCode !== 'INTENSITY_OUT_OF_RANGE') return null
+  const detail = row.intensityDetail?.trim()
+  return detail || t('auditList.intensityOutOfRangeFallback')
+})
 
 /* ---------- 佐证附件：解析 attachments 并换取预签名链接 ---------- */
 // 新数据落库为 [{ name, objectName, url, size, hash }]；历史数据只有 url（未签名直连地址），
@@ -351,6 +378,7 @@ function canReviewRow(row: ReviewerTableRow): boolean {
 function openReviewDialog(row: ReviewerTableRow): void {
   if (!canReviewRow(row)) return
 
+  // 先落列表行：抽屉秒开，不等网络。强度字段此刻还没有（列表是实体，不含强度）。
   reviewingRow.value = row
   // 审核对象就是当前上下文实体：打开弹窗即锁定，关闭即释放。
   setAiContext({ page: 'audit-list', entityType: 'REPORT', entityId: row.id })
@@ -360,11 +388,43 @@ function openReviewDialog(row: ReviewerTableRow): void {
     comment: '',
   }
   reviewDialogVisible.value = true
+
+  // 再异步补详情：强度只在 getReport（单条）里计算。
+  void loadReportDetail(row)
+}
+
+/**
+ * 用详情响应补全审核弹窗数据（判据 6 第二半 / REQ-P-09）。
+ *
+ * <p>为什么必须这一步：`getPendingReports` 后端返回 `Page<CarbonReport>` 实体，
+ * 不含 `intensityCode`；不补详情，提示块的条件永远为 false。</p>
+ *
+ * <p>失败**不阻断审核**：保留列表行数据，只给一条 warning。审核动作的可用性
+ * 不能依赖强度评估这种辅助信息。</p>
+ */
+async function loadReportDetail(row: ReviewerTableRow): Promise<void> {
+  const seq = ++reviewRequestSeq
+  intensityLoading.value = true
+  try {
+    const detail = await getReport(row.id)
+    // 用户已在响应返回前切到别的报告/关闭弹窗：丢弃这次结果
+    if (seq !== reviewRequestSeq || !reviewDialogVisible.value) return
+    reviewingRow.value = { ...row, ...detail }
+  } catch {
+    if (seq !== reviewRequestSeq) return
+    // 回退到列表行数据：审核按钮仍然可用，只是没有强度提示
+    ElMessage.warning(t('auditList.intensityLoadFailed'))
+  } finally {
+    if (seq === reviewRequestSeq) intensityLoading.value = false
+  }
 }
 
 function closeReviewDialog(): void {
   reviewDialogVisible.value = false
   reviewingRow.value = null
+  // 作废在途详情请求：否则迟到的响应会写进下一张报告的弹窗
+  reviewRequestSeq += 1
+  intensityLoading.value = false
   // 关闭弹窗必须清空：否则下一张报告会沿用上一张的主键去请求 /copilot/context。
   clearAiContext()
   reviewSubmitting.value = false
@@ -596,6 +656,30 @@ onUnmounted(() => clearAiContext())
     </DataPanel>
 
     <el-dialog v-model="reviewDialogVisible" :title="t('auditList.dialogTitle')" width="600px" destroy-on-close>
+      <!-- 强度评估加载态：详情请求在途时给一行明确提示，不让审核员以为界面卡住 -->
+      <div v-if="intensityLoading" class="intensity-loading" data-testid="intensity-loading">
+        <el-skeleton :rows="1" animated />
+        <p class="intensity-loading__text">{{ t('auditList.intensityLoading') }}</p>
+      </div>
+
+      <!--
+        排放强度合理性提示（判据 6 第二半 / REQ-P-09）。
+        仅 INTENSITY_OUT_OF_RANGE 渲染；UNAVAILABLE / NO_BENCHMARK 都不渲染（缺信息不是异常）。
+        这是「提示阈值」不是「核查判定」，且**不阻断**审核。
+      -->
+      <el-alert
+        v-if="intensityWarning"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="intensity-alert"
+        data-testid="intensity-alert"
+      >
+        <template #title>{{ t('auditList.intensityAlertTitle') }}</template>
+        <p class="intensity-alert__detail">{{ intensityWarning }}</p>
+        <p class="intensity-alert__note">{{ t('auditList.intensityAlertNote') }}</p>
+      </el-alert>
+
       <el-form label-width="110px">
         <el-form-item :label="t('auditList.emissionDetail')">
           <EmissionDataPanel :data="reviewingRow?.emissionData" />
@@ -860,5 +944,33 @@ onUnmounted(() => clearAiContext())
 
 .quick-reason-tag:hover {
   transform: translateY(-1px);
+}
+
+/* 强度评估加载态：与表单对齐，避免抽屉顶部元素跳动 */
+.intensity-loading {
+  margin-bottom: var(--space-3);
+}
+
+.intensity-loading__text {
+  margin: var(--space-1) 0 0;
+  font-size: var(--fs-sub);
+  color: var(--pen-muted);
+}
+
+/* 强度偏离提示：非阻断，视觉上低于验签失败告警 */
+.intensity-alert {
+  margin-bottom: var(--space-3);
+}
+
+.intensity-alert__detail {
+  margin: var(--space-1) 0 0;
+  font-size: var(--fs-sub);
+  line-height: 1.6;
+}
+
+.intensity-alert__note {
+  margin: var(--space-1) 0 0;
+  font-size: var(--fs-sub);
+  color: var(--pen-muted);
 }
 </style>

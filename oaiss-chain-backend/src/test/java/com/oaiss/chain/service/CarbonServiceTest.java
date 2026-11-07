@@ -54,6 +54,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -2058,5 +2059,130 @@ class CarbonServiceTest {
 
         assertTrue(res.getFound());
         assertNull(res.getSubmitterName(), "查不到姓名必须留 null，不能臆造");
+    }
+
+    // ==================== 排放强度合理性提示（判据 6 第二半 / REQ-P-09）====================
+
+    /** 2026 年度 I 类机组基准值，与 V26__seed_power_benchmarks.sql 逐位一致 */
+    private static final BigDecimal BENCHMARK_2026_CLASS_I = new BigDecimal("0.7894");
+
+    private com.oaiss.chain.entity.IndustryBenchmark benchmark(BigDecimal value) {
+        return com.oaiss.chain.entity.IndustryBenchmark.builder()
+                .industryCode(com.oaiss.chain.entity.IndustryBenchmark.INDUSTRY_POWER)
+                .unitType("I")
+                .benchmarkYear(2026)
+                .benchmarkKind(com.oaiss.chain.entity.IndustryBenchmark.KIND_GENERATION)
+                .benchmarkValue(value)
+                .benchmarkUnit("tCO2/MWh")
+                .build();
+    }
+
+    @Test
+    @DisplayName("getReport 详情路径：强度四字段来自 IndustryBenchmark 查询（INTENSITY_OUT_OF_RANGE）")
+    void testGetReportEnrichesIntensityFromDetailPath() {
+        testReport.setTotalEmission(new BigDecimal("1000"));
+        testReport.setOutputQuantity(new BigDecimal("100"));
+        testReport.setUnitType("I");
+        testReport.setPeriodYear(2026);
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
+        when(industryBenchmarkRepository
+                .findByIndustryCodeAndUnitTypeAndBenchmarkYearAndBenchmarkKindAndDeletedFalse(
+                        com.oaiss.chain.entity.IndustryBenchmark.INDUSTRY_POWER, "I", 2026,
+                        com.oaiss.chain.entity.IndustryBenchmark.KIND_GENERATION))
+                .thenReturn(Optional.of(benchmark(BENCHMARK_2026_CLASS_I)));
+
+        CarbonReportResponse response = carbonService.getReport(currentUser, 1L);
+
+        assertTrue(response.getIntensityAssessable());
+        assertEquals(new BigDecimal("10.000000"), response.getIntensityTco2PerMwh());
+        assertEquals("INTENSITY_OUT_OF_RANGE", response.getIntensityCode());
+        assertNotNull(response.getIntensityDetail());
+        assertTrue(response.getIntensityDetail().contains("0.7894"));
+        // 配额依据五字段同步透出（来自实体，不额外查库）
+        assertEquals(new BigDecimal("100"), response.getOutputQuantity());
+        assertEquals("I", response.getUnitType());
+        assertEquals(2026, response.getPeriodYear());
+    }
+
+    @Test
+    @DisplayName("getReport 详情路径：缺基准值时 INTENSITY_NO_BENCHMARK，不抛异常")
+    void testGetReportIntensityNoBenchmarkDoesNotThrow() {
+        testReport.setTotalEmission(new BigDecimal("1000"));
+        testReport.setOutputQuantity(new BigDecimal("1200"));
+        testReport.setUnitType("II");
+        testReport.setPeriodYear(2026);
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
+        when(industryBenchmarkRepository
+                .findByIndustryCodeAndUnitTypeAndBenchmarkYearAndBenchmarkKindAndDeletedFalse(
+                        any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+
+        CarbonReportResponse response = carbonService.getReport(currentUser, 1L);
+
+        assertFalse(response.getIntensityAssessable());
+        assertEquals("INTENSITY_NO_BENCHMARK", response.getIntensityCode());
+        assertNull(response.getIntensityDetail());
+    }
+
+    @Test
+    @DisplayName("getReport 详情路径：outputQuantity 为空（配额开关关闭常态）→ INTENSITY_UNAVAILABLE，不抛异常")
+    void testGetReportIntensityUnavailableWhenOutputMissing() {
+        testReport.setTotalEmission(new BigDecimal("1000"));
+        testReport.setOutputQuantity(null);
+        testReport.setUnitType("I");
+        testReport.setPeriodYear(2026);
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
+
+        CarbonReportResponse response = carbonService.getReport(currentUser, 1L);
+
+        assertFalse(response.getIntensityAssessable());
+        assertEquals("INTENSITY_UNAVAILABLE", response.getIntensityCode());
+        // 产量为空时不查基准值（没有强度可比）
+        verifyNoInteractions(industryBenchmarkRepository);
+    }
+
+    @Test
+    @DisplayName("列表路径 toResponse 不查基准值（N+1 防护）：intensityCode 恒为 INTENSITY_NO_BENCHMARK")
+    void testListPathNeverTouchesBenchmarkRepository() {
+        Page<CarbonReport> page = new PageImpl<>(Arrays.asList(testReport));
+        when(carbonReportRepository.search(any(), any(), any(), any(Pageable.class))).thenReturn(page);
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
+
+        Page<CarbonReportResponse> result = carbonService.listReports(null, null, null, 1, 10);
+
+        assertEquals(1, result.getContent().size());
+        CarbonReportResponse row = result.getContent().get(0);
+        assertFalse(row.getIntensityAssessable());
+        assertEquals("INTENSITY_NO_BENCHMARK", row.getIntensityCode());
+        verifyNoInteractions(industryBenchmarkRepository);
+    }
+
+    @Test
+    @DisplayName("非阻断：强度严重异常（100 万 MWh + 1 吨）时 reviewReport 仍然通过")
+    void testReviewReportNotBlockedByOutOfRangeIntensity() {
+        testReport.setStatus(ReportStatusEnum.SUBMITTED.getCode());
+        testReport.setTotalEmission(BigDecimal.ONE);
+        testReport.setOutputQuantity(new BigDecimal("1000000"));
+        testReport.setUnitType("I");
+        testReport.setPeriodYear(2026);
+        ReviewRequest reviewRequest = new ReviewRequest(1L, ReportStatusEnum.APPROVED.getCode(), "Approved");
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+        when(carbonReportRepository.save(any(CarbonReport.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(blockchainService.commitReportSnapshot(any())).thenReturn("tx-auto-intensity");
+
+        CarbonReportResponse response = carbonService.reviewReport(currentUser, reviewRequest);
+
+        assertNotNull(response);
+        assertEquals(ReportStatusEnum.ON_CHAIN.getCode(), response.getStatus());
+        assertEquals("tx-auto-intensity", response.getBlockchainTxHash());
+        // 审核链路不得因强度异常而查基准值或拒绝审核
+        verifyNoInteractions(industryBenchmarkRepository);
     }
 }
