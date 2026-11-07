@@ -84,7 +84,19 @@ public class MarketPredictionService {
      * @param response 待填充的预测响应；null 时为空操作
      */
     public void fillNewUserStats(MarketForecastResponse response) {
-        // RED: 尚未实现
+        if (response == null) {
+            return;
+        }
+        LocalDateTime since = LocalDateTime.now().minusDays(NEW_USER_WINDOW_DAYS);
+        try {
+            response.setNewUserCount(
+                    userRepository.countByDeletedFalseAndCreatedAtGreaterThanEqual(since));
+            response.setNewUserWindowDays(NEW_USER_WINDOW_DAYS);
+            response.setNewUserCountedAt(LocalDateTime.now());
+        } catch (Exception e) {
+            // 失败时三个字段都不设，保持 null——绝不 setNewUserCount(0L)
+            log.warn("[MARKET-NEWUSER] 新注册用户统计失败，本次不返回该指标: {}", e.getMessage());
+        }
     }
 
     /**
