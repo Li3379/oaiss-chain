@@ -6,6 +6,7 @@ import com.oaiss.chain.dto.MarketForecastResponse;
 import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.TransactionRepository;
+import com.oaiss.chain.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -39,6 +41,9 @@ class MarketPredictionServiceTest {
 
     @Mock
     private TransactionRepository transactionRepository;
+
+    @Mock
+    private UserRepository userRepository;
 
     @InjectMocks
     private MarketPredictionService marketPredictionService;
@@ -265,6 +270,69 @@ class MarketPredictionServiceTest {
                     .isInstanceOf(BusinessException.class)
                     .extracting("code").isEqualTo(ErrorCode.INSUFFICIENT_DATA);
             verifyNoInteractions(mlServiceClient);
+        }
+    }
+
+    /**
+     * 新注册用户统计（REQ-G-02）：DB 事实，与模型输出无关。
+     * 四条用例分别锁住：写入正确、null 响应早退、查询失败留 null（绝不写 0）、30 天窗口。
+     */
+    @Nested
+    @DisplayName("fillNewUserStats")
+    class FillNewUserStatsTests {
+
+        @Test
+        @DisplayName("写入计数、窗口天数与统计时刻")
+        void setsCountWindowAndTimestamp() {
+            when(userRepository.countByDeletedFalseAndCreatedAtGreaterThanEqual(any(LocalDateTime.class)))
+                    .thenReturn(12L);
+
+            MarketForecastResponse r = MarketForecastResponse.builder().build();
+            marketPredictionService.fillNewUserStats(r);
+
+            assertThat(r.getNewUserCount()).isEqualTo(12L);
+            assertThat(r.getNewUserWindowDays()).isEqualTo(30);
+            assertThat(r.getNewUserCountedAt()).isNotNull();
+        }
+
+        @Test
+        @DisplayName("null 响应是空操作，且不查库")
+        void nullResponse_isNoOp() {
+            assertThatCode(() -> marketPredictionService.fillNewUserStats(null))
+                    .doesNotThrowAnyException();
+            verifyNoInteractions(userRepository);
+        }
+
+        @Test
+        @DisplayName("仓储异常时三个字段保持 null（降级，不编造 0）")
+        void repositoryFailure_leavesFieldsNull() {
+            when(userRepository.countByDeletedFalseAndCreatedAtGreaterThanEqual(any(LocalDateTime.class)))
+                    .thenThrow(new RuntimeException("db down"));
+
+            MarketForecastResponse r = MarketForecastResponse.builder().build();
+            marketPredictionService.fillNewUserStats(r);
+
+            assertThat(r.getNewUserCount()).isNull();
+            assertThat(r.getNewUserWindowDays()).isNull();
+            assertThat(r.getNewUserCountedAt()).isNull();
+        }
+
+        @Test
+        @DisplayName("传给仓储的 since 是「当前时间减 30 天」")
+        void queriesThirtyDayWindow() {
+            when(userRepository.countByDeletedFalseAndCreatedAtGreaterThanEqual(any(LocalDateTime.class)))
+                    .thenReturn(3L);
+
+            marketPredictionService.fillNewUserStats(MarketForecastResponse.builder().build());
+
+            ArgumentCaptor<LocalDateTime> captor = ArgumentCaptor.forClass(LocalDateTime.class);
+            verify(userRepository).countByDeletedFalseAndCreatedAtGreaterThanEqual(captor.capture());
+
+            LocalDateTime now = LocalDateTime.now();
+            assertThat(captor.getValue())
+                    .as("窗口起点应落在 now-31d ~ now-29d 之间（容忍秒级抖动）")
+                    .isAfter(now.minusDays(31))
+                    .isBefore(now.minusDays(29));
         }
     }
 }

@@ -40,4 +40,23 @@ public class MarketForecastResponse {
 
     /** 成交量单位，如 tCO2e；价格类端点为 null。 */
     private String forecastVolumeUnit;
+
+    /**
+     * 统计窗口内新注册用户数。
+     *
+     * <p><b>DB 统计事实，非模型输出</b>；ML 熔断时仍会填充（赋值发生在 controller 的
+     * {@code executeForecast} 之外）。查询失败或未统计时为 null，前端显示「暂不可用」，
+     * 绝不回填 0。</p>
+     */
+    private Long newUserCount;
+
+    /**
+     * 统计窗口天数（当前 30）。
+     *
+     * <p>没有窗口的裸数字会被读成全站总数，必须与数字一同返回。</p>
+     */
+    private Integer newUserWindowDays;
+
+    /** 统计时刻。 */
+    private java.time.LocalDateTime newUserCountedAt;
 }

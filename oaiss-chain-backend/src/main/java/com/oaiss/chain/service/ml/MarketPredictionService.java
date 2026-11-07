@@ -6,6 +6,7 @@ import com.oaiss.chain.dto.MarketForecastResponse;
 import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.TransactionRepository;
+import com.oaiss.chain.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,8 +50,42 @@ public class MarketPredictionService {
     /** 取最近多少笔成交参与聚合。 */
     private static final int RECENT_TRADE_LIMIT = 200;
 
+    /**
+     * 新注册用户统计窗口（天）。
+     *
+     * <p>与 {@code DoubleAuctionService} 风险分流取参考价的 {@code minusDays(30)} 同口径。
+     * <b>不要</b>与 {@link #RECENT_TRADE_LIMIT}（最近 200 笔成交）混用——前者是天数窗口，
+     * 后者是成交笔数上限，两者的「近期」含义不同。</p>
+     */
+    private static final int NEW_USER_WINDOW_DAYS = 30;
+
     private final MlServiceClient mlServiceClient;
     private final TransactionRepository transactionRepository;
+    private final UserRepository userRepository;
+
+    /**
+     * 就地填充「近 N 天新注册用户数」——DB 统计事实，不是模型输出。
+     *
+     * <p><b>为什么是 void：</b>就地填充避免了 controller 在 mock 场景下拿到 null 返回而丢掉
+     * 整个响应（@WebMvcTest 的 mock 默认返回 null）。</p>
+     *
+     * <p><b>为什么由 controller 调用而不是写进 predictXxx：</b>controller 的
+     * {@code executeForecast} 在 INSUFFICIENT_DATA 时会用 {@code emptyForecast()} 重建一个
+     * 空壳对象。若补算发生在其内部或 ML 调用之前，熔断分支会让这三个字段一起消失，
+     * 把「没有预测数据」混淆成「没有新用户」。放在 {@code executeForecast} 之外，
+     * 正常与熔断两条路径都会经过。</p>
+     *
+     * <p><b>为什么失败留 null：</b>查询失败时数字不可知，写 0 等于宣称「没人注册」——
+     * 那是编造。前端据 null 显示「统计暂不可用」。</p>
+     *
+     * <p><b>统计口径：</b>{@code deleted = false} + 全部 {@code userType}（市场语境下的
+     * 「用户」指全部注册主体）+ 近 {@value #NEW_USER_WINDOW_DAYS} 天。</p>
+     *
+     * @param response 待填充的预测响应；null 时为空操作
+     */
+    public void fillNewUserStats(MarketForecastResponse response) {
+        // RED: 尚未实现
+    }
 
     /**
      * 预测市场趋势（价格维度）。

@@ -81,4 +81,15 @@ public interface UserRepository extends JpaRepository<User, Long> {
                            @Param("userType") Integer userType,
                            @Param("status") Integer status,
                            Pageable pageable);
+
+    /**
+     * 近 N 天新注册用户计数（REQ-G-02）。
+     *
+     * <p>口径：{@code deleted = false} + 全部 {@code userType}——L1 §3.6.1 的市场语境下
+     * 「用户」指全部注册主体，不按角色拆分（无依据的拆分等于臆造）。
+     * {@code GreaterThanEqual} 明确「含边界」，避免 H2/MySQL 对 {@code >=} 的边界歧义。</p>
+     *
+     * @param since 统计窗口起点（含）
+     */
+    long countByDeletedFalseAndCreatedAtGreaterThanEqual(java.time.LocalDateTime since);
 }
