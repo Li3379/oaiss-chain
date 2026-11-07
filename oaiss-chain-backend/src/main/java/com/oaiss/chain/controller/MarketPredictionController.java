@@ -59,6 +59,7 @@ public class MarketPredictionController {
             @Min(1) @Max(MAX_HORIZON_DAYS) Integer horizonDays) {
         MarketForecastResponse result = executeForecast(
                 () -> marketPredictionService.predictMarketTrend(horizonDays));
+        marketPredictionService.fillNewUserStats(result);
         return ResponseEntity.ok(ApiResponse.success(result));
     }
 
@@ -81,6 +82,7 @@ public class MarketPredictionController {
             @Min(1) @Max(MAX_HORIZON_DAYS) Integer horizonDays) {
         MarketForecastResponse result = executeForecast(
                 () -> marketPredictionService.predictCarbonPrice(horizonDays));
+        marketPredictionService.fillNewUserStats(result);
         return ResponseEntity.ok(ApiResponse.success(result));
     }
 
@@ -103,9 +105,17 @@ public class MarketPredictionController {
             @Min(1) @Max(MAX_HORIZON_DAYS) Integer horizonDays) {
         MarketForecastResponse result = executeForecast(
                 () -> marketPredictionService.predictSupplyDemand(horizonDays));
+        marketPredictionService.fillNewUserStats(result);
         return ResponseEntity.ok(ApiResponse.success(result));
     }
 
+    /**
+     * 执行预测并在 INSUFFICIENT_DATA 时降级为空壳。
+     *
+     * <p><b>注意：</b>{@code fillNewUserStats} 必须在 {@code executeForecast} 之外调用——
+     * {@code emptyForecast()} 会重建响应对象，写在里面会让新注册用户数在熔断时一起消失，
+     * 把「没有预测数据」混淆成「没有新用户」。</p>
+     */
     private MarketForecastResponse executeForecast(ForecastSupplier supplier) {
         try {
             return supplier.get();
