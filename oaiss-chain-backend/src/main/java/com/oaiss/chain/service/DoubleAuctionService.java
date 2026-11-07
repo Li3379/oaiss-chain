@@ -263,12 +263,12 @@ public class DoubleAuctionService {
 
         // 买方：价格降序（出价高的优先）
         List<AuctionOrder> buyOrders = sortByPriceThenCredit(
-                auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(1, activeStatuses),
+                auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(1, activeStatuses),
                 true);
 
         // 卖方：价格升序（出价低的优先）
         List<AuctionOrder> sellOrders = sortByPriceThenCredit(
-                auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(2, activeStatuses),
+                auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(2, activeStatuses),
                 false);
 
         List<MatchingResultResponse> results = new ArrayList<>();

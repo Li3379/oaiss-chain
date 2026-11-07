@@ -21,13 +21,26 @@ public interface AuctionOrderRepository extends JpaRepository<AuctionOrder, Long
 
     /**
      * 查询买入挂单（按价格降序——最高优先）
+     *
+     * <p>完整键序：{@code price DESC, created_at ASC, id ASC}。
+     *
+     * <p><b>为什么必须带 id：</b>{@code created_at} 是秒级 {@code DATETIME}
+     * （{@code V1__init_schema.sql}），同一秒挂出的两张单仅靠时间无法定序，
+     * {@code id} 是 {@code IDENTITY} 自增单调，作为最终兜底键。
+     *
+     * <p>信誉分键由内存排序承担（见 {@code DoubleAuctionService#sortByPriceCreditThenTime}）——
+     * 信誉分不在 {@code auction_order} 表上，无法进入派生查询；这是 D-05 的键序
+     * 「price → credit → createdAt → id」在仓储层的对应部分。
      */
-    List<AuctionOrder> findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(Integer direction, List<Integer> statuses);
+    List<AuctionOrder> findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(Integer direction, List<Integer> statuses);
 
     /**
      * 查询卖出挂单（按价格升序——最低优先）
+     *
+     * <p>完整键序：{@code price ASC, created_at ASC, id ASC}。
+     * 带 id 的理由与信誉键的归属同 {@link #findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc}。
      */
-    List<AuctionOrder> findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(Integer direction, List<Integer> statuses);
+    List<AuctionOrder> findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(Integer direction, List<Integer> statuses);
 
     /**
      * 分页查询挂单
