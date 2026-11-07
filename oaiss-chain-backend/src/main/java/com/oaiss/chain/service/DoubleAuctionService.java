@@ -56,7 +56,9 @@ import java.util.stream.Collectors;
  * 【可见UI操作】：在“集中竞价/交易大厅”查看买卖盘深度口，输入价格数量提交买单/卖单并执行实时出清
  * 
  * 核心撮合出清算法与状态机流转：
- * 1. 优先法则：买方按最高出价优先（Price-Descending）、卖方按最低要价优先（Price-Ascending），同价按时间戳顺序优先（FIFO）。
+ * 1. 优先法则：买方按最高出价优先（Price-Descending）、卖方按最低要价优先（Price-Ascending），
+ *    同价时先比发起方企业信誉分（高者优先，Phase 3 风控裁定），再比挂单时间（先挂先成交），
+ *    同秒以自增 id 兜底（created_at 是秒级 DATETIME，秒内无法仅靠时间定序）。
  * 2. 出清价格：成交价格 P_clear = (P_buy + P_sell) / 2，买方若有折价撮合差额，系统自动执行差价原路解冻退回。
  * 3. 并发安全：基于 Redis 分布式锁 `@DistributedLock(key = "'auction:matching'")` 保证全局单实例串行撮合出清，杜绝资金配额超卖超买。
  * 4. 履约结算：货款两讫（DVP），原子划转买卖双方碳币与碳配额，并异步触发区块链落块存证事件。
@@ -262,12 +264,12 @@ public class DoubleAuctionService {
         List<Integer> activeStatuses = ACTIVE_ORDER_STATUSES;
 
         // 买方：价格降序（出价高的优先）
-        List<AuctionOrder> buyOrders = sortByPriceThenCredit(
+        List<AuctionOrder> buyOrders = sortByPriceCreditThenTime(
                 auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(1, activeStatuses),
                 true);
 
         // 卖方：价格升序（出价低的优先）
-        List<AuctionOrder> sellOrders = sortByPriceThenCredit(
+        List<AuctionOrder> sellOrders = sortByPriceCreditThenTime(
                 auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(2, activeStatuses),
                 false);
 
@@ -506,16 +508,24 @@ public class DoubleAuctionService {
     }
 
     /**
-     * 撮合候选排序：价格优先不变，仅在同价位时以发起方企业信誉分从高到低作为次级键。
+     * 撮合候选排序，完整键序（D-05）：<b>价格 → 信誉分降序 → 创建时间升序 → id 升序</b>。
      * <p>
-     * 信誉分缺失（无企业、无评分记录或评分服务异常）的挂单按 {@link #NEUTRAL_CREDIT_SCORE} 中性分处理，
-     * 既不抛错也不被动排到最后。使用稳定排序，同价同分时保持仓储返回的原始顺序。
+     * 信誉分排在时间之前是 Phase 3 的风控裁定：同价时优先把成交给信誉高的主体；
+     * 只有同价且同信誉才轮到「先挂先成交」。反过来（时间优先于信誉）会推翻既有的
+     * 信誉风控行为，也不是本阶段的目标。
+     * <p>
+     * 时间键与 id 键都带 {@code nullsLast}：大量挂单 fixture 不设置 {@code createdAt}/{@code id}，
+     * 裸 {@code naturalOrder()} 会在比较时 NPE，导致这些用例集体失败。缺失者排在末尾而非抛错。
+     * <p>
+     * 仓储 finder 同样按 {@code price/created_at/id} 排序——两处都显式定序，互为双保险，
+     * 因此本方法<b>不依赖 {@code List.sort} 的稳定性</b>来区分「同价同信誉」的并列组。
+     * 注意 {@code created_at} 是秒级 {@code DATETIME}，同一秒挂出的两张单只能靠自增 {@code id} 定序。
      *
      * @param orders         仓储按价格排好序的候选挂单
      * @param priceDescending true=买方（价格降序），false=卖方（价格升序）
-     * @return 价格优先、同价信誉优先的挂单列表
+     * @return 价格优先、同价信誉优先、再按时间与 id 定序的挂单列表
      */
-    private List<AuctionOrder> sortByPriceThenCredit(List<AuctionOrder> orders, boolean priceDescending) {
+    private List<AuctionOrder> sortByPriceCreditThenTime(List<AuctionOrder> orders, boolean priceDescending) {
         if (orders == null || orders.size() < 2) {
             return orders;
         }
@@ -528,6 +538,10 @@ public class DoubleAuctionService {
         comparator = comparator.thenComparing(
                 (AuctionOrder order) -> scoresByUserId.getOrDefault(order.getUserId(), NEUTRAL_CREDIT_SCORE),
                 Comparator.reverseOrder());
+        comparator = comparator.thenComparing(
+                AuctionOrder::getCreatedAt, Comparator.nullsLast(Comparator.naturalOrder()));
+        comparator = comparator.thenComparing(
+                AuctionOrder::getId, Comparator.nullsLast(Comparator.naturalOrder()));
 
         List<AuctionOrder> sorted = new ArrayList<>(orders);
         sorted.sort(comparator);
