@@ -1,9 +1,11 @@
 package com.oaiss.chain.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.dto.AuctionOrderRequest;
 import com.oaiss.chain.dto.AuctionOrderResponse;
 import com.oaiss.chain.dto.MatchingResultResponse;
+import com.oaiss.chain.exception.TradeException;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.AuctionMatchingScheduler;
@@ -262,6 +264,53 @@ class DoubleAuctionControllerTest {
                 .andExpect(jsonPath("$.code").value(200));
 
         verify(doubleAuctionService).listMyOrders(any(JwtUserDetails.class), eq(null), eq(null), eq(1), eq(20));
+    }
+
+    @Test
+    @DisplayName("撤销挂单成功")
+    void testCancelOrderSuccess() throws Exception {
+        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                enterpriseUser, null, List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+
+        AuctionOrderResponse cancelled = AuctionOrderResponse.builder()
+                .id(99L)
+                .orderNo("AU20250101099")
+                .direction(1)
+                .price(new BigDecimal("100.00"))
+                .quantity(new BigDecimal("1000"))
+                .status(3)
+                .statusText("已取消")
+                .build();
+
+        when(doubleAuctionService.cancelOrder(any(JwtUserDetails.class), eq(99L)))
+                .thenReturn(cancelled);
+
+        mockMvc.perform(post("/auction/orders/99/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(3));
+
+        verify(doubleAuctionService).cancelOrder(any(JwtUserDetails.class), eq(99L));
+    }
+
+    /**
+     * 业务失败用例只断言响应体 code，不硬编码 HTTP 状态：
+     * 4000 段的具体映射由 GlobalExceptionHandler#getHttpStatus 决定，
+     * 与其耦合会让本用例在映射调整时假红。
+     */
+    @Test
+    @DisplayName("撤销挂单失败-状态不允许撤销")
+    void testCancelOrderBusinessFailure() throws Exception {
+        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                enterpriseUser, null, List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+
+        when(doubleAuctionService.cancelOrder(any(JwtUserDetails.class), eq(99L)))
+                .thenThrow(TradeException.orderCancelled(99L));
+
+        mockMvc.perform(post("/auction/orders/99/cancel"))
+                .andExpect(jsonPath("$.code").value(ErrorCode.ORDER_CANCELLED));
     }
 
     @Test

@@ -168,6 +168,27 @@ class EndpointAuthorizationTest {
             return new com.oaiss.chain.controller.RegulatoryFindingController(
                     regulatoryFindingService, enterpriseInferenceService);
         }
+
+        // ========== 13-02 追加：DoubleAuctionController（不改动 12-01/12-03 的既有 Bean） ==========
+
+        @Bean
+        com.oaiss.chain.service.DoubleAuctionService doubleAuctionService() {
+            return Mockito.mock(com.oaiss.chain.service.DoubleAuctionService.class);
+        }
+
+        @Bean
+        com.oaiss.chain.service.AuctionMatchingScheduler auctionMatchingScheduler() {
+            return Mockito.mock(com.oaiss.chain.service.AuctionMatchingScheduler.class);
+        }
+
+        /** 构造参数按字段顺序：DoubleAuctionService, AuctionMatchingScheduler（@RequiredArgsConstructor） */
+        @Bean
+        com.oaiss.chain.controller.DoubleAuctionController doubleAuctionController(
+                com.oaiss.chain.service.DoubleAuctionService doubleAuctionService,
+                com.oaiss.chain.service.AuctionMatchingScheduler auctionMatchingScheduler) {
+            return new com.oaiss.chain.controller.DoubleAuctionController(
+                    doubleAuctionService, auctionMatchingScheduler);
+        }
     }
 
     private AnnotationConfigApplicationContext newContext() {
@@ -637,6 +658,69 @@ class EndpointAuthorizationTest {
                     fromInferenceRequest(), currentPrincipal());
             assertNotNull(response, "管理员调用应正常返回");
             Mockito.verify(inferenceService).inferEnterprise(Mockito.eq(1L), Mockito.any());
+        }
+    }
+
+    // ==================== POST /auction/orders/{orderId}/cancel（REQ-D-09，T-13-05） ====================
+
+    /**
+     * 拒绝发生在方法体之前，因此不需要 stub service、currentUser 传 null 亦可。
+     * 这里刻意传 null：若哪天 security 代理失效而方法体被执行，会因 NPE 而非「静默通过」暴露。
+     */
+    @Test
+    @DisplayName("撤销挂单-第三方监管角色被方法级安全拒绝")
+    void cancelOrder_thirdPartyRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.DoubleAuctionController controller =
+                    ctx.getBean(com.oaiss.chain.controller.DoubleAuctionController.class);
+            authenticateAs("THIRD_PARTY");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.cancelOrder(null, 1L),
+                    "第三方监管为只读核查角色，不应能撤销企业拍卖挂单");
+        }
+    }
+
+    @Test
+    @DisplayName("撤销挂单-审核员角色被方法级安全拒绝")
+    void cancelOrder_reviewerRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.DoubleAuctionController controller =
+                    ctx.getBean(com.oaiss.chain.controller.DoubleAuctionController.class);
+            authenticateAs("REVIEWER");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.cancelOrder(null, 1L),
+                    "审核员不应能撤销企业拍卖挂单");
+        }
+    }
+
+    @Test
+    @DisplayName("撤销挂单-企业角色放行")
+    void cancelOrder_enterpriseRole_isAllowed() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.DoubleAuctionController controller =
+                    ctx.getBean(com.oaiss.chain.controller.DoubleAuctionController.class);
+            com.oaiss.chain.service.DoubleAuctionService doubleAuctionService =
+                    ctx.getBean(com.oaiss.chain.service.DoubleAuctionService.class);
+
+            Mockito.when(doubleAuctionService.cancelOrder(Mockito.any(), Mockito.eq(1L)))
+                    .thenReturn(com.oaiss.chain.dto.AuctionOrderResponse.builder()
+                            .id(1L)
+                            .userId(1L)
+                            .direction(1)
+                            .quantity(new BigDecimal("100.00"))
+                            .price(new BigDecimal("50.00"))
+                            .status(3)
+                            .build());
+
+            authenticateAs("ENTERPRISE");
+
+            ApiResponse<com.oaiss.chain.dto.AuctionOrderResponse> response =
+                    controller.cancelOrder(currentPrincipal(), 1L);
+
+            assertNotNull(response, "企业角色撤销本人挂单应放行");
+            assertEquals(3, response.getData().getStatus(), "撤销后状态应为 CANCELLED(3)");
         }
     }
 }

@@ -207,6 +207,33 @@ public class DoubleAuctionController {
     }
 
     /**
+     * 【业务功能】：企业撤销本人未成交或部分成交的拍卖挂单，剩余未成交部分的冻结资产原路解冻
+     * 【对应前端页面】：views/enterprise/TradingMarket.vue (/enterprise/trading/market) 我的挂单 Tab
+     * 【对应前端API】：api/auction.ts -> cancelAuctionOrder()
+     * 【可见UI操作】：在挂单列表操作列点击【撤单】按钮，确认后撤销该笔挂单
+     * 【补充说明】：余量解冻口径与审计由 Service 与 @AuditLog 分别承担——
+     *   解冻金额 = (挂单量 - 已成交量) × 单价（买）或 (挂单量 - 已成交量)（卖）；
+     *   本端点只做接线，不含任何业务判断。
+     */
+    @AuditLog(module = "双向拍卖", action = "CANCELORDER", description = "双向拍卖 CANCELORDER")
+    @PostMapping("/orders/{orderId}/cancel")
+    @Operation(summary = "撤销挂单", description = "企业撤销本人未成交或部分成交的挂单，剩余未成交部分的冻结资产原路解冻")
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "撤销成功"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "挂单状态不允许撤销"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "未授权访问"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "非企业用户或非本人挂单"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "挂单不存在")
+    })
+    @SecurityRequirement(name = "Bearer Authentication")
+    @PreAuthorize("hasRole('ENTERPRISE')")
+    public ApiResponse<AuctionOrderResponse> cancelOrder(
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
+            @Parameter(description = "挂单ID", required = true, example = "1") @PathVariable Long orderId) {
+        return ApiResponse.success(doubleAuctionService.cancelOrder(currentUser, orderId));
+    }
+
+    /**
      * 【业务功能】：查询拍卖市场的历史撮合成交明细流水（出清价格、撮合成交量、成交时间）
      * 【对应前端页面】：views/enterprise/TradingMarket.vue (成交历史Tab)
      * 【对应前端API】：api/auction.ts -> getMatchResults()

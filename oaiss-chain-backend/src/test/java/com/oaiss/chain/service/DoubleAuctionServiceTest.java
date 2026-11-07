@@ -1295,6 +1295,46 @@ class DoubleAuctionServiceTest {
         verify(auctionOrderRepository, never()).save(any());
     }
 
+    @Test
+    @DisplayName("cancelOrder-完全成交的挂单不可撤销")
+    void testCancelOrderFailFullyMatched() {
+        AuctionOrder order = AuctionOrder.builder()
+                .orderNo("B099").userId(1L).direction(1)
+                .quantity(new BigDecimal("100.00")).price(new BigDecimal("50.00"))
+                .matchedQuantity(new BigDecimal("100.00"))
+                .status(AuctionOrderStatusEnum.FULLY_MATCHED.getCode())
+                .build();
+        order.setId(99L);
+
+        when(auctionOrderRepository.findById(99L)).thenReturn(Optional.of(order));
+
+        assertThrows(TradeException.class, () ->
+                doubleAuctionService.cancelOrder(currentUser, 99L));
+        // 完全成交的单不得被撤销：既不能改状态落库，也不能发生任何解冻
+        verify(auctionOrderRepository, never()).save(any());
+        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("cancelOrder-已撤销的挂单不可重复撤销")
+    void testCancelOrderFailAlreadyCancelled() {
+        AuctionOrder order = AuctionOrder.builder()
+                .orderNo("B099").userId(1L).direction(1)
+                .quantity(new BigDecimal("100.00")).price(new BigDecimal("50.00"))
+                .matchedQuantity(BigDecimal.ZERO)
+                .status(AuctionOrderStatusEnum.CANCELLED.getCode())
+                .build();
+        order.setId(99L);
+
+        when(auctionOrderRepository.findById(99L)).thenReturn(Optional.of(order));
+
+        assertThrows(TradeException.class, () ->
+                doubleAuctionService.cancelOrder(currentUser, 99L));
+        // 重复撤销不得二次解冻（否则同一笔冻结资产会被退回两次）
+        verify(auctionOrderRepository, never()).save(any());
+        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+    }
+
     // ==================== 信誉分交易闸门 ====================
 
     @Test
