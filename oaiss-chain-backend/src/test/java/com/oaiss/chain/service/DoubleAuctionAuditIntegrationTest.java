@@ -104,9 +104,9 @@ class DoubleAuctionAuditIntegrationTest {
 
         lenient().when(creditScoreService.checkTradePermission(anyLong())).thenReturn(true);
         lenient().when(creditScoreService.getScoresByUserIds(any())).thenReturn(Collections.emptyMap());
-        lenient().when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        lenient().when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        lenient().when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        lenient().when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
         lenient().when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(i -> {
             MatchingResult m = i.getArgument(0);

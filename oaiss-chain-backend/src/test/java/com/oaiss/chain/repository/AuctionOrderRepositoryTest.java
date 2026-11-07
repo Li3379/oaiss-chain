@@ -149,7 +149,7 @@ class AuctionOrderRepositoryTest {
 
             // When
             List<AuctionOrder> result = auctionOrderRepository
-                    .findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(1, statuses);
+                    .findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(1, statuses);
 
             // Then
             assertThat(result).hasSize(2);
@@ -201,7 +201,7 @@ class AuctionOrderRepositoryTest {
 
             // When
             List<AuctionOrder> result = auctionOrderRepository
-                    .findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(2, statuses);
+                    .findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(2, statuses);
 
             // Then
             assertThat(result).hasSize(2);

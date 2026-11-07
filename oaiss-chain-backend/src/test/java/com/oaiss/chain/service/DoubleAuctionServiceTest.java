@@ -334,9 +334,9 @@ class DoubleAuctionServiceTest {
                 .build();
         sellOrder.setId(2L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
 
         var results = doubleAuctionService.executeMatching();
@@ -353,9 +353,9 @@ class DoubleAuctionServiceTest {
     @Test
     @DisplayName("executeMatching returns empty list when there is no opportunity")
     void testExecuteMatchingNoOpportunity() {
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Collections.emptyList());
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Collections.emptyList());
 
         var results = doubleAuctionService.executeMatching();
@@ -410,9 +410,9 @@ class DoubleAuctionServiceTest {
         User seller = User.builder().realName("Seller").build();
         seller.setId(2L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
         when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(invocation -> {
             MatchingResult match = invocation.getArgument(0);
@@ -663,9 +663,9 @@ class DoubleAuctionServiceTest {
                 .build();
         buyOrder.setId(1L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Collections.emptyList());
 
         var results = doubleAuctionService.executeMatching();
@@ -684,9 +684,9 @@ class DoubleAuctionServiceTest {
                 .build();
         sellOrder.setId(2L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Collections.emptyList());
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
 
         var results = doubleAuctionService.executeMatching();
@@ -712,9 +712,9 @@ class DoubleAuctionServiceTest {
                 .build();
         sellOrder.setId(2L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
 
         var results = doubleAuctionService.executeMatching();
@@ -755,9 +755,9 @@ class DoubleAuctionServiceTest {
         User seller = User.builder().realName("Seller").build();
         seller.setId(2L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
         when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(invocation -> {
             MatchingResult match = invocation.getArgument(0);
@@ -830,9 +830,9 @@ class DoubleAuctionServiceTest {
         User seller = User.builder().realName("Seller").build();
         seller.setId(2L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
         when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(invocation -> {
             MatchingResult match = invocation.getArgument(0);
@@ -888,9 +888,9 @@ class DoubleAuctionServiceTest {
         User seller = User.builder().realName("Seller").build();
         seller.setId(2L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
         when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(invocation -> {
             MatchingResult match = invocation.getArgument(0);
@@ -962,9 +962,9 @@ class DoubleAuctionServiceTest {
         User user3 = User.builder().realName("User3").build(); user3.setId(3L);
         User user4 = User.builder().realName("User4").build(); user4.setId(4L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder1, buyOrder2));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder1, sellOrder2));
         when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(invocation -> {
             MatchingResult m = invocation.getArgument(0);
@@ -1009,9 +1009,9 @@ class DoubleAuctionServiceTest {
                 .build();
         sellOrder.setId(2L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
         when(auctionOrderRepository.save(any(AuctionOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -1049,9 +1049,9 @@ class DoubleAuctionServiceTest {
         User buyer = User.builder().realName("Buyer").build(); buyer.setId(1L);
         User seller = User.builder().realName("Seller").build(); seller.setId(2L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
         when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(invocation -> {
             MatchingResult m = invocation.getArgument(0); m.setId(1L); return m;
@@ -1202,9 +1202,9 @@ class DoubleAuctionServiceTest {
         User buyer = User.builder().realName("Buyer").build(); buyer.setId(1L);
         User seller = User.builder().realName("Seller").build(); seller.setId(2L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder));
         when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(invocation -> {
             MatchingResult m = invocation.getArgument(0); m.setId(1L); return m;
@@ -1545,9 +1545,9 @@ class DoubleAuctionServiceTest {
                 .build();
         highCreditSeller.setId(3L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(lowCreditSeller, highCreditSeller));
         when(creditScoreService.getScoresByUserIds(any()))
                 .thenReturn(java.util.Map.of(1L, 90, 2L, 55, 3L, 95));
@@ -1600,9 +1600,9 @@ class DoubleAuctionServiceTest {
                 .build();
         priceyHighCredit.setId(3L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(cheapLowCredit, priceyHighCredit));
         when(creditScoreService.getScoresByUserIds(any()))
                 .thenReturn(java.util.Map.of(1L, 90, 2L, 30, 3L, 100));
@@ -1659,9 +1659,9 @@ class DoubleAuctionServiceTest {
                 .build();
         sellerTooExpensive.setId(5L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder, buyOrderNoMatch));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellerWithoutScore, sellerTooExpensive));
         // 买卖双方均无信誉记录
         when(creditScoreService.getScoresByUserIds(any())).thenReturn(Collections.emptyMap());
@@ -1709,9 +1709,9 @@ class DoubleAuctionServiceTest {
                 .build();
         sellOrderTooExpensive.setId(3L);
 
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDesc(eq(1), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
                 .thenReturn(Arrays.asList(buyOrder));
-        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAsc(eq(2), anyList()))
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
                 .thenReturn(Arrays.asList(sellOrder, sellOrderTooExpensive));
         when(creditScoreService.getScoresByUserIds(any()))
                 .thenThrow(new IllegalStateException("credit db down"));
