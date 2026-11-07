@@ -57,6 +57,19 @@ export function getMyOrders(params?: PageRequest): Promise<AuctionOrderPage> {
 }
 
 /**
+ * 【业务功能】：撤销本人未成交/部分成交挂单并解冻剩余资产
+ * 【对应前端页面】：TradingMarket.vue（我的挂单与全部挂单 Tab）
+ * 【界面触发操作】：操作列【撤单】按钮确认后
+ * 【后端对应端点】：DoubleAuctionController -> POST /auction/orders/{orderId}/cancel
+ */
+export function cancelAuctionOrder(orderId: number): Promise<AuctionOrderResponse> {
+  if (!orderId) {
+    return Promise.reject(new Error('挂单ID不能为空'))
+  }
+  return request.post(`/auction/orders/${orderId}/cancel`)
+}
+
+/**
  * 【业务功能】：查询拍卖市场的历史撮合成交明细流水（出清价格、撮合成交量、成交时间）
  * 【对应前端页面】：TradingMarket.vue (成交历史Tab)
  * 【界面触发操作】：查看拍卖市场近期撮合成功的成交流水记录

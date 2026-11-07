@@ -49,6 +49,7 @@ vi.mock('../../api/auction', () => ({
   getAuctionOrders: vi.fn(),
   getMyOrders: vi.fn(),
   getMatchResults: vi.fn(),
+  cancelAuctionOrder: vi.fn(),
   getProcurementAdvice: vi.fn(() => Promise.resolve({
     shortfall_tons: 0,
     risk_level: 'LOW',
@@ -84,6 +85,7 @@ vi.mock('element-plus', async (importOriginal) => {
 
 import TradingMarket from '../enterprise/TradingMarket.vue'
 import {
+  cancelAuctionOrder,
   getAuctionOrders,
   getMatchResults,
   getMyOrders,
@@ -95,7 +97,7 @@ import { getMyReports } from '../../api/carbon'
 import { getMarketPrice } from '../../api/marketPrediction'
 import { getEnterpriseInfo, getMyEnterpriseAdmission } from '../../api/enterprise'
 import { useCertificateStatus } from '../../composables/useCertificateStatus'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 const orderRows = [
   {
@@ -282,6 +284,8 @@ describe('TradingMarket.vue', () => {
     vi.mocked(getMatchResults).mockResolvedValue(pageOf(matchingRows) as never)
     vi.mocked(submitBuyOrder).mockResolvedValue(orderRows[0] as never)
     vi.mocked(submitSellOrder).mockResolvedValue({ ...orderRows[0], direction: 2, directionText: 'SELL' } as never)
+    // clearAllMocks 不清实现：不复位会让撤单调用返回 undefined 并抛错
+    vi.mocked(cancelAuctionOrder).mockResolvedValue({ ...orderRows[0], status: 3, statusText: 'Cancelled' } as never)
     vi.mocked(getMarketPrice).mockResolvedValue(modelForecast() as never)
     vi.mocked(getMyReports).mockResolvedValue(pageOf(authoritativeReports()) as never)
     vi.mocked(getEnterpriseInfo).mockResolvedValue({ carbonTradable: 38000 } as never)
@@ -590,6 +594,64 @@ describe('TradingMarket.vue', () => {
     expect(vmOf(wrapper).formModel.quantity).toBe('')
     expect(vmOf(wrapper).formModel.direction).toBeNull()
     expect(mockReplace).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  // ---------- D-01：撤单入口 ----------
+
+  it('canCancelOrder 只允许 status 0/1', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const canCancelOrder = vmOf(wrapper).canCancelOrder
+    expect(canCancelOrder(0)).toBe(true)
+    expect(canCancelOrder(1)).toBe(true)
+    expect(canCancelOrder(2)).toBe(false)
+    expect(canCancelOrder(3)).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('挂单表格渲染撤单按钮（status=0 可撤）', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const btn = wrapper.find('[data-testid="cancel-order-1"]')
+    expect(btn.exists()).toBe(true)
+    expect(btn.text()).toContain('撤单')
+
+    wrapper.unmount()
+  })
+
+  it('onCancelOrder 确认后调用 cancelAuctionOrder 并刷新列表', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const before = vi.mocked(getAuctionOrders).mock.calls.length
+    vi.mocked(ElMessageBox.confirm).mockResolvedValueOnce('confirm' as never)
+
+    await vmOf(wrapper).onCancelOrder(orderRows[0])
+    await flushPromises()
+
+    expect(cancelAuctionOrder).toHaveBeenCalledWith(1)
+    expect(ElMessage.success).toHaveBeenCalled()
+    expect(vi.mocked(getAuctionOrders).mock.calls.length).toBe(before + 1)
+
+    wrapper.unmount()
+  })
+
+  it('取消确认时不发请求、不弹错误提示', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    vi.mocked(ElMessageBox.confirm).mockRejectedValueOnce('cancel')
+
+    await vmOf(wrapper).onCancelOrder(orderRows[0])
+    await flushPromises()
+
+    expect(cancelAuctionOrder).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
 
     wrapper.unmount()
   })

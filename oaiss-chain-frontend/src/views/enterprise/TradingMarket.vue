@@ -24,7 +24,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { CircleCheck, Cpu, Histogram, InfoFilled, PriceTag, Wallet } from '@element-plus/icons-vue'
 import type { FormInstance, FormItemRule, FormRules } from 'element-plus'
 import {
@@ -33,6 +33,7 @@ import {
   getMyOrders,
   submitBuyOrder,
   submitSellOrder,
+  cancelAuctionOrder,
   getProcurementAdvice,
   type ProcurementAdviceResponse,
 } from '../../api/auction'
@@ -295,6 +296,38 @@ const onSizeChange = (size: number) => {
 const onPageChange = (current: number) => {
   page.value = current
   fetchData()
+}
+
+/**
+ * 状态 2（完全成交）/ 3（已撤销）不可撤。
+ * 后端是权威闸门（Service 内仍是 PENDING/PARTIALLY_MATCHED 判断），
+ * 此处只是不渲染必然失败的入口，见 D-01。
+ */
+const canCancelOrder = (status: number) => status === 0 || status === 1
+
+/** 正在撤单的行 id，用于单行按钮 loading 与防连点 */
+const cancelingId = ref<number | null>(null)
+
+const onCancelOrder = async (row: AuctionOrderResponse) => {
+  if (cancelingId.value !== null) return
+  try {
+    await ElMessageBox.confirm(t('tradingMarket.confirmCancelOrder'), t('tradingMarket.btnCancelOrder'), {
+      confirmButtonText: t('common.confirm'),
+      cancelButtonText: t('common.cancel'),
+      type: 'warning',
+    })
+    cancelingId.value = row.id
+    await cancelAuctionOrder(row.id)
+    ElMessage.success(t('tradingMarket.cancelOrderSuccess'))
+    await fetchData()
+  } catch (error) {
+    // 用户点「取消」/关闭确认框时 ElMessageBox 以 'cancel' 拒绝，这不是失败
+    if (error !== 'cancel') {
+      ElMessage.error(t('tradingMarket.cancelOrderFailed'))
+    }
+  } finally {
+    cancelingId.value = null
+  }
 }
 
 const resetForm = () => {
@@ -650,6 +683,21 @@ const marketStats = computed(() => [
         </el-table-column>
         <el-table-column prop="createdAt" :label="t('tradingMarket.colCreateTime')" min-width="180">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+        </el-table-column>
+        <el-table-column :label="t('tradingMarket.colActions')" width="120">
+          <template #default="{ row }">
+            <el-button
+              v-if="canCancelOrder(row.status)"
+              link
+              type="danger"
+              size="small"
+              :loading="cancelingId === row.id"
+              :data-testid="`cancel-order-${row.id}`"
+              @click="onCancelOrder(row)"
+            >
+              {{ t('tradingMarket.btnCancelOrder') }}
+            </el-button>
+          </template>
         </el-table-column>
       </el-table>
 
