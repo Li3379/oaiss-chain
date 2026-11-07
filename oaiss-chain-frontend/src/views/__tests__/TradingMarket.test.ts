@@ -75,6 +75,22 @@ vi.mock('../../api/marketPrediction', () => ({
   getSupplyDemand: vi.fn(),
 }))
 
+/**
+ * ECharts 替身：折叠区未展开时 `init` 调用次数必须为 0，
+ * 展开后为 1。真实画布在 happy-dom 里没有尺寸，用替身才能精确计数。
+ */
+const echartsInit = vi.fn((_el?: unknown) => ({
+  setOption: vi.fn(),
+  clear: vi.fn(),
+  resize: vi.fn(),
+  dispose: vi.fn(),
+}))
+vi.mock('../../utils/echarts', () => ({
+  // 工厂在模块首次 import 时执行，但 init 只在运行时被调用，
+  // 因此这里引用上面的 const 不会命中 TDZ。
+  default: { init: (el?: unknown) => echartsInit(el) },
+}))
+
 vi.mock('element-plus', async (importOriginal) => {
   const actual = await importOriginal<typeof import('element-plus')>()
   return {
@@ -96,7 +112,7 @@ import {
   submitSellOrder,
 } from '../../api/auction'
 import { getMyReports } from '../../api/carbon'
-import { getMarketPrice } from '../../api/marketPrediction'
+import { getMarketPrice, getMarketTrend, getSupplyDemand } from '../../api/marketPrediction'
 import { getEnterpriseInfo, getMyEnterpriseAdmission } from '../../api/enterprise'
 import { useCertificateStatus } from '../../composables/useCertificateStatus'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -248,6 +264,20 @@ const stubs = {
     template: '<div class="el-tab-pane"></div>',
     props: ['label', 'name'],
   },
+  'el-collapse': {
+    template: '<div class="el-collapse"><slot /></div>',
+    props: ['modelValue'],
+    emits: ['change', 'update:modelValue'],
+  },
+  'el-collapse-item': {
+    // 折叠项默认渲染（happy-dom 无真实展开逻辑）：内容是否挂载由父组件的
+    // `v-if="trendActivated"` 决定，这才是被测行为。
+    template: '<div class="el-collapse-item"><slot name="title" /><div class="el-collapse-item__content"><slot /></div></div>',
+    props: ['name', 'title'],
+  },
+  'el-empty': { template: '<div class="el-empty">{{ description }}</div>', props: ['description'] },
+  'el-slider': { template: '<div class="el-slider"></div>', props: ['modelValue', 'min', 'max', 'step', 'marks'], emits: ['update:modelValue'] },
+  'el-button-group': { template: '<div class="el-button-group"><slot /></div>' },
 }
 
 function mountComponent() {
@@ -296,6 +326,9 @@ describe('TradingMarket.vue', () => {
       orderNo: 'AUC-AMEND-001',
     } as never)
     vi.mocked(getMarketPrice).mockResolvedValue(modelForecast() as never)
+    vi.mocked(getMarketTrend).mockResolvedValue(modelForecast() as never)
+    vi.mocked(getSupplyDemand).mockResolvedValue(modelForecast() as never)
+    echartsInit.mockClear()
     vi.mocked(getMyReports).mockResolvedValue(pageOf(authoritativeReports()) as never)
     vi.mocked(getEnterpriseInfo).mockResolvedValue({ carbonTradable: 38000 } as never)
     vi.mocked(getProcurementAdvice).mockResolvedValue({
@@ -740,5 +773,317 @@ describe('TradingMarket.vue', () => {
     expect(vmOf(wrapper).dialogVisible).toBe(false)
 
     wrapper.unmount()
+  })
+
+  // ---------- D-16-05：建议价提示条（MarketPrediction 并入交易页） ----------
+
+  it('首屏渲染建议挂单区间（low / mid / high 全部来自 getMarketPrice 的真实响应）', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const bar = wrapper.find('[data-testid="market-suggestion-bar"]')
+    expect(bar.exists()).toBe(true)
+
+    const range = wrapper.find('[data-testid="market-suggestion-range"]').text()
+    // fixture: lowerBound[0]=80.2 / forecastPrices[0]=88.5 / upperBound[0]=96.8
+    expect(range).toContain('80.20')
+    expect(range).toContain('88.50')
+    expect(range).toContain('96.80')
+
+    wrapper.unmount()
+  })
+
+  it('点击「采用建议价」→ 走 openAddDialog 并写入 formModel.price = 建议中值', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="market-suggestion-apply"]').trigger('click')
+    await flushPromises()
+
+    expect(vmOf(wrapper).dialogVisible).toBe(true)
+    expect(vmOf(wrapper).formModel.price).toBe('88.5')
+    expect(ElMessage.success).toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('未准入企业点「采用建议价」不打开弹窗也不写价格（复用 openAddDialog 的证书门禁）', async () => {
+    vi.mocked(getMyEnterpriseAdmission).mockResolvedValue([] as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).refreshAdmission?.()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="market-suggestion-apply"]').trigger('click')
+    await flushPromises()
+
+    expect(vmOf(wrapper).dialogVisible).toBe(false)
+    expect(vmOf(wrapper).formModel.price).toBe('')
+    expect(ElMessage.warning).toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('insufficient-data 响应渲染「暂无建议」且禁用采用按钮（不回落任何常量）', async () => {
+    vi.mocked(getMarketPrice).mockResolvedValue({
+      ...modelForecast(),
+      trend: 'insufficient-data',
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const unavailable = wrapper.find('[data-testid="market-suggestion-unavailable"]')
+    expect(unavailable.exists()).toBe(true)
+    expect(unavailable.text()).toContain('暂无建议')
+    expect(wrapper.find('[data-testid="market-suggestion-range"]').exists()).toBe(false)
+    expect(
+      wrapper.find('[data-testid="market-suggestion-apply"]').attributes('disabled'),
+    ).toBeDefined()
+    // 统计条第三项如实显示 '—'
+    const aiStat = wrapper.findAll('.pen-stat__value')
+    expect(aiStat.some((node) => node.text() === '—')).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('degraded 响应同样渲染「暂无建议」', async () => {
+    vi.mocked(getMarketPrice).mockResolvedValue({
+      ...modelForecast(),
+      modelVersion: 'fallback',
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="market-suggestion-unavailable"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="market-suggestion-range"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('一次页面加载只调用一次 getMarketPrice（提示条不自带请求）', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(vi.mocked(getMarketPrice).mock.calls.length).toBe(1)
+    expect(vi.mocked(getMarketPrice).mock.calls[0][0]).toBe(30)
+
+    wrapper.unmount()
+  })
+
+  // ---------- D-16-05：行情走势折叠区（默认收起，展开才取数） ----------
+
+  it('首屏不取趋势 / 供需数据：getMarketTrend 与 getSupplyDemand 调用次数为 0', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(getMarketTrend).not.toHaveBeenCalled()
+    expect(getSupplyDemand).not.toHaveBeenCalled()
+    // 折叠区未展开 → 组件未挂载 → 画布未初始化
+    expect(echartsInit).not.toHaveBeenCalled()
+    expect(vmOf(wrapper).trendActivated).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('展开「行情走势」后取一次趋势数据并初始化图表；再次收起不复位', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    // 模拟 el-collapse 的 change 事件（真实组件在 v-model 更新后抛出新数组）
+    vmOf(wrapper).trendPanels = ['trend']
+    await vmOf(wrapper).onTrendPanelChange(['trend'])
+    await flushPromises()
+
+    expect(vmOf(wrapper).trendActivated).toBe(true)
+    expect(getMarketTrend).toHaveBeenCalledTimes(1)
+    expect(getMarketTrend).toHaveBeenCalledWith(30)
+    expect(echartsInit).toHaveBeenCalledTimes(1)
+    // 折叠区内不得重复渲染建议区间（建议只在提示条一处）
+    const section = wrapper.find('[data-testid="market-trend-section"]')
+    expect(section.exists()).toBe(true)
+    expect(section.find('[data-testid="market-suggestion-range"]').exists()).toBe(false)
+
+    // 收起：trendActivated 不回退，避免反复展开反复请求
+    await vmOf(wrapper).onTrendPanelChange([])
+    await flushPromises()
+    expect(vmOf(wrapper).trendActivated).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('预测周期切换走防抖：连续切换只发最后一次请求', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mountComponent()
+      await flushPromises()
+
+      vmOf(wrapper).trendPanels = ['trend']
+      await vmOf(wrapper).onTrendPanelChange(['trend'])
+      await flushPromises()
+      expect(getMarketTrend).toHaveBeenCalledTimes(1)
+
+      const section = wrapper.findComponent({ name: 'MarketTrendSection' })
+      expect(section.exists()).toBe(true)
+      const inst = section.vm as Record<string, any>
+
+      // 连续切换三次周期，300ms 内只应有最后一次落后
+      inst.horizonDays = 7
+      inst.horizonDays = 90
+      inst.horizonDays = 180
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+
+      // 展开那次 1 次 + 防抖 1 次 = 2（不是 1 + 3）
+      expect(getMarketTrend).toHaveBeenCalledTimes(2)
+      expect(vi.mocked(getMarketTrend).mock.calls[1][0]).toBe(180)
+
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('切换预测类型到 price 会额外调用一次 getMarketPrice（与首屏那次分开计数）', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+    expect(vi.mocked(getMarketPrice).mock.calls.length).toBe(1)
+
+    vmOf(wrapper).trendPanels = ['trend']
+    await vmOf(wrapper).onTrendPanelChange(['trend'])
+    await flushPromises()
+
+    const inst = wrapper.findComponent({ name: 'MarketTrendSection' }).vm as Record<string, any>
+    await inst.fetchForecast()
+    inst.predictionType = 'price'
+    await inst.fetchForecast()
+    await flushPromises()
+
+    // 首屏 1 次（建议条）+ 折叠区 trend 1 次 + 切到 price 1 次
+    expect(vi.mocked(getMarketPrice).mock.calls.length).toBe(2)
+
+    wrapper.unmount()
+  })
+
+  it('模拟沙盘滑块变化只重绘图表，不重新请求', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    vmOf(wrapper).trendPanels = ['trend']
+    await vmOf(wrapper).onTrendPanelChange(['trend'])
+    await flushPromises()
+
+    const callsBefore = vi.mocked(getMarketTrend).mock.calls.length
+    const initBefore = echartsInit.mock.calls.length
+    const inst = wrapper.findComponent({ name: 'MarketTrendSection' }).vm as Record<string, any>
+
+    inst.simCoalDelta = 10
+    inst.simQuotaTightening = 5
+    inst.simGreenPowerDelta = 15
+    await flushPromises()
+
+    expect(vi.mocked(getMarketTrend).mock.calls.length).toBe(callsBefore)
+    // 只 setOption 重绘，不重新 init
+    expect(echartsInit.mock.calls.length).toBe(initBefore)
+
+    wrapper.unmount()
+  })
+
+  it('卸载折叠区后待触发的防抖定时器不再发起请求（无幽灵请求）', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mountComponent()
+      await flushPromises()
+
+      vmOf(wrapper).trendPanels = ['trend']
+      await vmOf(wrapper).onTrendPanelChange(['trend'])
+      await flushPromises()
+
+      const inst = wrapper.findComponent({ name: 'MarketTrendSection' }).vm as Record<string, any>
+      const before = vi.mocked(getMarketTrend).mock.calls.length
+
+      // 触发出防抖定时器后立即卸载
+      inst.horizonDays = 90
+      wrapper.unmount()
+      await vi.advanceTimersByTimeAsync(500)
+      await flushPromises()
+
+      expect(vi.mocked(getMarketTrend).mock.calls.length).toBe(before)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // ---------- 判据 3 回归锁：写死参考价不得复活 ----------
+
+  it('建议条同时显示来源三态徽标（model / insufficient_data）', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const badge = wrapper.find('[data-testid="market-suggestion-bar"] [data-testid="ai-source-badge"]')
+    expect(badge.exists()).toBe(true)
+    expect(badge.attributes('data-source')).toBe('model')
+    wrapper.unmount()
+
+    vi.mocked(getMarketPrice).mockResolvedValue({
+      ...modelForecast(),
+      modelVersion: 'fallback',
+    } as never)
+    const degraded = mountComponent()
+    await flushPromises()
+    expect(
+      degraded.find('[data-testid="market-suggestion-bar"] [data-testid="ai-source-badge"]').attributes('data-source'),
+    ).toBe('insufficient_data')
+    degraded.unmount()
+  })
+
+  it('折叠区组件不含 PageHeader / 面包屑 / 重复建议区间', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { dirname, join } = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const here = dirname(fileURLToPath(import.meta.url))
+    const src = readFileSync(join(here, '../../components/MarketTrendSection.vue'), 'utf8')
+
+    // 只看 <template>：script 注释里会提到「PageHeader 已删」这类历史说明，
+    // 断言作用域必须限定在模板，否则会误伤文档本身。
+    const templateBlock = src.match(/<template>([\s\S]*?)<\/template>/)?.[1] ?? ''
+    expect(templateBlock.length).toBeGreaterThan(0)
+
+    // 它是交易页的一个区，不是独立页
+    expect(templateBlock).not.toContain('PageHeader')
+    expect(templateBlock).not.toContain('pen-page-head')
+    expect(templateBlock).not.toContain('breadcrumb')
+    // 不得渲染建议区间（建议只在 MarketSuggestionBar 一处，T-16-13）
+    expect(templateBlock).not.toContain('order-suggestion')
+    expect(templateBlock).not.toContain('market-order-suggestion')
+  })
+
+  it('TradingMarket.vue 与 MarketSuggestionBar.vue 源码中不存在已废弃的写死参考价', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { dirname, join } = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const here = dirname(fileURLToPath(import.meta.url))
+
+    // 关键：字面量由两段拼接构造。整串写出会让本测试文件自身命中自己的搜索，
+    // 断言将恒假（自失效），因此不得写成一整串。
+    const deprecated = '58' + '.20'
+    const deprecatedShort = '58' + '.2'
+
+    const files = [
+      join(here, '../enterprise/TradingMarket.vue'),
+      join(here, '../../components/MarketSuggestionBar.vue'),
+    ]
+    for (const file of files) {
+      const src = readFileSync(file, 'utf8')
+      expect(src).not.toContain(deprecated)
+      expect(src).not.toContain(deprecatedShort)
+    }
+
+    // `aiReferencePrice` 的初值必须是空串，不得是数字字面量
+    const marketSrc = readFileSync(files[0], 'utf8')
+    expect(marketSrc).toMatch(/const\s+aiReferencePrice\s*=\s*ref\(\s*''\s*\)/)
+    expect(marketSrc).not.toMatch(/aiReferencePrice\s*=\s*ref\(\s*['"`]\d/)
   })
 })

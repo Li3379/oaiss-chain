@@ -2,8 +2,18 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
+const mockPush = vi.fn()
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = (await importOriginal() as any)
+  return {
+    ...actual,
+    useRouter: vi.fn(() => ({ push: mockPush, replace: vi.fn() })),
+  }
+})
+
 vi.mock('../../api/credit', () => ({
-  getMyScore: vi.fn(() => Promise.resolve({ data: { score: 85 } })),
+  getMyScore: vi.fn(() => Promise.resolve({ score: 85 })),
   getScoreHistory: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
   getScoreRanking: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
 }))
@@ -20,6 +30,7 @@ vi.mock('element-plus', async (importOriginal) => {
 import CreditScore from '../enterprise/CreditScore.vue'
 import { getMyScore, getScoreHistory, getScoreRanking } from '../../api/credit'
 import { ElMessage } from 'element-plus'
+import { creditConsequence } from '../../utils/creditConsequence'
 
 const stubs = {
   'el-card': { template: '<div class="el-card"><slot /></div>' },
@@ -117,5 +128,118 @@ describe('CreditScore.vue', () => {
     await flushPromises()
     expect(getMyScore).toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  // ---------- D-16-03：你的信誉分影响 ----------
+
+  it('渲染「你的信誉分影响」区块，含两个出口按钮（不止一个）', async () => {
+    vi.mocked(getMyScore).mockResolvedValueOnce({ score: 85 } as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const section = wrapper.find('[data-testid="credit-impact-section"]')
+    expect(section.exists()).toBe(true)
+    // 区块标题在 DataPanel 面板头里（不在 .impact 内部），断言整页文本更稳
+    expect(wrapper.text()).toContain('你的信誉分影响')
+
+    // 两个业务出口：去交易 / 查看受限原因
+    expect(wrapper.find('[data-testid="credit-impact-go-trading"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="credit-impact-toggle-reason"]').exists()).toBe(true)
+
+    // 四行规则全部渲染
+    const rules = section.findAll('.impact__rule')
+    expect(rules.length).toBe(4)
+
+    // 「不得少于两个出口」显式断言（计划 acceptance_criteria）
+    const buttons = section.findAll('button')
+    expect(buttons.length).toBeGreaterThanOrEqual(2)
+
+    wrapper.unmount()
+  })
+
+  it('点「去交易」跳转 /enterprise/trading/market', async () => {
+    vi.mocked(getMyScore).mockResolvedValueOnce({ score: 85 } as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="credit-impact-go-trading"]').trigger('click')
+
+    expect(mockPush).toHaveBeenCalledWith('/enterprise/trading/market')
+
+    wrapper.unmount()
+  })
+
+  it('点「查看受限原因」展开说明，含当前分数与所处区间（score=85 → 正常）', async () => {
+    vi.mocked(getMyScore).mockResolvedValueOnce({ score: 85 } as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="credit-impact-reason"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="credit-impact-toggle-reason"]').trigger('click')
+
+    const reason = wrapper.find('[data-testid="credit-impact-reason"]')
+    expect(reason.exists()).toBe(true)
+    expect(reason.text()).toContain('85')
+    expect(reason.text()).toContain('40 分及以上')
+
+    wrapper.unmount()
+  })
+
+  it('score=35 → 限制交易区间', async () => {
+    vi.mocked(getMyScore).mockResolvedValueOnce({ score: 35 } as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="credit-impact-status"]').text()).toContain('当前限制交易')
+    await wrapper.find('[data-testid="credit-impact-toggle-reason"]').trigger('click')
+    expect(wrapper.find('[data-testid="credit-impact-reason"]').text()).toContain('35')
+
+    wrapper.unmount()
+  })
+
+  it('score=15 → 冻结账户区间', async () => {
+    vi.mocked(getMyScore).mockResolvedValueOnce({ score: 15 } as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="credit-impact-status"]').text()).toContain('当前账户冻结')
+
+    wrapper.unmount()
+  })
+
+  it('阈值判定集中在 creditConsequence，四个边界逐条断言', () => {
+    // 19 → frozen / 20 → restricted / 39 → restricted / 40 → normal
+    expect(creditConsequence(19).band).toBe('frozen')
+    expect(creditConsequence(20).band).toBe('restricted')
+    expect(creditConsequence(39).band).toBe('restricted')
+    expect(creditConsequence(40).band).toBe('normal')
+
+    // tradeAllowed 与 band 同口径：frozen / restricted 都不许交易
+    expect(creditConsequence(19).tradeAllowed).toBe(false)
+    expect(creditConsequence(20).tradeAllowed).toBe(false)
+    expect(creditConsequence(39).tradeAllowed).toBe(false)
+    expect(creditConsequence(40).tradeAllowed).toBe(true)
+  })
+
+  it('页面源码不重复写阈值数字：20 / 40 只在 creditConsequence.ts 出现', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { dirname, join } = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const here = dirname(fileURLToPath(import.meta.url))
+
+    const pageSrc = readFileSync(join(here, '../enterprise/CreditScore.vue'), 'utf8')
+    // 剥掉注释：JSDoc 里说明「与后端 20/40 对齐」是允许的，阈值比较不允许
+    const code = pageSrc
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+
+    // 不得出现 < 40 / < 20 / <= 39 这类比较
+    expect(code).not.toMatch(/[<>]=?\s*(?:20|40)\b/)
+    expect(code).not.toMatch(/\b(?:20|40)\s*[<>]=?/)
+
+    // 必须走纯函数
+    expect(code).toContain('creditConsequence')
   })
 })

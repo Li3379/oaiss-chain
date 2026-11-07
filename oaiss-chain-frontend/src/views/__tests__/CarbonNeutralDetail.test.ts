@@ -37,8 +37,7 @@ import CarbonNeutralDetail from '../enterprise/CarbonNeutralDetail.vue'
 import { getProject } from '../../api/carbonNeutral'
 
 const stubs = {
-  'el-card': { template: '<div class="el-card"><slot /><slot name="header" /></div>' },
-  'el-breadcrumb': { template: '<div class="el-breadcrumb"><slot /></div>' },
+  'el-card': { template: '<div class="el-card"><slot /><slot name="header" /></div>' },  'el-breadcrumb': { template: '<div class="el-breadcrumb"><slot /></div>' },
   'el-breadcrumb-item': { template: '<span class="el-breadcrumb-item"><slot /></span>' },
   'el-form': {
     template: '<form @submit.prevent><slot /></form>',
@@ -103,5 +102,73 @@ describe('CarbonNeutralDetail.vue', () => {
     await flush()
     expect(getProject).toHaveBeenCalledWith(1)
     wrapper.unmount()
+  })
+
+  /**
+   * ===== 防误判回归锁（16-03 / D-16-03）=====
+   *
+   * 上下文曾判定本页是「零操作页」（静态 grep `@click` 命中 0 次）。实测并非如此：
+   * 页头动作以 `:actions` 数组传给 `PageHeader`，由 `lifecycleActions` 计算属性按
+   * 六个状态条件推导（申请审核 / 启动实施 / 申请核证 / 追加监测 / 申请认证 / 终止）。
+   *
+   * 这两条断言把「本页不是死页」这个事实写死在测试里，避免下一轮 IA 审计
+   * 又把它当零操作页重做一遍（重做会与 Phase 7 已接通的端点重复）。
+   */
+  it('status=3 且 verificationStatus=0 时页头渲染「申请核证」（状态机驱动的动作存在）', async () => {
+    vi.mocked(getProject).mockResolvedValueOnce({
+      projectName: '测试项目',
+      status: 3, // IMPLEMENTING
+      verificationStatus: 0, // NONE
+      certStatus: 0,
+      expectedReduction: 100,
+    } as never)
+
+    const wrapper = mountDetail()
+    await flush()
+
+    const text = wrapper.text()
+    expect(text).toContain('申请核证')
+    expect(text).toContain('追加监测数据')
+
+    wrapper.unmount()
+  })
+
+  it('verificationStatus=2 且 certStatus=0 时页头渲染「申请认证」', async () => {
+    vi.mocked(getProject).mockResolvedValueOnce({
+      projectName: '测试项目',
+      status: 3,
+      verificationStatus: 2, // VERIFIED
+      certStatus: 0, // NONE
+      expectedReduction: 100,
+    } as never)
+
+    const wrapper = mountDetail()
+    await flush()
+
+    expect(wrapper.text()).toContain('申请认证')
+
+    wrapper.unmount()
+  })
+
+  it('页面源码通过 :actions 交付生命周期动作（记录「静态 @click grep 会误判」的分辨依据）', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { dirname, join } = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const here = dirname(fileURLToPath(import.meta.url))
+    const src = readFileSync(join(here, '../enterprise/CarbonNeutralDetail.vue'), 'utf8')
+
+    // 六个动作的 i18n 键必须都在
+    for (const key of [
+      'actionSubmitReview',
+      'actionStartImplement',
+      'actionSubmitVerification',
+      'actionUpdateMonitoring',
+      'actionApplyCertification',
+      'actionTerminate',
+    ]) {
+      expect(src).toContain(key)
+    }
+    // 页头以数组 prop 交付动作——这正是静态 @click 扫描漏掉它们的原因
+    expect(src).toContain(':actions="lifecycleActions"')
   })
 })

@@ -8,7 +8,9 @@
  *   1. 综合信誉分卡片：展示企业信用等级勋章（AAA~D级）、综合信用分与风控状态
  *   2. 履约事件历史表格：展示履约奖惩变动记录（扣分/加分原因、变更分值与发生时间）
  *   3. 行业信用排行榜：展示全行业企业信用总分、信用等级与排名天梯榜
- *   4. 信用评级规则白话释义（PageHint / TermTip）
+ *   4. 你的信誉分影响：把分数与它的业务后果（挂单/成交准入、后端 4012）连起来，
+ *      并提供「去交易」「查看受限原因」两个出口（D-16-03）
+ *   5. 信用评级规则白话释义（PageHint / TermTip）
  * 【对应后端 Controller & API】：
  *   - CreditScoreController:
  *     * GET /api/v1/credit/my-score -> getMyScore() 获取企业信用分与等级
@@ -17,12 +19,14 @@
  * ==============================================================================
  */
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Histogram, Odometer, Trophy, TrendCharts } from '@element-plus/icons-vue'
 import { getMyScore, getScoreHistory, getScoreRanking } from '../../api/credit'
 import type { CreditScoreResponse, CreditEventResponse } from '../../types'
 import { formatDateTime } from '../../utils/format'
+import { creditConsequence } from '../../utils/creditConsequence'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
@@ -30,6 +34,7 @@ import TermTip from '../../components/TermTip.vue'
 import PageHint from '../../components/PageHint.vue'
 
 const { t } = useI18n()
+const router = useRouter()
 
 const scoreData = ref<CreditScoreResponse | null>(null)
 const scoreLoading = ref(false)
@@ -199,6 +204,93 @@ onMounted(() => {
   loadHistory()
   loadRanking()
 })
+
+// ---------- 你的信誉分影响（D-16-03） ----------
+
+/**
+ * 准入判定全部来自 `creditConsequence()`（`utils/creditConsequence.ts`）。
+ *
+ * 页面**不写 40 / 20 这两个数字**：阈值只在纯函数里出现一次，与后端
+ * `CreditScoreService#checkThresholds` 对齐。若在这里再写一遍，改一处忘另一处，
+ * 用户就会看到「页面说可交易、点了被 4012 拒绝」（T-16-14）。
+ *
+ * 分数缺失时 `band === 'unknown'`，界面如实说「无法判断」，不猜成可交易。
+ */
+const consequence = computed(() => creditConsequence(scoreData.value?.score ?? null))
+
+const consequenceStatusText = computed(() => {
+  switch (consequence.value.band) {
+    case 'frozen':
+      return t('creditScore.impactStatusFrozen')
+    case 'restricted':
+      return t('creditScore.impactStatusRestricted')
+    case 'normal':
+      return t('creditScore.impactStatusNormal')
+    default:
+      return t('creditScore.impactEmptyText')
+  }
+})
+
+const consequenceBandText = computed(() => {
+  switch (consequence.value.band) {
+    case 'frozen':
+      return t('creditScore.impactBandFrozen')
+    case 'restricted':
+      return t('creditScore.impactBandRestricted')
+    case 'normal':
+      return t('creditScore.impactBandNormal')
+    default:
+      return t('creditScore.impactEmptyText')
+  }
+})
+
+/** 命中的那一条后果（只展示一条，避免用户在一堆规则里猜自己犯了哪条） */
+const consequenceHitText = computed(() => {
+  switch (consequence.value.band) {
+    case 'frozen':
+      return t('creditScore.impactRuleFrozen')
+    case 'restricted':
+      return t('creditScore.impactRuleRestricted')
+    case 'normal':
+      return t('creditScore.impactRuleTrade')
+    default:
+      return t('creditScore.impactEmptyText')
+  }
+})
+
+/** 状态标签色调：与页面既有 level 标签同一套 EP 语义色 */
+const consequenceTone = computed(() => {
+  switch (consequence.value.band) {
+    case 'frozen':
+      return 'danger'
+    case 'restricted':
+      return 'warning'
+    case 'normal':
+      return 'success'
+    default:
+      return 'info'
+  }
+})
+
+const lastEvaluatedText = computed(() => {
+  const time = formatDateTime(scoreData.value?.lastEvaluatedAt)
+  return time ? t('creditScore.impactLastEvaluated', { time }) : ''
+})
+
+/** 「查看受限原因」展开态：默认收起，点击展开 */
+const reasonVisible = ref(false)
+
+const toggleReason = () => {
+  reasonVisible.value = !reasonVisible.value
+}
+
+/**
+ * 「去交易」：与工作台卡片 ③ 同一目的地（`/enterprise/trading/market`）。
+ * 这是业务出口（去看盘口/挂单），不是「返回工作台」这类通用返回链。
+ */
+const goToTrading = () => {
+  router.push('/enterprise/trading/market')
+}
 </script>
 
 <template>
@@ -306,6 +398,71 @@ onMounted(() => {
         </el-table-column>
       </el-table>
     </DataPanel>
+
+    <!--
+      你的信誉分影响（D-16-03）：把分数与它的后果连起来。
+      四行规则里，「命中的那一条」单独成块强调；其余规则以列表常驻，
+      用户不必先犯一次才知道规则存在。
+    -->
+    <DataPanel
+      :title="t('creditScore.impactTitle')"
+      :meta="consequenceStatusText"
+    >
+      <div class="impact" data-testid="credit-impact-section">
+        <div class="impact__status">
+          <span class="impact__status-label">{{ t('creditScore.impactStatusLabel') }}</span>
+          <el-tag :type="consequenceTone" size="large" data-testid="credit-impact-status">
+            {{ consequenceStatusText }}
+          </el-tag>
+          <span v-if="lastEvaluatedText" class="impact__status-time">{{ lastEvaluatedText }}</span>
+        </div>
+
+        <ul class="impact__rules">
+          <li class="impact__rule">{{ t('creditScore.impactRuleTrade') }}</li>
+          <li class="impact__rule">{{ t('creditScore.impactRuleRestricted') }}</li>
+          <li class="impact__rule">{{ t('creditScore.impactRuleFrozen') }}</li>
+          <li class="impact__rule impact__rule--recover">{{ t('creditScore.impactRuleRecover') }}</li>
+        </ul>
+
+        <!-- 命中后果：只展示当前区间对应的一条 -->
+        <div class="impact__hit" :class="`impact__hit--${consequence.band}`" data-testid="credit-impact-hit">
+          <span class="impact__hit-label">{{ t('creditScore.impactConsequenceLabel') }}</span>
+          <span class="impact__hit-text">{{ consequenceHitText }}</span>
+        </div>
+
+        <div class="impact__actions">
+          <el-button type="primary" data-testid="credit-impact-go-trading" @click="goToTrading">
+            {{ t('creditScore.impactBtnTrade') }}
+          </el-button>
+          <el-button data-testid="credit-impact-toggle-reason" @click="toggleReason">
+            {{ t('creditScore.impactBtnReason') }}
+          </el-button>
+        </div>
+
+        <!-- 查看受限原因：当前分数 / 所处区间 / 命中后果 / 恢复方式，全部来自 getMyScore() -->
+        <section v-if="reasonVisible" class="impact__reason" data-testid="credit-impact-reason">
+          <h4 class="impact__reason-title">{{ t('creditScore.impactReasonTitle') }}</h4>
+          <dl class="impact__reason-list">
+            <div class="impact__reason-row">
+              <dt>{{ t('creditScore.statCurrentScore') }}</dt>
+              <dd>{{ scoreData?.score ?? '—' }}</dd>
+            </div>
+            <div class="impact__reason-row">
+              <dt>{{ t('creditScore.impactBandLabel') }}</dt>
+              <dd>{{ consequenceBandText }}</dd>
+            </div>
+            <div class="impact__reason-row">
+              <dt>{{ t('creditScore.impactConsequenceLabel') }}</dt>
+              <dd>{{ consequenceHitText }}</dd>
+            </div>
+            <div class="impact__reason-row">
+              <dt>{{ t('creditScore.impactRecoverLabel') }}</dt>
+              <dd>{{ t('creditScore.impactRuleRecover') }}</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+    </DataPanel>
   </section>
 </template>
 
@@ -359,5 +516,144 @@ onMounted(() => {
 .negative {
   color: var(--pen-danger);
   font-weight: 600;
+}
+
+/* ---------- 你的信誉分影响 ---------- */
+.impact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.impact__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.impact__status-label {
+  font-size: var(--fs-caption);
+  color: var(--pen-faint);
+}
+
+.impact__status-time {
+  font-size: var(--fs-caption);
+  color: var(--pen-faint);
+}
+
+.impact__rules {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.impact__rule {
+  position: relative;
+  padding-left: var(--space-4);
+  font-size: var(--fs-body);
+  line-height: 1.6;
+  color: var(--pen-muted);
+}
+
+.impact__rule::before {
+  position: absolute;
+  top: 7px;
+  left: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--pen-border);
+  content: '';
+}
+
+.impact__rule--recover::before {
+  background: var(--pen-chart);
+}
+
+.impact__hit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--pen-border);
+  border-radius: var(--radius-card);
+  background: var(--pen-sunken);
+}
+
+.impact__hit--frozen {
+  background: var(--pen-danger-soft);
+  border-color: var(--pen-danger-soft);
+}
+
+.impact__hit--restricted {
+  background: var(--pen-warning-soft);
+  border-color: var(--pen-warning-soft);
+}
+
+.impact__hit--normal {
+  background: var(--pen-success-soft);
+  border-color: var(--pen-success-soft);
+}
+
+.impact__hit-label {
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--pen-faint);
+}
+
+.impact__hit-text {
+  font-size: var(--fs-body);
+  line-height: 1.6;
+  color: var(--pen-ink);
+}
+
+.impact__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.impact__reason {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--pen-border);
+  border-radius: var(--radius-card);
+  background: var(--pen-surface);
+}
+
+.impact__reason-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-body);
+  font-weight: 500;
+  color: var(--pen-ink);
+}
+
+.impact__reason-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.impact__reason-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: var(--space-3);
+  font-size: var(--fs-sub);
+  line-height: 1.6;
+}
+
+.impact__reason-row dt {
+  color: var(--pen-faint);
+}
+
+.impact__reason-row dd {
+  margin: 0;
+  color: var(--pen-ink);
 }
 </style>

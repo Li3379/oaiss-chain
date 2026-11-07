@@ -45,6 +45,7 @@ import { getEnterpriseInfo } from '../../api/enterprise'
 import { useCertificateStatus } from '../../composables/useCertificateStatus'
 import type { AuctionOrderRequest, AuctionOrderResponse, MatchingResultResponse, MarketForecastResponse } from '../../types'
 import { deriveOrderSuggestion, type OrderSuggestion } from '../../utils/aiOrderSuggestion'
+import { sourceFromVersion, type AiSource } from '../../utils/aiSource'
 import { deriveProcurementInput } from '../../utils/procurementInput'
 import { formatDateTime, formatNumber } from '../../utils/format'
 import PageHint from '../../components/PageHint.vue'
@@ -52,6 +53,8 @@ import StatusTag from '../../components/StatusTag.vue'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
+import MarketSuggestionBar from '../../components/MarketSuggestionBar.vue'
+import MarketTrendSection from '../../components/MarketTrendSection.vue'
 import AiAssistantFab from '../../components/AiAssistantFab.vue'
 import { useAppStore } from '../../store'
 import { useAiContext } from '../../composables/useAiContext'
@@ -137,6 +140,38 @@ const applyAiPrice = () => {
   }
   formModel.price = aiReferencePrice.value
   ElMessage.success(t('tradingMarket.appliedAiPrice'))
+}
+
+/**
+ * 建议价来源三态（模型 / 规则 / 数据不足）。
+ * 判定顺序写死在 `utils/aiSource.ts`，本页不自造一份——否则同一条降级响应
+ * 会在这里标 model、在别处标 insufficient_data（T-12-12）。
+ */
+const aiSource = computed<AiSource>(() =>
+  sourceFromVersion(
+    aiForecast.value?.modelVersion,
+    aiSuggestion.value !== null,
+    aiForecast.value?.trend,
+  ),
+)
+
+/**
+ * 建议条「采用建议价」：把建议中值写进挂单表单。
+ *
+ * **必须复用 `openAddDialog()` 而不是直接置 `dialogVisible = true`**：
+ * 该函数内含准入证书二次校验（T-16-12）。绕过它等于给未准入企业开了一个
+ * 「填完表单再被服务器拒绝」的挂单入口。
+ *
+ * 打开后若 `dialogVisible` 仍为假，说明被证书门禁拦下，此时不写表单
+ * （与 `applyAiOrderQuery` 同一模式）。
+ */
+const applySuggestion = () => {
+  const suggestion = aiSuggestion.value
+  if (!suggestion) return
+  openAddDialog()
+  if (!dialogVisible.value) return
+  formModel.price = String(suggestion.mid)
+  ElMessage.success(t('tradingMarket.suggestBarApplied'))
 }
 
 const selectedRows = ref<AuctionOrderResponse[]>([])
@@ -575,6 +610,20 @@ onMounted(async () => {
 
 onUnmounted(() => clearAiContext())
 
+/**
+ * 「行情走势」折叠区状态。
+ *
+ * - 初值 `[]`：默认折叠 —— 判据要求首屏留给盘口与建议条，图表不占第一屏。
+ * - `trendActivated` 一旦置真**不再回退**：折叠区反复展开/收起不应反复请求 ML，
+ *   否则用户每点一次折叠就付一次网络与渲染成本（T-16-15）。
+ */
+const trendPanels = ref<string[]>([])
+const trendActivated = ref(false)
+
+const onTrendPanelChange = (panels: (string | number)[]) => {
+  if (Array.isArray(panels) && panels.includes('trend')) trendActivated.value = true
+}
+
 /** 页头右上角主操作：创建挂单（索引 0） */
 const onHeaderAction = (_index: number) => {
   openAddDialog()
@@ -681,6 +730,19 @@ const marketStats = computed(() => [
     </section>
 
     <StatStrip :items="marketStats" :loading="tableLoading" />
+
+    <!--
+      建议挂单价提示条（D-16-05）：把 MarketPrediction 的「按建议挂单」能力并入本页，
+      从跨页跳转 + query 预填改为同页填表。请求仍由本页 `loadAiReferencePrice` 承担一次。
+    -->
+    <MarketSuggestionBar
+      :suggestion="aiSuggestion"
+      :loading="aiPriceLoading"
+      :source="aiSource"
+      :forecast-date="aiForecast?.forecastDates?.[0] ?? null"
+      :reason="aiSource === 'insufficient_data' ? t('marketPrediction.orderSuggestUnavailable') : null"
+      @apply="applySuggestion"
+    />
 
     <el-tabs v-model="activeTab" class="market-tabs" @tab-change="onTabChange">
       <el-tab-pane :label="t('tradingMarket.tabAll')" name="all" />
@@ -826,6 +888,20 @@ const marketStats = computed(() => [
           @current-change="onMatchPageChange"
         />
       </template>
+    </DataPanel>
+
+    <!--
+      行情走势折叠区（D-16-05）：图表与推演沙盘默认收起，用户不展开时首屏不被图表占据。
+      折叠区展开后才挂载 `MarketTrendSection`，由它首次 mounted 时发起
+      `getMarketTrend` / `getSupplyDemand`（首屏对这些端点调用次数为 0）。
+      刻意不做成第四个 tab：`activeTab` 已承载 all/my/match 三种数据视图，混入图表会让 tab 语义断裂。
+    -->
+    <DataPanel :title="t('tradingMarket.trendSectionTitle')" :meta="t('tradingMarket.trendSectionMeta')">
+      <el-collapse v-model="trendPanels" @change="onTrendPanelChange">
+        <el-collapse-item name="trend" :title="t('tradingMarket.trendSectionToggle')" data-testid="trend-section">
+          <MarketTrendSection v-if="trendActivated" :active="trendActivated" />
+        </el-collapse-item>
+      </el-collapse>
     </DataPanel>
 
     <el-dialog
@@ -1065,6 +1141,27 @@ const marketStats = computed(() => [
 
 .match-guide {
   margin: var(--space-3) var(--space-4) 0;
+}
+
+/* 行情走势折叠区：折叠标题与面板头同字号，展开后由 MarketTrendSection 自带内边距 */
+.market-page :deep(.el-collapse) {
+  border-top: none;
+  border-bottom: none;
+}
+
+.market-page :deep(.el-collapse-item__header) {
+  padding: 0 var(--space-4);
+  font-size: var(--fs-caption);
+  color: var(--pen-muted);
+}
+
+.market-page :deep(.el-collapse-item__wrap) {
+  border-bottom: none;
+  background: var(--pen-ground);
+}
+
+.market-page :deep(.el-collapse-item__content) {
+  padding-bottom: 0;
 }
 
 .auction-preview-card {
