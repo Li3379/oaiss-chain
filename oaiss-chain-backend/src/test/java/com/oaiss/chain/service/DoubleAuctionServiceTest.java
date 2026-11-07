@@ -32,6 +32,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Optional;
@@ -1732,6 +1733,193 @@ class DoubleAuctionServiceTest {
         var results = doubleAuctionService.executeMatching();
 
         assertEquals(1, results.size(), "信誉分服务异常不得阻断撮合");
+    }
+
+    // ==================== 同价同信誉时按时间/ id 定序（D-05）====================
+
+    @Test
+    @DisplayName("executeMatching-同价同信誉时先挂的先成交（仓储顺序与时间顺序相反）")
+    void testExecuteMatchingSamePriceSameCreditEarlierOrderWins() {
+        AuctionOrder buyOrder = AuctionOrder.builder()
+                .orderNo("B200").userId(1L).direction(1)
+                .quantity(new BigDecimal("100")).price(new BigDecimal("50"))
+                .matchedQuantity(BigDecimal.ZERO).status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        buyOrder.setId(1L);
+
+        LocalDateTime now = LocalDateTime.now();
+
+        // 刻意让仓储把「晚挂」的单排前面：若 comparator 漏了 createdAt 键，
+        // 稳定排序会把这份错误顺序原样带进撮合，断言立刻红。
+        AuctionOrder laterOrder = AuctionOrder.builder()
+                .orderNo("S200").userId(2L).direction(2)
+                .quantity(new BigDecimal("100")).price(new BigDecimal("50"))
+                .matchedQuantity(BigDecimal.ZERO).status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        laterOrder.setId(2L);
+        laterOrder.setCreatedAt(now);
+        laterOrder.setUpdatedAt(now);
+
+        AuctionOrder earlierOrder = AuctionOrder.builder()
+                .orderNo("S201").userId(3L).direction(2)
+                .quantity(new BigDecimal("100")).price(new BigDecimal("50"))
+                .matchedQuantity(BigDecimal.ZERO).status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        earlierOrder.setId(3L);
+        earlierOrder.setCreatedAt(now.minusSeconds(5));
+        earlierOrder.setUpdatedAt(now.minusSeconds(5));
+
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
+                .thenReturn(Arrays.asList(buyOrder));
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
+                .thenReturn(Arrays.asList(laterOrder, earlierOrder));
+        // 同信誉：信誉键无法区分，只能由 createdAt 定序
+        when(creditScoreService.getScoresByUserIds(any()))
+                .thenReturn(java.util.Map.of(1L, 90, 2L, 80, 3L, 80));
+        when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(invocation -> {
+            MatchingResult m = invocation.getArgument(0);
+            m.setId(1L);
+            return m;
+        });
+        when(transactionRepository.save(any(Transaction.class))).thenAnswer(invocation -> {
+            Transaction tx = invocation.getArgument(0);
+            tx.setId(1L);
+            return tx;
+        });
+        // 两个卖方企业都必须持证：若排序错误导致晚挂方先被选中，
+        // 而它又没有企业（未持证），撮合会跳过它继续吃下后一张单——用例就会假绿。
+        // 2L 在正确排序下永远不会被查询，故用 lenient 声明「为错误排序兜底」的桩。
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(enterpriseWithId(1L)));
+        lenient().when(enterpriseRepository.findByUserId(2L)).thenReturn(Optional.of(enterpriseWithId(2L)));
+        when(enterpriseRepository.findByUserId(3L)).thenReturn(Optional.of(enterpriseWithId(3L)));
+        when(auctionOrderRepository.save(any(AuctionOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var results = doubleAuctionService.executeMatching();
+
+        assertEquals(1, results.size());
+        // 100 吨需求由先挂方（用户3，id=3）全额吃下，晚挂方一分未得
+        assertEquals(new BigDecimal("100"), earlierOrder.getMatchedQuantity());
+        assertEquals(BigDecimal.ZERO, laterOrder.getMatchedQuantity());
+        verify(carbonCoinService).sellQuota(eq(3L), any(), any(), any());
+        verify(carbonCoinService, never()).sellQuota(eq(2L), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("executeMatching-同价同信誉同秒时按 id 升序兜底")
+    void testExecuteMatchingSamePriceSameCreditSameSecondFallsBackToId() {
+        AuctionOrder buyOrder = AuctionOrder.builder()
+                .orderNo("B201").userId(1L).direction(1)
+                .quantity(new BigDecimal("100")).price(new BigDecimal("50"))
+                .matchedQuantity(BigDecimal.ZERO).status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        buyOrder.setId(1L);
+
+        // created_at 是秒级 DATETIME，同秒挂出的两单时间完全相同，
+        // 「先挂先成交」此时只能靠自增 id 定序。
+        LocalDateTime sameSecond = LocalDateTime.now();
+
+        AuctionOrder largerId = AuctionOrder.builder()
+                .orderNo("S202").userId(2L).direction(2)
+                .quantity(new BigDecimal("100")).price(new BigDecimal("50"))
+                .matchedQuantity(BigDecimal.ZERO).status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        largerId.setId(20L);
+        largerId.setCreatedAt(sameSecond);
+        largerId.setUpdatedAt(sameSecond);
+        // 仓储把 id 大的排前面（真实 SQL 也只在时间相同时才靠 id）
+        AuctionOrder smallerId = AuctionOrder.builder()
+                .orderNo("S203").userId(3L).direction(2)
+                .quantity(new BigDecimal("100")).price(new BigDecimal("50"))
+                .matchedQuantity(BigDecimal.ZERO).status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        smallerId.setId(10L);
+        smallerId.setCreatedAt(sameSecond);
+        smallerId.setUpdatedAt(sameSecond);
+
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
+                .thenReturn(Arrays.asList(buyOrder));
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
+                .thenReturn(Arrays.asList(largerId, smallerId));
+        when(creditScoreService.getScoresByUserIds(any()))
+                .thenReturn(java.util.Map.of(1L, 90, 2L, 80, 3L, 80));
+        when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(invocation -> {
+            MatchingResult m = invocation.getArgument(0);
+            m.setId(1L);
+            return m;
+        });
+        when(transactionRepository.save(any(Transaction.class))).thenAnswer(invocation -> {
+            Transaction tx = invocation.getArgument(0);
+            tx.setId(1L);
+            return tx;
+        });
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(enterpriseWithId(1L)));
+        lenient().when(enterpriseRepository.findByUserId(2L)).thenReturn(Optional.of(enterpriseWithId(2L)));
+        when(enterpriseRepository.findByUserId(3L)).thenReturn(Optional.of(enterpriseWithId(3L)));
+        when(auctionOrderRepository.save(any(AuctionOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var results = doubleAuctionService.executeMatching();
+
+        assertEquals(1, results.size());
+        assertEquals(new BigDecimal("100"), smallerId.getMatchedQuantity());
+        assertEquals(BigDecimal.ZERO, largerId.getMatchedQuantity());
+        verify(carbonCoinService).sellQuota(eq(3L), any(), any(), any());
+        verify(carbonCoinService, never()).sellQuota(eq(2L), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("executeMatching-同价同信誉且 createdAt/id 缺失时不 NPE，缺失者排末尾")
+    void testExecuteMatchingMissingCreatedAtAndIdDoesNotThrow() {
+        AuctionOrder buyOrder = AuctionOrder.builder()
+                .orderNo("B202").userId(1L).direction(1)
+                .quantity(new BigDecimal("100")).price(new BigDecimal("50"))
+                .matchedQuantity(BigDecimal.ZERO).status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        buyOrder.setId(1L);
+
+        LocalDateTime now = LocalDateTime.now();
+
+        // 有时间的挂单：即便 id 更大也应优先成交（时间键先于 id 键）
+        AuctionOrder timedOrder = AuctionOrder.builder()
+                .orderNo("S204").userId(3L).direction(2)
+                .quantity(new BigDecimal("100")).price(new BigDecimal("50"))
+                .matchedQuantity(BigDecimal.ZERO).status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+        timedOrder.setId(30L);
+        timedOrder.setCreatedAt(now);
+
+        // 无 createdAt / id 的挂单：大量既有 fixture 都是这种形态，必须排在末尾而不是 NPE
+        AuctionOrder untimedOrder = AuctionOrder.builder()
+                .orderNo("S205").userId(2L).direction(2)
+                .quantity(new BigDecimal("100")).price(new BigDecimal("50"))
+                .matchedQuantity(BigDecimal.ZERO).status(AuctionOrderStatusEnum.PENDING.getCode())
+                .build();
+
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(eq(1), anyList()))
+                .thenReturn(Arrays.asList(buyOrder));
+        when(auctionOrderRepository.findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(eq(2), anyList()))
+                .thenReturn(Arrays.asList(untimedOrder, timedOrder));
+        when(creditScoreService.getScoresByUserIds(any()))
+                .thenReturn(java.util.Map.of(1L, 90, 2L, 80, 3L, 80));
+        when(matchingResultRepository.save(any(MatchingResult.class))).thenAnswer(invocation -> {
+            MatchingResult m = invocation.getArgument(0);
+            m.setId(1L);
+            return m;
+        });
+        when(transactionRepository.save(any(Transaction.class))).thenAnswer(invocation -> {
+            Transaction tx = invocation.getArgument(0);
+            tx.setId(1L);
+            return tx;
+        });
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(enterpriseWithId(1L)));
+        lenient().when(enterpriseRepository.findByUserId(2L)).thenReturn(Optional.of(enterpriseWithId(2L)));
+        when(enterpriseRepository.findByUserId(3L)).thenReturn(Optional.of(enterpriseWithId(3L)));
+        when(auctionOrderRepository.save(any(AuctionOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var results = doubleAuctionService.executeMatching();
+
+        assertEquals(1, results.size());
+        assertEquals(new BigDecimal("100"), timedOrder.getMatchedQuantity());
+        assertEquals(BigDecimal.ZERO, untimedOrder.getMatchedQuantity());
     }
 
     /**
