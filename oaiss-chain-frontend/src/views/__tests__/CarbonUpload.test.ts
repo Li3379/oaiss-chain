@@ -94,16 +94,21 @@ const stubs = {
     emits: ['click'],
   },
   // 真实 el-table 需要布局测量才渲染行；替身按 data 逐行展开。
+  // 空数据时渲染 empty 槽（与真实组件一致），否则空态文案无法被断言。
   'el-table': {
     props: ['data', 'border', 'emptyText'],
     setup(props: { data?: Record<string, unknown>[] }, { slots }: { slots: Record<string, (() => any[]) | undefined> }) {
-      return () =>
-        h('table', [
-          h('tbody', (props.data ?? []).map((row) =>
-            h('tr', (slots.default?.() ?? []).map((column: any) => h('td', cloneVNode(column, { row })))),
-          )),
+      return () => {
+        const rows = props.data ?? []
+        return h('table', [
+          h('tbody', rows.length === 0
+            ? [h('tr', [h('td', slots.empty?.() ?? [])])]
+            : rows.map((row) =>
+                h('tr', (slots.default?.() ?? []).map((column: any) => h('td', cloneVNode(column, { row })))),
+              )),
           ...(slots.append?.() ?? []),
         ])
+      }
     },
   },
   'el-table-column': {
@@ -532,6 +537,125 @@ describe('CarbonUpload.vue（列表与送审编排）', () => {
 
     wrapper.unmount()
     localStorage.clear()
+  })
+
+  // ==================== 工作台「去处理」落点：?status= 筛选消费（D-16-01） ====================
+
+  describe('待处理筛选（工作台「去处理」落点）', () => {
+    const draftRow = { id: 1, reportNo: 'R-DRAFT', title: '草稿报告', status: 0 }
+    const rejectedRow = { id: 2, reportNo: 'R-REJ', title: '被驳回报告', status: 4 }
+    const submittedRow = { id: 3, reportNo: 'R-SUB', title: '已提交报告', status: 1 }
+
+    it('混合态：不带 status 请求一次，再由前端过滤，并显示筛选条', async () => {
+      mockRoute.query = { status: 'draft,rejected' }
+      vi.mocked(getMyReports).mockResolvedValueOnce({
+        items: [draftRow, rejectedRow, submittedRow] as never,
+        total: 3,
+      } as never)
+
+      const wrapper = mountComponent()
+      await flushPromises()
+
+      // 混合态后端收不了（只收单个 Integer）：不带 status 请求一次，再前端过滤
+      expect(getMyReports).toHaveBeenCalledWith(
+        expect.objectContaining({ status: undefined }),
+      )
+      expect(wrapper.find('.todo-filter-bar').exists()).toBe(true)
+      expect(wrapper.text()).toContain('待处理：草稿 + 驳回')
+      // 已提交的报告被过滤掉，只剩草稿 + 驳回
+      expect(wrapper.text()).toContain('草稿报告')
+      expect(wrapper.text()).toContain('被驳回报告')
+      expect(wrapper.text()).not.toContain('已提交报告')
+
+      wrapper.unmount()
+    })
+
+    it('单状态直接把 status 传给后端', async () => {
+      mockRoute.query = { status: 'draft' }
+      vi.mocked(getMyReports).mockResolvedValueOnce({ items: [draftRow] as never, total: 1 } as never)
+
+      const wrapper = mountComponent()
+      await flushPromises()
+
+      expect(getMyReports).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 0 }),
+      )
+      expect(wrapper.find('.todo-filter-bar').exists()).toBe(true)
+
+      wrapper.unmount()
+    })
+
+    it('未知 status 值退化为不过滤（不显示筛选条）', async () => {
+      mockRoute.query = { status: 'nonsense' }
+      vi.mocked(getMyReports).mockResolvedValueOnce({
+        items: [draftRow, submittedRow] as never,
+        total: 2,
+      } as never)
+
+      const wrapper = mountComponent()
+      await flushPromises()
+
+      expect(wrapper.find('.todo-filter-bar').exists()).toBe(false)
+      expect(wrapper.text()).toContain('已提交报告')
+
+      wrapper.unmount()
+    })
+
+    it('快捷切换「仅草稿」收窄到单态并同步 URL', async () => {
+      mockRoute.query = { status: 'draft,rejected' }
+      vi.mocked(getMyReports).mockResolvedValue({ items: [draftRow, rejectedRow] as never, total: 2 } as never)
+
+      const wrapper = mountComponent()
+      await flushPromises()
+
+      const draftButton = wrapper.findAll('button').find((b) => b.text() === '仅草稿')
+      expect(draftButton).toBeTruthy()
+      await draftButton!.trigger('click')
+      await flushPromises()
+
+      expect(mockReplace).toHaveBeenCalledWith({
+        path: '/enterprise/carbon/upload',
+        query: { status: 'draft' },
+      })
+      // 单状态请求带上 status=0
+      expect(getMyReports).toHaveBeenLastCalledWith(expect.objectContaining({ status: 0 }))
+
+      wrapper.unmount()
+    })
+
+    it('清除筛选把模式置空、从 URL 移除 status 并重新查询', async () => {
+      mockRoute.query = { status: 'draft,rejected' }
+      vi.mocked(getMyReports).mockResolvedValue({ items: [draftRow] as never, total: 1 } as never)
+
+      const wrapper = mountComponent()
+      await flushPromises()
+
+      const clearButton = wrapper.findAll('button').find((b) => b.text() === '清除筛选')
+      expect(clearButton).toBeTruthy()
+      await clearButton!.trigger('click')
+      await flushPromises()
+
+      expect(mockReplace).toHaveBeenCalledWith({
+        path: '/enterprise/carbon/upload',
+        query: {},
+      })
+      expect(getMyReports).toHaveBeenLastCalledWith(expect.objectContaining({ status: undefined }))
+      expect(wrapper.find('.todo-filter-bar').exists()).toBe(false)
+
+      wrapper.unmount()
+    })
+
+    it('待处理视图下空结果给白话空态，而不是「还没有报告，去创建」', async () => {
+      mockRoute.query = { status: 'draft,rejected' }
+      vi.mocked(getMyReports).mockResolvedValueOnce({ items: [submittedRow] as never, total: 1 } as never)
+
+      const wrapper = mountComponent()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('当前没有待处理的报告')
+
+      wrapper.unmount()
+    })
   })
 })
 

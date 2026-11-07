@@ -149,6 +149,24 @@ public interface CarbonReportRepository extends JpaRepository<CarbonReport, Long
     long countByStatusInAndDeletedFalse(List<Integer> statuses);
 
     /**
+     * 按**企业 + 状态集合**统计未删除报告数量（企业工作台待办计数）。
+     *
+     * <p><b>(1) 租户边界</b>：{@code enterpriseId} 必须由服务层从登录用户派生
+     * （{@code enterpriseRepository.findByUserId(currentUser.getUserId())}），
+     * 不得来自任何请求参数——接受客户端传入的企业 ID 即为水平越权，
+     * 可用来探测对手方的待办规模（T-16-01）。</p>
+     *
+     * <p><b>(2) 状态口径</b>：状态集合由调用方从
+     * {@code ReportStatusEnum.isSubmittable()} 取（DRAFT / REJECTED），禁写裸数字
+     * {@code List.of(0, 4)}——状态语义调整时这里要跟着枚举走（D-16-02）。</p>
+     *
+     * <p><b>(3) 为什么用派生查询而不是 {@code @Query}</b>：{@code deleted = false} 与
+     * 「按企业过滤」都在方法名里可见，签名本身就是审计对象；换成 JPQL 字符串
+     * 会把这两个条件藏进注解正文，review 时不再一眼可读。</p>
+     */
+    long countByEnterpriseIdAndStatusInAndDeletedFalse(Long enterpriseId, List<Integer> statuses);
+
+    /**
      * 统计全市场核证减排配额总量。
      *
      * <p><b>只能统计审核完成且已存证的报告</b>（APPROVED / ON_CHAIN）。

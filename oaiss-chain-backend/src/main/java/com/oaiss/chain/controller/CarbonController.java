@@ -8,6 +8,7 @@ import com.oaiss.chain.dto.BatchCertifyResponse;
 import com.oaiss.chain.dto.CarbonReportRequest;
 import com.oaiss.chain.dto.CarbonReportResponse;
 import com.oaiss.chain.dto.CoalOxidationRateRequest;
+import com.oaiss.chain.dto.MyTodoCountResponse;
 import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
 import com.oaiss.chain.dto.PowerGenerationCalculationResponse;
 import com.oaiss.chain.dto.PowerGridCalculationRequest;
@@ -199,6 +200,33 @@ public class CarbonController {
             @RequestParam(defaultValue = "1") Integer page,
             @RequestParam(defaultValue = "10") Integer size) {
         return ApiResponse.success(carbonService.listMyReports(currentUser, status, title, accountingPeriod, page, size));
+    }
+
+    /**
+     * 【业务功能】：企业用户查询自身「待办」报告数量（草稿 + 被驳回）
+     * 【对应前端页面】：views/enterprise/CompanyDashboard.vue（工作台，/enterprise/company/dashboard）卡片 ②
+     * 【对应前端API】：api/carbon.ts -> getMyTodoCount()
+     * 【可见UI操作】：工作台「待办事项」卡片显示 N 件，副标题「草稿 x · 驳回 y」；失败显示 `—`
+     *
+     * <p><b>刻意没有任何 {@code @RequestParam}</b>（T-16-01 / T-16-02）：统计哪家企业
+     * 完全由登录态派生（{@code CarbonService#countMyTodoReports} 的签名只有
+     * {@code JwtUserDetails}）。一旦这里接受 {@code enterpriseId}，企业 A 就能用
+     * 企业 B 的 ID 探测对手方的待办规模——这是水平越权，且不需要任何响应字段泄露
+     * 报告内容，一个整数就够了。因此「无入参」不是简化的结果，而是安全设计本身；
+     * 后续若有人想加筛选参数（例如按状态过滤），必须先证明它无法影响租户归属。</p>
+     */
+    @AuditLog(module = "碳核算管理", action = "MYTODOCOUNT", description = "碳核算管理 MYTODOCOUNT")
+    @GetMapping("/my-todo-count")
+    @Operation(
+            summary = "Count my todo reports",
+            description = "企业自身待办（草稿 + 被驳回）数量。无任何请求参数；企业身份由登录态派生。",
+            security = @SecurityRequirement(name = "Bearer Authentication")
+    )
+    @PreAuthorize("hasRole('ENTERPRISE')")
+    @DataIsolation
+    public ApiResponse<MyTodoCountResponse> countMyTodoReports(
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser) {
+        return ApiResponse.success(carbonService.countMyTodoReports(currentUser));
     }
 
     /**

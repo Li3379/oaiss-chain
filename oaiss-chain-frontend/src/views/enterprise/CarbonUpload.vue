@@ -32,6 +32,12 @@ import { getKeyPair } from '../../api/signature'
 import { useCertificateStatus } from '../../composables/useCertificateStatus'
 import type { CarbonReportResponse, RsaKeyPairResponse } from '../../types'
 import { formatDateTime, formatNumber } from '../../utils/format'
+import {
+  filterByTodoStatus,
+  parseStatusQuery,
+  toBackendStatus,
+  type TodoStatusMode,
+} from '../../utils/todoStatusFilter'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
@@ -78,6 +84,20 @@ const loading = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
+
+/**
+ * 待处理筛选模式（工作台「去处理」的落点，D-16-01）。
+ *
+ * 取值 `'' | 'draft' | 'rejected' | 'draft,rejected'`：
+ * - `draft` / `rejected` 可直接交给后端 `status` 参数（单状态）；
+ * - `draft,rejected` 后端收不了（只收单个 Integer），改为一次不带 status 的
+ *   请求 + 前端按 `ReportStatusEnum` 过滤。**不发两次请求再拼接**——分页 total
+ *   会错，用户看到「共 3 条」却翻不到第 2 页。
+ *
+ * URL 参数在首次消费后**不清除**（与 `revise` 不同）：这是用户可分享的视图状态，
+ * 刷新应保持。清除只发生在用户点「清除筛选」时。
+ */
+const statusFilter = ref<TodoStatusMode>('')
 
 /* ---------- 报表单弹窗：状态归列表页，表单与提交逻辑归 CarbonReportForm ---------- */
 const dialogVisible = ref(false)
@@ -133,6 +153,20 @@ const confirmExecuteSubmit = async () => {
   }
 }
 
+/**
+ * 当前页原始行（服务端返回），`tableData` 是它经过待处理过滤后的展示集。
+ *
+ * 保留原始行是为了让「仅草稿 / 仅驳回」快捷切换不需要重新请求：
+ * 混合态下前端已把本页收窄到草稿+驳回，两个子集都在这批行里。
+ */
+const rawRows = ref<CarbonReportResponse[]>([])
+
+/** 混合态下本页被过滤掉的条数（用于提示「本页还有 X 条不在待处理范围」） */
+const filteredOutCount = computed(() => rawRows.value.length - tableData.value.length)
+
+/** 当前是否处于「待处理」视图（任一非空模式） */
+const isTodoView = computed(() => statusFilter.value !== '')
+
 const fetchData = async () => {
   loading.value = true
   try {
@@ -141,8 +175,11 @@ const fetchData = async () => {
       pageSize: pageSize.value,
       title: searchForm.title || undefined,
       accountingPeriod: searchForm.accountingPeriod || undefined,
+      // 单状态交给服务端过滤；混合态传 undefined（后端只收单个 Integer）
+      status: toBackendStatus(statusFilter.value),
     })
-    tableData.value = data.items || []
+    rawRows.value = data.items || []
+    tableData.value = filterByTodoStatus(rawRows.value, statusFilter.value)
     total.value = data.total || 0
   } catch {
     ElMessage.error(t('carbonUpload.loadFailed'))
@@ -159,6 +196,57 @@ const onResetQuery = () => {
   currentPage.value = 1
   fetchData()
 }
+
+/* ---------- 待处理筛选（工作台「去处理」落点） ---------- */
+
+/**
+ * 快捷切换到单一状态。
+ *
+ * 单状态可交给后端过滤，因此这里**同步 URL** 并重新请求：用户刷新或分享
+ * 链接后看到的是同一个视图，而不是退回混合态。`router.replace` 而非 push——
+ * 筛选切换不该在浏览器历史里堆栈。
+ */
+const applyStatusFilter = async (mode: TodoStatusMode) => {
+  statusFilter.value = mode
+  currentPage.value = 1
+  await syncStatusQuery(mode)
+  await fetchData()
+}
+
+/** 把当前模式写回 URL（空模式移除参数） */
+const syncStatusQuery = async (mode: TodoStatusMode) => {
+  const { status: _status, ...rest } = route.query
+  const query = mode ? { ...rest, status: mode } : rest
+  await router.replace({ path: route.path, query })
+}
+
+/**
+ * 清除待处理筛选：置空模式、从 URL 移除 `status`、重新查询。
+ *
+ * 这是唯一移除 URL 参数的地方——与 `revise` 的「消费即清」不同，
+ * `status` 是用户可分享的视图状态，刷新应保持。
+ */
+const clearStatusFilter = async () => {
+  await applyStatusFilter('')
+}
+
+/**
+ * 首次消费 `?status=`（工作台「去处理」的落地动作）。
+ *
+ * 不立即清除参数（刷新应保持筛选）；解析失败退化为「不过滤」而不是空列表，
+ * 避免用户手改 URL 拼错后以为「真的没有待办」。
+ */
+const applyStatusQuery = () => {
+  const parsed = parseStatusQuery(route.query.status)
+  statusFilter.value = parsed
+  return parsed
+}
+
+/** 混合态下本页可提供的两个单态快捷入口（数据已在本页，无需重新请求） */
+const todoQuickSwitchTargets = computed(() => {
+  if (statusFilter.value !== 'draft,rejected') return []
+  return ['draft', 'rejected'] as TodoStatusMode[]
+})
 
 /* ---------- 批量送审：勾选草稿报告后一次性提交 ---------- */
 const selectedIds = ref<number[]>([])
@@ -385,6 +473,8 @@ const applyReviseQuery = async () => {
 }
 
 onMounted(async () => {
+  // 先消费 ?status=（工作台「去处理」的落点），再取数——否则第一次请求不带筛选
+  applyStatusQuery()
   await fetchData()
   await applyReviseQuery()
   // 15-05 / D-15-13：计算器并入填报弹窗后，「精确核算」的计算结果同屏写回
@@ -427,6 +517,36 @@ onUnmounted(() => clearAiContext())
       <el-button @click="onResetQuery">{{ t('common.reset') }}</el-button>
     </FilterBar>
 
+    <!-- 待处理筛选条：工作台「去处理」落地后可见地告诉用户「现在在看什么」，
+         并提供一键收窄到单态与一键清除。空结果时下方表格给白话空态。 -->
+    <div v-if="isTodoView" class="todo-filter-bar" role="status">
+      <div class="todo-filter-bar__main">
+        <el-tag type="warning" effect="plain" size="small">{{ t('carbonUpload.filterTodoBadge') }}</el-tag>
+        <span class="todo-filter-bar__hint">{{ t('carbonUpload.filterTodoBadgeHint') }}</span>
+      </div>
+
+      <div class="todo-filter-bar__actions">
+        <el-button
+          v-for="mode in todoQuickSwitchTargets"
+          :key="mode"
+          size="small"
+          @click="applyStatusFilter(mode)"
+        >
+          {{ mode === 'draft' ? t('carbonUpload.filterTodoDraftOnly') : t('carbonUpload.filterTodoRejectedOnly') }}
+        </el-button>
+        <el-button size="small" text @click="clearStatusFilter">{{ t('carbonUpload.filterTodoClear') }}</el-button>
+      </div>
+    </div>
+
+    <el-alert
+      v-if="isTodoView && !loading && filteredOutCount > 0"
+      class="filter-empty-note"
+      :title="t('carbonUpload.filterTodoFilteredNote', { count: tableData.length })"
+      type="info"
+      show-icon
+      :closable="false"
+    />
+
     <DataPanel
       :title="t('carbonUpload.panelTitle')"
       :meta="t('carbonUpload.panelMeta', { total })"
@@ -434,8 +554,8 @@ onUnmounted(() => clearAiContext())
       <el-table :data="tableData" v-loading="loading" @row-dblclick="viewDetail">
         <template #empty>
           <EmptyHint
-            :description="t('carbonUpload.emptyText')"
-            :action-text="t('common.create')"
+            :description="isTodoView ? t('carbonUpload.filterTodoEmpty') : t('carbonUpload.emptyText')"
+            :action-text="isTodoView ? undefined : t('common.create')"
             @action="openAddDialog"
           />
         </template>
@@ -604,6 +724,40 @@ onUnmounted(() => clearAiContext())
 .row-selected-placeholder {
   display: inline-block;
   width: 14px;
+}
+
+/* ---------- 待处理筛选条 ---------- */
+.todo-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--pen-surface);
+  border: 1px solid var(--pen-border);
+  border-left: 3px solid var(--pen-warning);
+  border-radius: var(--radius-card);
+}
+
+.todo-filter-bar__main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.todo-filter-bar__hint {
+  font-size: var(--fs-sub);
+  color: var(--pen-muted);
+}
+
+.todo-filter-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
 }
 
 @media (max-width: 768px) {

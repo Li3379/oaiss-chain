@@ -114,6 +114,8 @@ export default {
     railSearch: '搜索',
     aiAssistant: '智能助手',
     railAiAssistant: '智囊',
+    workbench: '工作台',
+    railWorkbench: '工作台',
   },
   aiAssistant: {
     title: '智能助手',
@@ -859,6 +861,14 @@ export default {
     aiInsufficientTitle: '数据不足，无法生成诊断',
     retryAiAnalysis: '重新生成',
     copiedAiAnalysis: '已成功复制分析报告到剪贴板',
+    // ---------- 工作台「去处理」落点的待处理筛选（D-16-01 / D-16-02）----------
+    filterTodoBadge: '待处理：草稿 + 驳回',
+    filterTodoBadgeHint: '仅显示需要你行动的报告（写完后提交，或被驳回后修改重提）',
+    filterTodoDraftOnly: '仅草稿',
+    filterTodoRejectedOnly: '仅驳回',
+    filterTodoClear: '清除筛选',
+    filterTodoEmpty: '当前没有待处理的报告',
+    filterTodoFilteredNote: '本页已按「待处理」过滤，共 {count} 条需要处理',
   },
   carbonTemplate: {
     btnExport: '导出模板',
@@ -976,6 +986,29 @@ export default {
     statPassRateHint: '已审结 {reviewed} 份',
     statUnitReports: '份',
   },
+  /**
+   * 企业工作台（D-16-01）。第一屏回答「今天该做什么」：
+   * 三个数字（本期排放 / 待办 / 碳资产）各配一个动作按钮。
+   */
+  workbench: {
+    title: '工作台',
+    description: '今天该做什么：先看本期排放、待办事项与碳资产，再决定填报、处理还是交易。',
+    cardEmission: '本期排放',
+    cardEmissionUnit: 'tCO2e',
+    cardEmissionEmpty: '还没有填报记录',
+    cardEmissionNoPeriod: '最近一期报告',
+    cardTodo: '待办事项',
+    cardTodoUnit: '件',
+    cardAssets: '碳资产',
+    cardAssetsHint: '可用于交易结算的碳币余额',
+    todoDelta: '草稿 {draft} · 驳回 {rejected}',
+    todoUnavailable: '待办数量暂时无法获取',
+    btnFillIn: '去填报',
+    btnHandleTodo: '去处理',
+    btnReviewRecords: '查看填报记录',
+    btnTrade: '去交易',
+    secondaryTitle: '经营数据',
+  },
   companyDashboard: {
     briefingTitle: '今日低碳合规与量化资产战略晨报',
     briefingDesc: '企业碳排放与配额执行情况见下方指标。市场预测与履约缺口请前往「市场预测」与「排放数据」页查看实时结论——本页不展示未经取数验证的价格与节省金额。',
@@ -1032,6 +1065,7 @@ export default {
     statCoinHint: '平台内可交易结算的碳币余额',
     statQuotaHint: '年度核定的法定排放上限',
     statCreditHint: '信誉评级越高，交易与融资越顺畅',
+    statCreditLevel: '当前信用等级 {level}',
     statUnitScore: '分',
     statAdmissionHint: '证书编号 {certNo}',
     statAdmissionMissing: '尚未获得准入证书',

@@ -129,7 +129,8 @@ const onSubmit = async () => {
     const rawRedirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
     // 防御性过滤：若重定向目标包含登录页自身，则安全回退至角色主工作台
     const safeRedirect = rawRedirect && !rawRedirect.includes('/login') ? rawRedirect : ''
-    const target = safeRedirect || appStore.homePath || '/enterprise/carbon/upload'
+    // 兜底串必须与 config/menu.ts 的 ROLE_HOME[ENTERPRISE] 一致（D-16-01：落地工作台）
+    const target = safeRedirect || appStore.homePath || '/enterprise/company/dashboard'
 
     ElMessage.success(t('login.loginSuccess'))
 

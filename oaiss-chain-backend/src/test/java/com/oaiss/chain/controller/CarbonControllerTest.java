@@ -1000,4 +1000,71 @@ class CarbonControllerTest {
 
         verify(industryBenchmarkService, times(1)).list(eq(2025));
     }
+
+    // ==================== 工作台待办计数端点（D-16-02 / T-16-01 / T-16-02）====================
+
+    /**
+     * 端点契约：200 + {@code $.data.count} 等于服务返回值，且三个字段都在。
+     *
+     * <p>同时断言服务被调用**一次且只带 currentUser**——没有第二个实参可以
+     * 携带企业标识。Mockito 的 {@code times(1)} + 单参数方法签名共同构成
+     * 「无入参」证据（T-16-01）。</p>
+     */
+    @Test
+    @DisplayName("查询我的待办计数-返回草稿与驳回拆分")
+    void testCountMyTodoReports() throws Exception {
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        when(carbonService.countMyTodoReports(any(JwtUserDetails.class)))
+                .thenReturn(MyTodoCountResponse.builder()
+                        .count(3L)
+                        .draftCount(2L)
+                        .rejectedCount(1L)
+                        .build());
+
+        mockMvc.perform(get("/carbon/my-todo-count"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.count").value(3))
+                .andExpect(jsonPath("$.data.draftCount").value(2))
+                .andExpect(jsonPath("$.data.rejectedCount").value(1));
+
+        verify(carbonService, times(1)).countMyTodoReports(any(JwtUserDetails.class));
+    }
+
+    /**
+     * 端点不接受任何请求参数：即使客户端硬塞 {@code enterpriseId}，它也只会被
+     * Spring 静默忽略，服务拿到的仍是登录态派生的企业。
+     *
+     * <p>这条用例锁死「参数面」——若日后有人给方法加了
+     * {@code @RequestParam(required = false) Long enterpriseId}，本用例仍会通过
+     * （因为 mock 不关心），但 {@code CarbonServiceTest#testCountMyTodoReportsDerivesEnterpriseId}
+     * 会在捕获值上失败。两者合起来覆盖 T-16-01 的两个半边。</p>
+     */
+    @Test
+    @DisplayName("查询我的待办计数-多余的企业标识参数被忽略，服务只收到登录用户")
+    void testCountMyTodoReportsIgnoresCallerSuppliedEnterpriseId() throws Exception {
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        when(carbonService.countMyTodoReports(any(JwtUserDetails.class)))
+                .thenReturn(MyTodoCountResponse.builder()
+                        .count(0L)
+                        .draftCount(0L)
+                        .rejectedCount(0L)
+                        .build());
+
+        mockMvc.perform(get("/carbon/my-todo-count").param("enterpriseId", "999"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.count").value(0));
+
+        // 服务签名只有一个参数，无法接收 enterpriseId；调用次数为 1 证明未因参数而分裂成两次
+        verify(carbonService, times(1)).countMyTodoReports(any(JwtUserDetails.class));
+    }
 }

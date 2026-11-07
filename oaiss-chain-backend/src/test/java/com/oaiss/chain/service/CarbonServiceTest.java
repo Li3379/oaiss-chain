@@ -6,6 +6,7 @@ import com.oaiss.chain.dto.BatchCertifyRequest;
 import com.oaiss.chain.dto.BatchCertifyResponse;
 import com.oaiss.chain.dto.CarbonReportRequest;
 import com.oaiss.chain.dto.CarbonReportResponse;
+import com.oaiss.chain.dto.MyTodoCountResponse;
 import com.oaiss.chain.dto.ReviewRequest;
 import com.oaiss.chain.dto.PriorPeriodParamsResponse;
 import com.oaiss.chain.dto.SignatureResult;
@@ -581,10 +582,98 @@ class CarbonServiceTest {
         verify(carbonReportRepository).searchMyReports(eq(1L), eq(ReportStatusEnum.DRAFT.getCode()), eq("Test"), eq("2024-Q1"), any(Pageable.class));
     }
 
+    // ==================== 工作台待办计数（D-16-02 / T-16-01）====================
+
+    /**
+     * 租户安全的核心断言：仓库收到的企业 ID **必须是**从
+     * {@code findByUserId(loginUserId)} 派生出来的那一个。
+     *
+     * <p>用 {@code ArgumentCaptor} 抓实际入参而不是 {@code verify(..., eq(1L))}：
+     * 后者只证明「调用时传了 1L」，前者才能证明「这个 1L 来自派生」。
+     * 若有人日后给服务方法加一个 {@code enterpriseId} 参数并直接透传，
+     * 本用例会在捕获值上失败（T-16-01）。</p>
+     */
+    @Test
+    @DisplayName("count my todo reports derives enterprise id from login user (no caller-supplied id)")
+    void testCountMyTodoReportsDerivesEnterpriseId() {
+        Enterprise derivedEnterprise = Enterprise.builder()
+                .userId(1L)
+                .enterpriseName("Derived Enterprise")
+                .build();
+        derivedEnterprise.setId(777L);
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(derivedEnterprise));
+        when(carbonReportRepository.countByEnterpriseIdAndStatusInAndDeletedFalse(eq(777L), any()))
+                .thenReturn(0L);
+
+        carbonService.countMyTodoReports(currentUser);
+
+        org.mockito.ArgumentCaptor<Long> enterpriseIdCaptor =
+                org.mockito.ArgumentCaptor.forClass(Long.class);
+        org.mockito.ArgumentCaptor<List<Integer>> statusesCaptor =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+
+        verify(carbonReportRepository, times(2))
+                .countByEnterpriseIdAndStatusInAndDeletedFalse(enterpriseIdCaptor.capture(), statusesCaptor.capture());
+
+        // 两次调用（草稿一次、驳回一次）都必须拿到派生企业 ID，而不是登录用户 ID 或任何其他值
+        assertEquals(List.of(777L, 777L), enterpriseIdCaptor.getAllValues(),
+                "repository must receive the enterprise id derived from findByUserId, never a caller-supplied one");
+
+        // 状态实参逐字等于枚举码，源码里不得出现裸字面量 List.of(0, 4)
+        List<List<Integer>> capturedStatuses = statusesCaptor.getAllValues();
+        assertEquals(2, capturedStatuses.size());
+        assertEquals(List.of(ReportStatusEnum.DRAFT.getCode()), capturedStatuses.get(0));
+        assertEquals(List.of(ReportStatusEnum.REJECTED.getCode()), capturedStatuses.get(1));
+    }
+
+    /**
+     * 口径断言：草稿 2 + 驳回 1 → count 3，且拆分与总数自洽。
+     *
+     * <p>{@code count} 由服务层做加法得出（不是第三次查询），所以这里同时验证
+     * 「加法正确」与「只查了两次」——多一次查询就说明有人把合并统计又加回来了。</p>
+     */
+    @Test
+    @DisplayName("count my todo reports returns draft + rejected split and their sum")
+    void testCountMyTodoReportsSplitsDraftAndRejected() {
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.countByEnterpriseIdAndStatusInAndDeletedFalse(
+                eq(1L), eq(List.of(ReportStatusEnum.DRAFT.getCode())))).thenReturn(2L);
+        when(carbonReportRepository.countByEnterpriseIdAndStatusInAndDeletedFalse(
+                eq(1L), eq(List.of(ReportStatusEnum.REJECTED.getCode())))).thenReturn(1L);
+
+        MyTodoCountResponse result = carbonService.countMyTodoReports(currentUser);
+
+        assertNotNull(result);
+        assertEquals(3L, result.getCount());
+        assertEquals(2L, result.getDraftCount());
+        assertEquals(1L, result.getRejectedCount());
+        assertEquals(result.getDraftCount() + result.getRejectedCount(), result.getCount(),
+                "count must literally be draftCount + rejectedCount (D-16-02)");
+        verify(carbonReportRepository, times(2))
+                .countByEnterpriseIdAndStatusInAndDeletedFalse(anyLong(), any());
+    }
+
+    /**
+     * 无关联企业时抛业务异常，**不返回 0**。
+     *
+     * <p>返回 0 会让工作台显示「0 件待办」，用户据此判断「本期无事可做」；
+     * 真相是系统根本不知道这个账号属于哪家企业。异常口径与 {@code listMyReports}
+     * 完全一致（同一个 {@code ENTERPRISE_NOT_FOUND}），不新造异常类型。</p>
+     */
+    @Test
+    @DisplayName("count my todo reports fails when current user has no enterprise")
+    void testCountMyTodoReportsFailsWhenEnterpriseMissing() {
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.empty());
+
+        assertThrows(CarbonException.class, () -> carbonService.countMyTodoReports(currentUser));
+        verify(carbonReportRepository, never())
+                .countByEnterpriseIdAndStatusInAndDeletedFalse(anyLong(), any());
+    }
+
     @Test
     @DisplayName("delete report success")
-    void testDeleteReportSuccess() {
-        testReport.setStatus(ReportStatusEnum.DRAFT.getCode());
+    void testDeleteReportSuccess() {        testReport.setStatus(ReportStatusEnum.DRAFT.getCode());
         when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
         when(carbonReportRepository.save(any(CarbonReport.class))).thenReturn(testReport);
 

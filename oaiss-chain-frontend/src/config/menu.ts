@@ -13,8 +13,19 @@ export const ROLE_LABEL: Record<RoleType, string> = {
   [ROLE.ADMIN]: 'menu.admin',
 }
 
+/**
+ * 角色落地页（D-16-01）。
+ *
+ * 企业端从「填报页」改为「工作台」：登录后第一屏要回答「今天该做什么」，
+ * 而不是直接把用户丢进一张填报表单——用户还没想好要填哪一期，先看到
+ * 本期排放/待办/碳资产才知道自己该不该动手。
+ *
+ * 注意：本行与 `views/Login.vue` 的兜底字符串必须一致；两者不同步时，
+ * 登录后会出现「偶发落到填报页」的间歇性 bug（`appStore.homePath` 为假值时
+ * 才走兜底，因此本地可能测不出来）。
+ */
 export const ROLE_HOME: Record<RoleType, string> = {
-  [ROLE.ENTERPRISE]: '/enterprise/carbon/upload',
+  [ROLE.ENTERPRISE]: '/enterprise/company/dashboard',
   [ROLE.REVIEWER]: '/auditor/audit/list',
   [ROLE.THIRD_PARTY]: '/third-party/monitor',
   [ROLE.ADMIN]: '/admin/system/users',

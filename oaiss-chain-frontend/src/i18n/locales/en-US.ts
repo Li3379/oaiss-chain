@@ -114,6 +114,8 @@ export default {
     railSearch: 'Search',
     aiAssistant: 'AI Assistant',
     railAiAssistant: 'Copilot',
+    workbench: 'Workbench',
+    railWorkbench: 'Workbench',
   },
   aiAssistant: {
     title: 'AI Assistant',
@@ -859,6 +861,14 @@ export default {
     aiInsufficientTitle: 'Insufficient data — diagnosis cannot be generated',
     retryAiAnalysis: 'Regenerate',
     copiedAiAnalysis: 'Successfully copied report to clipboard',
+    // ---------- Pending filter for the workbench "Resolve" destination (D-16-01 / D-16-02) ----------
+    filterTodoBadge: 'Pending: draft + rejected',
+    filterTodoBadgeHint: 'Shows only reports that need your action (finish and submit, or revise a rejected one)',
+    filterTodoDraftOnly: 'Drafts only',
+    filterTodoRejectedOnly: 'Rejected only',
+    filterTodoClear: 'Clear filter',
+    filterTodoEmpty: 'No pending reports right now',
+    filterTodoFilteredNote: 'Filtered to pending items — {count} report(s) need your action',
   },
   carbonTemplate: {
     btnExport: 'Export template',
@@ -976,6 +986,29 @@ export default {
     statPassRateHint: '{reviewed} reports reviewed',
     statUnitReports: 'reports',
   },
+  /**
+   * Enterprise workbench (D-16-01). First screen answers "what should I do today":
+   * three numbers (current emission / todo / carbon assets), each with one action.
+   */
+  workbench: {
+    title: 'Workbench',
+    description: 'What to do today: check current emission, pending items and carbon assets, then file, resolve or trade.',
+    cardEmission: 'Current Emission',
+    cardEmissionUnit: 'tCO2e',
+    cardEmissionEmpty: 'No report filed yet',
+    cardEmissionNoPeriod: 'Most recent report',
+    cardTodo: 'Pending Items',
+    cardTodoUnit: 'items',
+    cardAssets: 'Carbon Assets',
+    cardAssetsHint: 'Carbon coin balance available for settlement',
+    todoDelta: 'Draft {draft} · Rejected {rejected}',
+    todoUnavailable: 'Pending count temporarily unavailable',
+    btnFillIn: 'File Report',
+    btnHandleTodo: 'Resolve',
+    btnReviewRecords: 'View Filing Records',
+    btnTrade: 'Trade',
+    secondaryTitle: 'Business Data',
+  },
   companyDashboard: {
     briefingTitle: 'Daily Low-Carbon Compliance & Quant Asset Strategy Briefing',
     briefingDesc: 'Enterprise emissions and quota status are shown in the metrics below. For market forecasts and compliance gaps, see the Market Forecast and Emission Data pages — this page does not display price or savings figures that are not backed by live data.',
@@ -1032,6 +1065,7 @@ export default {
     statCoinHint: 'Carbon coin balance usable for settlements',
     statQuotaHint: 'Annually issued statutory emission cap',
     statCreditHint: 'A higher credit rating eases trading and financing',
+    statCreditLevel: 'Current credit level {level}',
     statUnitScore: 'pts',
     statAdmissionHint: 'Certificate No. {certNo}',
     statAdmissionMissing: 'No admission certificate yet',

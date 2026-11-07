@@ -20,6 +20,24 @@ export interface CarbonReportRequest {
   unitType?: string
 }
 
+/**
+ * 工作台「待办事项」计数（D-16-02）。
+ *
+ * 口径 = 草稿 + 被驳回，即「需要企业自己做点什么的报告」。
+ * `count` 恒等于 `draftCount + rejectedCount`（服务端做加法，不是第三次查询）。
+ *
+ * 注意：本接口**没有**任何企业标识字段——统计哪家企业由登录态决定，
+ * 前端无法也不应该指定（T-16-01）。
+ */
+export interface MyTodoCountResponse {
+  /** 待办总数 = 草稿数 + 被驳回数 */
+  count: number
+  /** 草稿数量（status = DRAFT） */
+  draftCount: number
+  /** 被驳回数量（status = REJECTED） */
+  rejectedCount: number
+}
+
 /** 碳报告响应 */
 export interface CarbonReportResponse {
   id: number

@@ -4,7 +4,7 @@
  * 【对应后端】：com.oaiss.chain.controller.CarbonController (/carbon)
  * 【主要服务页面】：
  *   - 企业端填报: views/enterprise/CarbonUpload.vue (/enterprise/carbon/upload)
- *   - 企业综合大屏: views/enterprise/CompanyDashboard.vue (/enterprise/company/dashboard)
+ *   - 企业工作台: views/enterprise/CompanyDashboard.vue (/enterprise/company/dashboard)
  *   - 核查员初审列表: views/auditor/AuditList.vue (/auditor/audit/list)
  *   - 审核员上链补救: views/admin/VerifyList.vue (/auditor/verify/list)
  *   - 管理员全网监管: views/admin/SystemCarbon.vue (/admin/system/carbon)
@@ -17,6 +17,7 @@ import type {
   CarbonReportRequest,
   CarbonReportResponse,
   IndustryBenchmarkResponse,
+  MyTodoCountResponse,
   PageRequest,
   PageResponse,
   PriorPeriodParamsResponse,
@@ -63,6 +64,20 @@ export function getReportList(params?: PageRequest): Promise<PageResponse<Carbon
  */
 export function getMyReports(params?: PageRequest): Promise<PageResponse<CarbonReportResponse>> {
   return request.get('/carbon/my-reports', { params })
+}
+
+/**
+ * 【业务功能】：查询当前登录企业的「待办」报告数量（草稿 + 被驳回）
+ * 【对应前端页面】：views/enterprise/CompanyDashboard.vue（工作台，/enterprise/company/dashboard）卡片 ②
+ * 【界面触发操作】：工作台首屏加载时取数；成功显示 N 件，失败显示 `—`
+ * 【后端对应端点】：CarbonController -> GET /carbon/my-todo-count
+ *
+ * 无参数：统计哪家企业由登录态决定，前端无法指定（T-16-01）。
+ * 失败时**不要**在调用方回落 0——「0 件待办」是有效业务结论，
+ * 与「查不到」必须区分（后者显示 `—`）。
+ */
+export function getMyTodoCount(): Promise<MyTodoCountResponse> {
+  return request.get('/carbon/my-todo-count')
 }
 
 /**

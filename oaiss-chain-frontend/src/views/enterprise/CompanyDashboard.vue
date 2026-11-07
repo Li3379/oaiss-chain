@@ -1,18 +1,18 @@
 <script setup lang="ts">
 /**
  * ==============================================================================
- * 【页面模块】：企业端 - 碳资产与数据可视化综合大屏 (Company Dashboard)
- * 【路由地址】：/enterprise/company/dashboard
+ * 【页面模块】：企业端 - 工作台（Workbench）
+ * 【路由地址】：/enterprise/company/dashboard（登录后企业默认落地页，D-16-01）
  * 【访问权限】：ROLE_ENTERPRISE (企业用户)
  * 【界面可见功能】：
- *   1. 资产核心指标看板：当前可用碳配额、碳币钱包余额、信誉评级分值与履约达标率
- *   2. 碳排放历史走势折线图 (ECharts)：展示月度范围一、范围二排碳演变趋势
- *   3. 碳交易流水与结构图表：P2P与双向拍卖交易占比及买卖清算统计
- *   4. 配额使用率环形进度条：直观展示法定配额消耗进度与缺口预警
- *   5. 资产编号与多条件维度检索过滤
+ *   1. 第一屏「今天该做什么」：本期排放 / 待办事项 / 碳资产 三个数字，
+ *      每个数字配一个动作按钮（去填报 / 去处理 / 去交易）
+ *   2. 次要区（三数字卡下方）：资产核心指标、准入证书状态、6 张图表与筛选条
+ *   3. 资产编号与多条件维度检索过滤（只影响次要区图表）
  * 【对应后端 Controller & API】：
  *   - CarbonController:
- *     * GET /api/v1/carbon/my-reports        -> getMyReports() 获取历史排放走势
+ *     * GET /api/v1/carbon/my-reports        -> getMyReports() 获取历史排放与「本期排放」
+ *     * GET /api/v1/carbon/my-todo-count     -> getMyTodoCount() 获取待办计数（草稿+驳回）
  *   - TradeController:
  *     * GET /api/v1/trade/my-trades          -> getMyTrades() 获取交易订单聚合
  *   - CreditScoreController:
@@ -25,16 +25,23 @@
  * ==============================================================================
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Coin, DataAnalysis, Tickets, TrendCharts } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import echarts from '../../utils/echarts'
-import { getMyReports } from '../../api/carbon'
+import { getMyReports, getMyTodoCount } from '../../api/carbon'
 import { getMyTrades } from '../../api/trade'
 import { getMyScore } from '../../api/credit'
 import { getMyAccount } from '../../api/carbonCoin'
 import { getMyEnterpriseAdmission, getQuotaInfo } from '../../api/enterprise'
-import type { CarbonReportResponse, EnterpriseAdmissionResponse, EnterpriseQuotaResponse, TradeResponse } from '../../types'
+import type {
+  CarbonReportResponse,
+  EnterpriseAdmissionResponse,
+  EnterpriseQuotaResponse,
+  MyTodoCountResponse,
+  TradeResponse,
+} from '../../types'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
@@ -43,6 +50,10 @@ import PageHint from '../../components/PageHint.vue'
 import { formatNumber } from '../../utils/format'
 
 const { t, locale } = useI18n()
+const router = useRouter()
+
+/** 数值缺省占位：与「0」严格区分——0 是合法排放量/合法待办数，`—` 是「没有数据」 */
+const NO_DATA = '—'
 
 type DashboardAsset = {
   assetNo: string
@@ -67,11 +78,17 @@ const timeDimension = ref('month')
 
 const assetPool = ref<DashboardAsset[]>([])
 const creditScore = ref(0)
+const creditLevel = ref('')
 const quotaTotal = ref(0)
 const carbonCoinTotal = ref(0)
 const tradeData = ref<TradeResponse[]>([])
 const carbonReports = ref<CarbonReportResponse[]>([])
 const admissionStatus = ref<EnterpriseAdmissionResponse | null>(null)
+/**
+ * 待办计数。`null` = 未取到（加载中或失败），模板渲染 `—`。
+ * **不要初始化成 0**：0 会被读成「今天没有待办」，而真相可能是接口挂了。
+ */
+const todoCount = ref<MyTodoCountResponse | null>(null)
 
 const chartTradeBarRef = ref<HTMLElement | null>(null)
 const chartTrendLineRef = ref<HTMLElement | null>(null)
@@ -217,16 +234,92 @@ function cssToken(name: string, fallback: string): string {
   return value || fallback
 }
 
-/** 统计条：直接取已加载的汇总数据，不新增接口请求 */
-const overviewStats = computed(() => [
+/**
+ * 「本期排放」：最近一期报告的 totalEmission。
+ *
+ * 口径是**最新创建的那一期**（按 createdAt 降序取第一条），不是历史合计，
+ * 也不是 accountingPeriod 最大者——「本期」问的是「我刚填的这一期」，而
+ * 期间字符串可能因补录而乱序。列表为空返回 null → 模板渲染 `—`。
+ */
+const latestReport = computed<CarbonReportResponse | null>(() => {
+  if (carbonReports.value.length === 0) return null
+  return [...carbonReports.value].sort((a, b) => {
+    const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0
+    const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0
+    return tb - ta
+  })[0] ?? null
+})
+
+/** 待办卡片的动作文案：有活干叫「去处理」，没活干叫「查看填报记录」（D-16-01） */
+const todoActionLabel = computed(() =>
+  todoCount.value && todoCount.value.count === 0
+    ? t('workbench.btnReviewRecords')
+    : t('workbench.btnHandleTodo'),
+)
+
+/** 待办卡片的副标题：草稿/驳回拆分；取不到数据时给出明确提示而不是空着 */
+const todoDelta = computed(() => {
+  if (!todoCount.value) return t('workbench.todoUnavailable')
+  return t('workbench.todoDelta', {
+    draft: todoCount.value.draftCount,
+    rejected: todoCount.value.rejectedCount,
+  })
+})
+
+/**
+ * 第一屏三数字（D-16-01）——「今天该做什么」。
+ *
+ * 每项自带 `action`（文案 + 跳转），三个动作按钮就渲染在卡片内部。
+ * 注意 ①②③ 的 `value` 在无数据时是字符串 `—` 而不是 0：
+ * `StatStrip` 对 number 做千分位、对 string 原样输出，因此 `—` 不会被格式化。
+ */
+const workbenchCards = computed(() => [
   {
-    label: t('companyDashboard.cardCarbonCoin'),
-    value: formatNumber(currentData.value.summary.carbonCoinTotal),
-    unit: '',
-    delta: t('companyDashboard.statCoinHint'),
+    key: 'emission',
+    label: t('workbench.cardEmission'),
+    value: latestReport.value ? formatNumber(latestReport.value.totalEmission) : NO_DATA,
+    unit: t('workbench.cardEmissionUnit'),
+    delta: latestReport.value
+      ? (latestReport.value.accountingPeriod || t('workbench.cardEmissionNoPeriod'))
+      : t('workbench.cardEmissionEmpty'),
     tone: 'neu' as const,
-    icon: Coin,
+    icon: DataAnalysis,
+    actionLabel: t('workbench.btnFillIn'),
+    actionTarget: '/enterprise/carbon/upload',
   },
+  {
+    key: 'todo',
+    label: t('workbench.cardTodo'),
+    // 只有真正取到计数才显示数字；失败保持 `—`，绝不回落 0
+    value: todoCount.value ? todoCount.value.count : NO_DATA,
+    unit: t('workbench.cardTodoUnit'),
+    delta: todoDelta.value,
+    tone: todoCount.value && todoCount.value.count > 0 ? ('neg' as const) : ('neu' as const),
+    icon: Tickets,
+    actionLabel: todoActionLabel.value,
+    actionTarget: { path: '/enterprise/carbon/upload', query: { status: 'draft,rejected' } },
+  },
+  {
+    key: 'assets',
+    label: t('workbench.cardAssets'),
+    value: formatNumber(carbonCoinTotal.value),
+    unit: t('common.unit_coin'),
+    delta: t('workbench.cardAssetsHint'),
+    tone: 'pos' as const,
+    icon: Coin,
+    actionLabel: t('workbench.btnTrade'),
+    actionTarget: '/enterprise/trading/market',
+  },
+])
+
+/**
+ * 次要区统计条：配额 / 信誉 / 准入。
+ *
+ * 碳币已上移到第一屏卡片 ③，因此这里不再重复（同一数字出现两次会让用户
+ * 怀疑哪个是准的）。信誉分用真实 `creditScore` 与 `creditLevel` 渲染，
+ * 等级为空时只显示分数，不编造「AAA」（T-16-05）。
+ */
+const secondaryStats = computed(() => [
   {
     label: t('companyDashboard.cardCarbonQuota'),
     value: formatNumber(currentData.value.summary.carbonQuotaTotal),
@@ -239,7 +332,9 @@ const overviewStats = computed(() => [
     label: t('companyDashboard.cardCreditScore'),
     value: currentData.value.summary.creditScore,
     unit: t('companyDashboard.statUnitScore'),
-    delta: t('companyDashboard.statCreditHint'),
+    delta: creditLevel.value
+      ? t('companyDashboard.statCreditLevel', { level: creditLevel.value })
+      : t('companyDashboard.statCreditHint'),
     tone: currentData.value.summary.creditScore > 0 ? ('pos' as const) : ('neu' as const),
     icon: TrendCharts,
   },
@@ -403,9 +498,26 @@ const fetchCreditScore = async () => {
   try {
     const result = await getMyScore()
     creditScore.value = Number(result?.score || 0)
+    creditLevel.value = result?.level || ''
   } catch {
     ElMessage.error(t('companyDashboard.loadUserFailed'))
     creditScore.value = 0
+    creditLevel.value = ''
+  }
+}
+
+/**
+ * 待办计数（D-16-02）。
+ *
+ * 失败时写入 `null` 而不是 0：卡片会渲染 `—`，用户看到的是「不知道」，
+ * 而不是被误导成「今天没有待办」。这个区分是本页最重要的一条诚信约束——
+ * 把「查不到」显示成 0 会让企业放弃当期填报。
+ */
+const fetchTodoCount = async () => {
+  try {
+    todoCount.value = await getMyTodoCount()
+  } catch {
+    todoCount.value = null
   }
 }
 
@@ -480,6 +592,7 @@ const loadDashboardData = async () => {
       fetchTradeData(),
       fetchCarbonReports(),
       fetchAdmissionStatus(),
+      fetchTodoCount(),
     ])
   } finally {
     loading.value = false
@@ -487,8 +600,22 @@ const loadDashboardData = async () => {
   }
 }
 
-const onSearch = () => {
-  appliedFilters.value = {
+/**
+ * 工作台卡片动作跳转（D-16-01）。
+ *
+ * 三个出口都留在企业端自己的页面里：
+ * - 去填报 → 填报页（新建）
+ * - 去处理 → 填报页 + `?status=draft,rejected`（待处理筛选视图）
+ * - 去交易 → 交易市场
+ *
+ * 刻意不做跨页深链到 TradingMarket / TradingP2P / CarbonCoin / UserProfile
+ * （D-16-07：那些页面在自己的任务里完成，工作台只给出「该做什么」的入口）。
+ */
+const onWorkbenchAction = (target: string | { path: string; query: Record<string, string> }) => {
+  router.push(target)
+}
+
+const onSearch = () => {  appliedFilters.value = {
     assetNo: queryForm.assetNo,
     otherCondition: queryForm.otherCondition,
     keyword: queryForm.keyword,
@@ -533,14 +660,60 @@ onBeforeUnmount(() => {
 <template>
   <section class="dashboard-page pen-enter">
     <PageHeader
-      :title="t('companyDashboard.pageTitle')"
-      :description="t('companyDashboard.pageDescription')"
-      :crumbs="[t('companyDashboard.breadcrumbCompany'), t('companyDashboard.breadcrumbDashboard')]"
+      :title="t('workbench.title')"
+      :description="t('workbench.description')"
+      :crumbs="[t('companyDashboard.breadcrumbCompany'), t('workbench.title')]"
     />
 
     <PageHint :text="t('pageHints.companyDashboard')" />
 
-    <StatStrip :items="overviewStats" :loading="loading" />
+    <!-- ============ 第一屏：三数字 + 三动作（D-16-01） ============ -->
+    <section class="workbench-cards" :aria-label="t('workbench.title')">
+      <article
+        v-for="card in workbenchCards"
+        :key="card.key"
+        class="workbench-card"
+        :data-key="card.key"
+      >
+        <div class="workbench-card__top">
+          <span class="workbench-card__label">{{ card.label }}</span>
+          <el-icon :size="15" class="workbench-card__icon" aria-hidden="true">
+            <component :is="card.icon" />
+          </el-icon>
+        </div>
+
+        <div v-if="loading" class="workbench-card__skeleton" aria-hidden="true" />
+        <div v-else class="workbench-card__valrow">
+          <span class="workbench-card__value">{{ card.value }}</span>
+          <span v-if="card.unit" class="workbench-card__unit">{{ card.unit }}</span>
+        </div>
+
+        <p v-if="card.delta && !loading" class="workbench-card__delta" :class="`is-${card.tone}`">
+          {{ card.delta }}
+        </p>
+
+        <button
+          type="button"
+          class="workbench-card__action"
+          :class="{ 'is-primary': card.key === 'todo' }"
+          @click="onWorkbenchAction(card.actionTarget)"
+        >
+          {{ card.actionLabel }}
+        </button>
+      </article>
+    </section>
+
+    <!-- ============ 次要区：经营数据（原「数据大屏」内容，一张未删） ============ -->
+    <div class="secondary-head">
+      <h2 class="secondary-title">{{ t('workbench.secondaryTitle') }}</h2>
+      <!-- 市场预测入口保留（原先挂在已移除的晨报面板上，不是新功能） -->
+      <router-link to="/enterprise/market-prediction" class="pen-action-link">
+        <el-icon><TrendCharts /></el-icon>
+        <span>{{ t('companyDashboard.btnMarketTerminal') }}</span>
+      </router-link>
+    </div>
+
+    <StatStrip :items="secondaryStats" :loading="loading" />
 
     <FilterBar :aria-label="t('companyDashboard.filterLabel')">
       <label class="pen-field">
@@ -580,30 +753,12 @@ onBeforeUnmount(() => {
       <el-skeleton :rows="3" animated />
     </div>
 
-    <DataPanel
-      :title="t('companyDashboard.briefingPanelTitle')"
-      :meta="t('companyDashboard.briefingPanelMeta')"
-    >
-      <template #actions>
-        <router-link to="/enterprise/market-prediction" class="pen-action-link pen-action-link--primary">
-          <el-icon><TrendCharts /></el-icon>
-          <span>{{ t('companyDashboard.btnMarketTerminal') }}</span>
-        </router-link>
-        <!-- 「企业健康诊断」入口已移除：其 AI 模型用 RandomState(42) 合成样本训练，
-             结论不具备业务意义；保留入口等于邀请用户依据噪声做判断。 -->
-      </template>
-
-      <div class="briefing-body">
-        <div class="briefing-title-row">
-          <span class="briefing-badge">AI EXECUTIVE BRIEFING</span>
-          <strong class="briefing-headline">{{ t('companyDashboard.briefingTitle') }}</strong>
-          <el-tag type="success" size="small" effect="plain">AAA 稳健级 ｜ 85分</el-tag>
-        </div>
-        <p class="briefing-text">
-          {{ t('companyDashboard.briefingDesc') }}
-        </p>
-      </div>
-    </DataPanel>
+    <!-- 「AI 执行晨报」整块已移除（T-16-05）：
+         原先该面板右侧挂着一个写死的信誉等级与分数标签 —— 两个值都不来自任何接口，
+         是编造的指标。真正的信誉分与等级现在渲染在次要区的 StatStrip 里
+         （来自 /credit/my-score 的 score 与 level）。
+         保留一块无法用真实数据支撑的「晨报」比没有晨报更糟：用户会据此判断
+         自己的合规状态。市场预测入口保留在次要区标题右侧。 -->
 
     <DataPanel
       v-if="admissionStatus !== null"
@@ -652,6 +807,155 @@ onBeforeUnmount(() => {
   gap: var(--space-5);
 }
 
+/* ---------- 第一屏：工作台三数字卡 ---------- */
+.workbench-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+
+.workbench-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 18px 20px;
+  background: var(--pen-surface);
+  border: 1px solid var(--pen-border);
+  border-radius: var(--radius-card);
+  transition: border-color var(--motion-base) var(--motion-ease);
+}
+
+.workbench-card:hover {
+  border-color: var(--pen-muted);
+}
+
+.workbench-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.workbench-card__label {
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--pen-faint);
+}
+
+.workbench-card__icon {
+  color: var(--pen-faint);
+  flex-shrink: 0;
+}
+
+.workbench-card__valrow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.workbench-card__value {
+  font-size: var(--fs-stat);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--pen-ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.workbench-card__unit {
+  font-size: 11px;
+  color: var(--pen-faint);
+  flex-shrink: 0;
+}
+
+.workbench-card__delta {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.workbench-card__delta.is-pos {
+  color: var(--pen-success);
+}
+
+.workbench-card__delta.is-neg {
+  color: var(--pen-danger);
+}
+
+.workbench-card__delta.is-neu {
+  color: var(--pen-faint);
+}
+
+.workbench-card__skeleton {
+  height: 30px;
+  width: 60%;
+  border-radius: var(--radius-control);
+  background: var(--pen-raised);
+  animation: pen-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pen-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* 卡片内动作按钮：不抢主视觉，但「去处理」用墨色填充提示这是当日主任务 */
+.workbench-card__action {
+  align-self: flex-start;
+  margin-top: var(--space-1);
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--pen-border);
+  border-radius: var(--radius-control);
+  background: var(--pen-surface);
+  color: var(--pen-ink);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--motion-base) var(--motion-ease),
+    background var(--motion-base) var(--motion-ease);
+}
+
+.workbench-card__action:hover {
+  border-color: var(--pen-muted);
+}
+
+.workbench-card__action.is-primary {
+  background: var(--pen-action);
+  border-color: var(--pen-action);
+  color: var(--color-on-inverse);
+}
+
+.workbench-card__action.is-primary:hover {
+  background: var(--pen-action-hover);
+  border-color: var(--pen-action-hover);
+}
+
+/* ---------- 次要区标题 ---------- */
+.secondary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.secondary-title {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: 500;
+  color: var(--pen-ink);
+}
+
 .panel-pad {
   padding: var(--space-4);
 }
@@ -662,42 +966,6 @@ onBeforeUnmount(() => {
 
 .filter-empty-note {
   margin-bottom: 0;
-}
-
-/* ---------- AI 晨报面板 ---------- */
-.briefing-body {
-  padding: var(--space-4);
-}
-
-.briefing-title-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2-5);
-  margin-bottom: var(--space-1-5);
-}
-
-.briefing-badge {
-  padding: var(--space-0-5) var(--space-2);
-  border-radius: var(--radius-control);
-  background: var(--pen-pill-info-bg);
-  color: var(--pen-pill-info-ink);
-  font-size: var(--fs-pill);
-  font-weight: 500;
-  letter-spacing: 0.04em;
-}
-
-.briefing-headline {
-  font-size: var(--fs-body);
-  font-weight: 500;
-  color: var(--pen-ink);
-}
-
-.briefing-text {
-  margin: 0;
-  font-size: var(--fs-sub);
-  line-height: 1.7;
-  color: var(--pen-muted);
 }
 
 .pen-action-link {
@@ -716,19 +984,8 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.pen-action-link--primary {
-  background: var(--pen-action);
-  border-color: var(--pen-action);
-  color: var(--color-on-inverse);
-}
-
 .pen-action-link:hover {
   border-color: var(--pen-muted);
-}
-
-.pen-action-link--primary:hover {
-  background: var(--pen-action-hover);
-  border-color: var(--pen-action-hover);
 }
 
 /* ---------- 准入状态 ---------- */
@@ -772,7 +1029,17 @@ onBeforeUnmount(() => {
   }
 }
 
+@media (max-width: 1024px) {
+  .workbench-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 768px) {
+  .workbench-cards {
+    grid-template-columns: 1fr;
+  }
+
   .chart-grid {
     grid-template-columns: 1fr;
   }

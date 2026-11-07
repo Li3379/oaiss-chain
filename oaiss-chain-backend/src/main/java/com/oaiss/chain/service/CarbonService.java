@@ -7,6 +7,7 @@ import com.oaiss.chain.dto.BatchCertifyRequest;
 import com.oaiss.chain.dto.BatchCertifyResponse;
 import com.oaiss.chain.dto.CarbonReportRequest;
 import com.oaiss.chain.dto.CarbonReportResponse;
+import com.oaiss.chain.dto.MyTodoCountResponse;
 import com.oaiss.chain.dto.ReviewRequest;
 import com.oaiss.chain.dto.PriorPeriodParamsResponse;
 import com.oaiss.chain.entity.CarbonReport;
@@ -1068,6 +1069,48 @@ public class CarbonService {
                 normalizedAccountingPeriod,
                 pageable);
         return reports.map(this::toResponse);
+    }
+
+    /**
+     * 统计登录企业自身的「待办」报告数（工作台卡片 ②，D-16-02）。
+     *
+     * <p><b>待办口径</b> = {@link ReportStatusEnum#isSubmittable()}（DRAFT + REJECTED）。
+     * 业务含义是「需要企业自己做点什么的报告」：草稿要写完提交，被驳回要改完重提。
+     * 状态码由枚举逐项取出，不写字面量 {@code 0/4}。</p>
+     *
+     * <p><b>租户安全（T-16-01，high）</b>：方法签名只有 {@code JwtUserDetails}——
+     * 没有 {@code enterpriseId} 参数，也没有报告 ID。企业 ID 完全由
+     * {@code findByUserId(currentUser.getUserId())} 派生，因此「读到别家企业的待办数」
+     * 在签名层面就不可能，不依赖任何入参校验。控制器侧同样刻意不声明
+     * {@code @RequestParam}（见 {@code CarbonController#countMyTodoReports}）。</p>
+     *
+     * <p><b>为什么两次查询而不是一次 + 一次</b>：草稿与驳回要分别展示（用户要知道
+     * 是起草还是修订），所以两次单状态计数是必需的最小查询数；总数由两者相加得出，
+     * 而不是再发第三次 {@code statuses} 合并查询——「待办 = 草稿 + 驳回」在代码里
+     * 就是字面可见的加法，与 D-16-02 的定义一一对应。</p>
+     *
+     * <p><b>无关联企业时抛异常而不是返回 0</b>：返回 0 等于告诉用户「你没有待办」，
+     * 而真相是「查不到你是谁」。工作台会把异常表现为 {@code —}（无数据），
+     * 不会伪装成「0 件待办」让用户放弃当期填报（诚信风险，见威胁表）。</p>
+     *
+     * @param currentUser 当前登录用户（唯一入参；企业身份由服务端派生）
+     * @return 待办总数与草稿/驳回拆分
+     */
+    public MyTodoCountResponse countMyTodoReports(JwtUserDetails currentUser) {
+        Enterprise enterprise = enterpriseRepository.findByUserId(currentUser.getUserId())
+                .orElseThrow(() -> CarbonException.submitFailed(ENTERPRISE_NOT_FOUND));
+
+        Long enterpriseId = enterprise.getId();
+        long draftCount = carbonReportRepository.countByEnterpriseIdAndStatusInAndDeletedFalse(
+                enterpriseId, List.of(ReportStatusEnum.DRAFT.getCode()));
+        long rejectedCount = carbonReportRepository.countByEnterpriseIdAndStatusInAndDeletedFalse(
+                enterpriseId, List.of(ReportStatusEnum.REJECTED.getCode()));
+
+        return MyTodoCountResponse.builder()
+                .count(draftCount + rejectedCount)
+                .draftCount(draftCount)
+                .rejectedCount(rejectedCount)
+                .build();
     }
 
     @Transactional
