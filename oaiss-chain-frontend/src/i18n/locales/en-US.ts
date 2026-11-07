@@ -2068,6 +2068,10 @@ export default {
     orderSuggestUnavailable: 'The current forecast is insufficient, so no suggested price range is available.',
     btnOrderWithSuggestion: 'Order at Suggested Price',
     modelVersionLabel: 'Model version: {version}',
+    newUserMetricTitle: 'New Registered Users',
+    newUserMetricUnit: 'last {days} days',
+    newUserMetricHint: 'Statistical fact from registration records, not a model forecast',
+    newUserMetricUnavailable: 'Statistics unavailable',
   },
   // Exact calculator component (components/CarbonExactCalc.vue): the form capabilities of the
   // former calculator page, now the "exact" collapse group inside the filing dialog.

@@ -27,6 +27,7 @@ import { getMarketTrend, getMarketPrice, getSupplyDemand } from '@/api/marketPre
 import type { MarketForecastResponse, MarketForecastDataPoint } from '@/types/ai'
 import { ORDER_PRICE_MAX, ORDER_PRICE_MIN, deriveOrderSuggestion } from '@/utils/aiOrderSuggestion'
 import { sourceFromVersion, type AiSource } from '@/utils/aiSource'
+import { formatNumber } from '@/utils/format'
 import AiSourceBadge from '@/components/AiSourceBadge.vue'
 import PageHeader from '@/components/pen/PageHeader.vue'
 import StatStrip from '@/components/pen/StatStrip.vue'
@@ -194,6 +195,26 @@ const overviewStats = computed(() => {
       icon: Document,
     },
   ]
+})
+
+/**
+ * 平台新注册用户（REQ-G-02）：**DB 统计事实，不是模型输出**。
+ *
+ * 刻意独立于 `overviewStats` 的三张模型指标卡——混进去会让它看起来像第四个模型指标。
+ * 刻意不套 `AiSourceBadge`——该值不来自模型也不来自规则引擎，硬套「rule」等于把事实
+ * 伪装成推断结论。
+ *
+ * `null` 表示「统计暂不可用」（后端查库失败或未统计），界面必须显示不可用文案，
+ * **绝不**用 `|| 0` 抹平成「0 人注册」。
+ */
+const newUserMetric = computed(() => {
+  const raw = forecastResponse.value?.newUserCount
+  const available = typeof raw === 'number'
+  return {
+    available,
+    count: available ? (raw as number) : null,
+    days: forecastResponse.value?.newUserWindowDays ?? 30,
+  }
 })
 
 // XAI 特征归因卡片已移除（2026-11-03）：
@@ -560,6 +581,29 @@ onBeforeUnmount(() => {
 
     <StatStrip :items="overviewStats" :loading="loading" />
 
+    <!--
+      平台新注册用户：统计事实，独立于上方三张模型指标卡。
+      刻意不套 AiSourceBadge：该值是 DB 统计而非模型/规则输出，
+      套 badge 等于把事实伪装成推断。
+    -->
+    <section class="new-user-metric" data-testid="new-user-metric">
+      <div class="new-user-metric__top">
+        <span class="new-user-metric__label">{{ t('marketPrediction.newUserMetricTitle') }}</span>
+        <span class="new-user-metric__unit">
+          {{ t('marketPrediction.newUserMetricUnit', { days: newUserMetric.days }) }}
+        </span>
+      </div>
+      <div class="new-user-metric__valrow">
+        <span class="new-user-metric__value">
+          {{ newUserMetric.available ? formatNumber(newUserMetric.count) : '—' }}
+        </span>
+      </div>
+      <p v-if="!newUserMetric.available" class="new-user-metric__unavailable" data-testid="new-user-metric-unavailable">
+        {{ t('marketPrediction.newUserMetricUnavailable') }}
+      </p>
+      <p class="new-user-metric__hint">{{ t('marketPrediction.newUserMetricHint') }}</p>
+    </section>
+
     <FilterBar :aria-label="t('marketPrediction.selectType')">
       <label class="pen-field">
         <span class="pen-field__label">{{ t('marketPrediction.selectType') }}</span>
@@ -812,6 +856,67 @@ onBeforeUnmount(() => {
 
 .horizon-row {
   min-width: 0;
+}
+
+/* ---------- 平台新注册用户（统计事实，独立于模型指标卡） ---------- */
+.new-user-metric {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 13px 15px;
+  margin-bottom: var(--space-5);
+  background: var(--pen-surface);
+  border: 1px solid var(--pen-border);
+  border-radius: var(--radius-card);
+}
+
+.new-user-metric__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.new-user-metric__label {
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--pen-faint);
+}
+
+.new-user-metric__unit {
+  font-size: 11px;
+  color: var(--pen-faint);
+  flex-shrink: 0;
+}
+
+.new-user-metric__valrow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+}
+
+.new-user-metric__value {
+  font-size: var(--fs-stat);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--pen-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.new-user-metric__unavailable {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--pen-muted);
+}
+
+.new-user-metric__hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--pen-faint);
 }
 
 /* ---------- 图表区 ---------- */

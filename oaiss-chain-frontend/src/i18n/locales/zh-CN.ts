@@ -2068,6 +2068,10 @@ export default {
     orderSuggestUnavailable: '当前预测不足，暂无建议挂单价区间。',
     btnOrderWithSuggestion: '按建议挂单',
     modelVersionLabel: '模型版本: {version}',
+    newUserMetricTitle: '平台新注册用户',
+    newUserMetricUnit: '近 {days} 天',
+    newUserMetricHint: '统计事实：来自用户注册记录，非模型预测',
+    newUserMetricUnavailable: '统计暂不可用',
   },
   // 精确核算组件（components/CarbonExactCalc.vue）：原计算器页面的**表单能力**，
   // 现作为填报弹窗内「精确核算」折叠组。页面外壳与 AI 抽屉的文案不迁。

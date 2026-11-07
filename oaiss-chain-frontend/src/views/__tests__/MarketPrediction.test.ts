@@ -13,8 +13,14 @@ vi.mock('vue-router', async (importOriginal) => {
   }
 })
 
+// t 只回键名，但带参数时把参数值拼在键名后：这样「近 {days} 天」这类
+// 带插值的文案在 DOM 里仍能断言到数字（否则窗口天数不可见）。
 vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key, locale: ref('zh-CN') }),
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params ? `${key} ${Object.values(params).join(' ')}` : key,
+    locale: ref('zh-CN'),
+  }),
 }))
 
 vi.mock('../../api/marketPrediction', () => ({
@@ -33,6 +39,8 @@ vi.mock('../../api/marketPrediction', () => ({
     upperBound: [105],
     trend: 'up',
     modelVersion: '1.0.0',
+    newUserCount: 42,
+    newUserWindowDays: 30,
   })),
   getSupplyDemand: vi.fn(() => Promise.resolve({
     forecastDates: ['2026-05-22'],
@@ -114,6 +122,8 @@ describe('MarketPrediction.vue', () => {
       upperBound: [105],
       trend: 'up',
       modelVersion: '1.0.0',
+      newUserCount: 42,
+      newUserWindowDays: 30,
     } as never)
   })
 
@@ -264,6 +274,54 @@ describe('MarketPrediction.vue', () => {
     expect(text).not.toContain('91.2')
     expect(text).not.toContain('XGBoost')
     expect(text).toContain('—')
+    wrapper.unmount()
+  })
+
+  it('renders new-user metric as a statistic card', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+    // 首屏走 trend（无该字段）；切到价格预测拿到带 newUserCount 的响应
+    ;(wrapper.vm as any).predictionType = 'price'
+    ;(wrapper.vm as any).fetchForecast()
+    await flushPromises()
+
+    const card = wrapper.find('[data-testid="new-user-metric"]')
+    expect(card.exists()).toBe(true)
+    const text = card.text()
+    // 42 是来自注册记录的统计值；30 是窗口天数（含在单位文案里）
+    expect(text).toContain('42')
+    expect(text).toContain('30')
+    expect(text).toContain('marketPrediction.newUserMetricHint')
+    // 统计事实不得伪装成模型/规则结论 —— 卡片内不得出现来源徽标
+    expect(card.find('.ai-source-badge').exists()).toBe(false)
+    expect(card.find('[data-testid="ai-source-badge"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows unavailable when newUserCount is null', async () => {
+    vi.mocked(getMarketPrice).mockResolvedValue({
+      forecastDates: ['2026-05-22'],
+      forecastPrices: [100],
+      lowerBound: [95],
+      upperBound: [105],
+      trend: 'up',
+      modelVersion: '1.0.0',
+      newUserCount: null,
+      newUserWindowDays: 30,
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    ;(wrapper.vm as any).predictionType = 'price'
+    ;(wrapper.vm as any).fetchForecast()
+    await flushPromises()
+
+    const card = wrapper.find('[data-testid="new-user-metric"]')
+    expect(card.exists()).toBe(true)
+    expect(card.find('[data-testid="new-user-metric-unavailable"]').text())
+      .toContain('marketPrediction.newUserMetricUnavailable')
+    // 「不可用」绝不能被抹平成「0 人注册」
+    expect(card.find('.new-user-metric__value').text()).toBe('—')
     wrapper.unmount()
   })
 })

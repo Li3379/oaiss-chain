@@ -20,6 +20,12 @@ export interface MarketForecastResponse {
   forecastVolumes?: number[]
   /** 成交量单位，如 tCO2e */
   forecastVolumeUnit?: string | null
+  /** 近 N 天新注册用户数：DB 统计事实，非模型输出；null = 暂不可用 */
+  newUserCount?: number | null
+  /** 统计窗口天数（当前 30）；缺少窗口的裸数字会被误读成全站总数 */
+  newUserWindowDays?: number | null
+  /** 统计时刻 */
+  newUserCountedAt?: string | null
 }
 
 /** Enterprise inference response from backend */
