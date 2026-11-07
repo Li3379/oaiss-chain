@@ -211,6 +211,120 @@ class AuctionOrderRepositoryTest {
     }
 
     @Nested
+    @DisplayName("同价排序（REQ-D-05）测试")
+    class SamePriceOrderingTests {
+
+        /**
+         * 反向 persist 是本用例的关键：先落「晚挂」的单，自增 id 与时间顺序相反，
+         * 从而证明次序来自 {@code created_at} 而非 {@code id}。
+         */
+        @Test
+        @DisplayName("同价买单 - 按 createdAt 升序，与 persist 顺序无关")
+        void samePriceBuyOrders_areOrderedByCreatedAtAsc() {
+            // Given
+            LocalDateTime base = LocalDateTime.of(2024, 1, 1, 10, 0, 0);
+
+            AuctionOrder later = AuctionOrder.builder()
+                    .orderNo("AO20240101007")
+                    .userId(5L)
+                    .direction(1)
+                    .price(new BigDecimal("100.00"))
+                    .quantity(new BigDecimal("10.00"))
+                    .matchedQuantity(BigDecimal.ZERO)
+                    .status(1)
+                    .build();
+            later.setDeleted(false);
+            later.setCreatedAt(base.plusSeconds(1));
+            later.setUpdatedAt(base.plusSeconds(1));
+
+            AuctionOrder earlier = AuctionOrder.builder()
+                    .orderNo("AO20240101008")
+                    .userId(6L)
+                    .direction(1)
+                    .price(new BigDecimal("100.00"))
+                    .quantity(new BigDecimal("10.00"))
+                    .matchedQuantity(BigDecimal.ZERO)
+                    .status(1)
+                    .build();
+            earlier.setDeleted(false);
+            earlier.setCreatedAt(base);
+            earlier.setUpdatedAt(base);
+
+            // 先落晚挂的单：id 顺序与时间顺序刻意相反
+            entityManager.persistAndFlush(later);
+            entityManager.persistAndFlush(earlier);
+
+            // When
+            List<AuctionOrder> result = auctionOrderRepository
+                    .findByDirectionAndStatusInAndDeletedFalseOrderByPriceDescCreatedAtAscIdAsc(
+                            1, List.of(1));
+
+            // Then
+            assertThat(result).hasSize(2);
+            assertThat(result.get(0).getOrderNo()).isEqualTo("AO20240101008"); // 先挂在前
+            assertThat(result.get(1).getOrderNo()).isEqualTo("AO20240101007");
+            assertThat(result.get(0).getCreatedAt()).isBefore(result.get(1).getCreatedAt());
+            // 反向 persist 的证据：先落的「晚挂」单 id 更小，而结果里排第一的却是 id 更大的早挂单。
+            // 若 SQL 缺了 created_at 键、只剩价格 + id，顺序会恰好反过来。
+            assertThat(later.getId()).isLessThan(earlier.getId());
+            assertThat(result.get(0).getId()).isGreaterThan(result.get(1).getId());
+        }
+
+        /**
+         * 两行 {@code created_at} 完全相同（秒级 DATETIME 写同一个值），
+         * 此时「先挂先成交」只能由自增 id 决定。断言 createdAt 相等是为了证明
+         * 本条用例确实在测 id 兜底，而不是碰巧被时间键分开了。
+         */
+        @Test
+        @DisplayName("同价同秒卖单 - 按 id 升序")
+        void samePriceSameSecondSellOrders_areOrderedByIdAsc() {
+            // Given
+            LocalDateTime sameSecond = LocalDateTime.of(2024, 1, 1, 11, 0, 0);
+
+            AuctionOrder first = AuctionOrder.builder()
+                    .orderNo("AO20240101009")
+                    .userId(7L)
+                    .direction(2)
+                    .price(new BigDecimal("88.00"))
+                    .quantity(new BigDecimal("10.00"))
+                    .matchedQuantity(BigDecimal.ZERO)
+                    .status(1)
+                    .build();
+            first.setDeleted(false);
+            first.setCreatedAt(sameSecond);
+            first.setUpdatedAt(sameSecond);
+
+            AuctionOrder second = AuctionOrder.builder()
+                    .orderNo("AO20240101010")
+                    .userId(8L)
+                    .direction(2)
+                    .price(new BigDecimal("88.00"))
+                    .quantity(new BigDecimal("10.00"))
+                    .matchedQuantity(BigDecimal.ZERO)
+                    .status(1)
+                    .build();
+            second.setDeleted(false);
+            second.setCreatedAt(sameSecond);
+            second.setUpdatedAt(sameSecond);
+
+            entityManager.persistAndFlush(first);
+            entityManager.persistAndFlush(second);
+
+            // When
+            List<AuctionOrder> result = auctionOrderRepository
+                    .findByDirectionAndStatusInAndDeletedFalseOrderByPriceAscCreatedAtAscIdAsc(
+                            2, List.of(1));
+
+            // Then
+            assertThat(result).hasSize(2);
+            assertThat(result.get(0).getOrderNo()).isEqualTo("AO20240101009"); // id 小者在前
+            assertThat(result.get(1).getOrderNo()).isEqualTo("AO20240101010");
+            assertThat(result.get(0).getCreatedAt()).isEqualTo(result.get(1).getCreatedAt());
+            assertThat(result.get(0).getId()).isLessThan(result.get(1).getId());
+        }
+    }
+
+    @Nested
     @DisplayName("findByDirectionAndStatusAndDeletedFalse 测试")
     class FindByDirectionAndStatusTests {
 
