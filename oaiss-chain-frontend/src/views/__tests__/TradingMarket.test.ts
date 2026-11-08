@@ -7,6 +7,7 @@ function vmOf(w: { vm: unknown }): Record<string, any> {
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
+import { useAppStore } from '../../store'
 
 const mockReplace = vi.fn()
 const mockRoute: { query: Record<string, unknown>; path: string } = {
@@ -311,6 +312,9 @@ describe('TradingMarket.vue', () => {
       createdAt: '2026-01-01T00:00:00',
       updatedAt: '2026-01-01T00:00:00',
     }] as never)
+    // 当前登录用户 = fixture 里的挂单归属人（userId: 7）。
+    // 「全部挂单」标签会列出所有企业的单，操作列按归属渲染，因此必须显式设 userId。
+    useAppStore().userId = 7
     vi.mocked(getAuctionOrders).mockResolvedValue(pageOf(orderRows) as never)
     vi.mocked(getMyOrders).mockResolvedValue(pageOf(myOrderRows) as never)
     vi.mocked(getMatchResults).mockResolvedValue(pageOf(matchingRows) as never)
@@ -642,15 +646,35 @@ describe('TradingMarket.vue', () => {
 
   // ---------- D-01：撤单入口 ----------
 
-  it('canCancelOrder 只允许 status 0/1', async () => {
+  it('canCancelOrder 只允许本人 + status 0/1', async () => {
     const wrapper = mountComponent()
     await flushPromises()
 
     const canCancelOrder = vmOf(wrapper).canCancelOrder
-    expect(canCancelOrder(0)).toBe(true)
-    expect(canCancelOrder(1)).toBe(true)
-    expect(canCancelOrder(2)).toBe(false)
-    expect(canCancelOrder(3)).toBe(false)
+    const own = (status: number) => ({ userId: 7, status })
+    const other = (status: number) => ({ userId: 99, status })
+
+    expect(canCancelOrder(own(0))).toBe(true)
+    expect(canCancelOrder(own(1))).toBe(true)
+    expect(canCancelOrder(own(2))).toBe(false)
+    expect(canCancelOrder(own(3))).toBe(false)
+
+    // 他人挂单：状态再合法也不给入口，否则点下去必然 403
+    expect(canCancelOrder(other(0))).toBe(false)
+    expect(canCancelOrder(other(1))).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('isOwnOrder 按 userId 判定归属', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const isOwnOrder = vmOf(wrapper).isOwnOrder
+    expect(isOwnOrder({ userId: 7 })).toBe(true)
+    expect(isOwnOrder({ userId: 99 })).toBe(false)
+    // userId 缺失时按「不是本人」处理：宁可少给入口，也不给必然 403 的入口
+    expect(isOwnOrder({ userId: null })).toBe(false)
 
     wrapper.unmount()
   })
@@ -700,15 +724,22 @@ describe('TradingMarket.vue', () => {
 
   // ---------- D-02：改单入口 ----------
 
-  it('canAmendOrder 只允许 status 0/1', async () => {
+  it('canAmendOrder 只允许本人 + status 0/1', async () => {
     const wrapper = mountComponent()
     await flushPromises()
 
     const canAmendOrder = vmOf(wrapper).canAmendOrder
-    expect(canAmendOrder(0)).toBe(true)
-    expect(canAmendOrder(1)).toBe(true)
-    expect(canAmendOrder(2)).toBe(false)
-    expect(canAmendOrder(3)).toBe(false)
+    const own = (status: number) => ({ userId: 7, status })
+    const other = (status: number) => ({ userId: 99, status })
+
+    expect(canAmendOrder(own(0))).toBe(true)
+    expect(canAmendOrder(own(1))).toBe(true)
+    expect(canAmendOrder(own(2))).toBe(false)
+    expect(canAmendOrder(own(3))).toBe(false)
+
+    // 改单同样是本人操作：他人挂单点下去后端 403
+    expect(canAmendOrder(other(0))).toBe(false)
+    expect(canAmendOrder(other(1))).toBe(false)
 
     wrapper.unmount()
   })

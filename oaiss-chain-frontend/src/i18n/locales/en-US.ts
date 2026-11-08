@@ -363,6 +363,8 @@ export default {
     cancelOrderSuccess: 'Order cancelled; frozen assets released',
     cancelOrderFailed: 'Failed to cancel the order. Please try again.',
     btnAmendOrder: 'Modify Order',
+    notOwnOrder: 'Other company\u2019s order',
+    orderAlreadyFinal: 'Closed',
     dialogAmend: 'Modify Order',
     amendDirectionLocked: 'Only price and quantity can be changed. To switch direction, cancel this order and place a new one.',
     amendOrderSuccess: 'Order modified and re-placed with the new parameters',
@@ -428,6 +430,7 @@ export default {
     suggestBarRange: '{low}–{high} Carbon Coin/ton (mid {mid})',
     suggestBarForecastDate: 'Forecast date {date}',
     suggestBarUnavailable: 'No suggestion: historical trade data is insufficient for a reliable range',
+    suggestBarRejected: 'This suggested price was rejected by the platform price limit (deviation from the 30-day average is out of range). Enter a price within the allowed range shown in the error message.',
     // Trend collapse section (charts and simulation sandbox, collapsed by default)
     trendSectionTitle: 'Market Trend',
     trendSectionMeta: 'Trend and supply-demand forecast, expand on demand',

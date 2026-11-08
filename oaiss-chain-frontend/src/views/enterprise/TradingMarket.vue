@@ -174,6 +174,36 @@ const applySuggestion = () => {
   ElMessage.success(t('tradingMarket.suggestBarApplied'))
 }
 
+/**
+ * 从 axios 错误里取出后端 `message`。
+ *
+ * 后端 `ApiResponse` 的 message 是面向用户的（含具体数值与可挂区间），
+ * 直接丢弃它只显示「提交订单失败」等于把可操作信息变成不可操作信息。
+ */
+const extractErrorMessage = (error: unknown): string => {
+  const resp = (error as { response?: { data?: { message?: unknown } } })?.response
+  const msg = resp?.data?.message
+  return typeof msg === 'string' && msg.trim() ? msg.trim() : ''
+}
+
+/**
+ * 该错误是否是「价格被平台限价拒绝」。
+ *
+ * 判据是后端 `PriceLimitService` 的两种拒绝文案（绝对区间 / 偏离带），
+ * 用关键词而非整句匹配，避免后端调整措辞后前端静默失效。
+ */
+const isPriceRejection = (message: string): boolean =>
+  message.includes('碳币/吨') && (message.includes('限价') || message.includes('偏离'))
+
+/**
+ * 推荐价是否已被平台限价拒绝过。
+ *
+ * 系统推荐的价与平台风控不同源：推荐价来自 ML 预测，限价来自「近 30 日均价 ±20%」。
+ * 二者冲突时（例如市场刚建立、均价极低而预测价很高），一键采用必然失败。
+ * 一旦被拒就置真，不再显示「采用预测价」——不能让用户反复点一个必然失败的按钮。
+ */
+const suggestionRejected = ref(false)
+
 const selectedRows = ref<AuctionOrderResponse[]>([])
 
 const page = ref(1)
@@ -335,18 +365,31 @@ const onPageChange = (current: number) => {
 }
 
 /**
+ * 这笔挂单是不是当前登录用户自己挂的。
+ *
+ * **必须判**：本页的「全部挂单」标签列出所有企业的挂单，只按状态渲染入口会让
+ * 用户在别人的单上看到【改单】【撤单】，点下去后端 403（`PERMISSION_DENIED`），
+ * 界面只弹出「You do not have permission to perform this action」这种非本地化原文。
+ * 后端的所有权校验仍是权威闸门，这里是不渲染**必然失败**的入口。
+ */
+const isOwnOrder = (row: AuctionOrderResponse) =>
+  row.userId != null && row.userId === appStore.userId
+
+/**
  * 状态 2（完全成交）/ 3（已撤销）不可撤。
  * 后端是权威闸门（Service 内仍是 PENDING/PARTIALLY_MATCHED 判断），
  * 此处只是不渲染必然失败的入口，见 D-01。
  */
-const canCancelOrder = (status: number) => status === 0 || status === 1
+const canCancelOrder = (row: AuctionOrderResponse) =>
+  isOwnOrder(row) && (row.status === 0 || row.status === 1)
 
 /**
- * 改单与撤单同一口径：只有 0（待撮合）/ 1（部分成交）的挂单可以改。
+ * 改单与撤单同一口径：只有 0（待撮合）/ 1（部分成交）的**本人**挂单可以改。
  * D-02 的改单是「原子撤旧 + 挂新」，旧单必须处于可撤状态，因此两者闸门天然相同。
  * 同上，这里只决定是否渲染入口，后端仍是权威闸门。
  */
-const canAmendOrder = (status: number) => status === 0 || status === 1
+const canAmendOrder = (row: AuctionOrderResponse) =>
+  isOwnOrder(row) && (row.status === 0 || row.status === 1)
 
 /** 正在撤单的行 id，用于单行按钮 loading 与防连点 */
 const cancelingId = ref<number | null>(null)
@@ -499,11 +542,23 @@ const onSave = async () => {
     dialogVisible.value = false
     amendingId.value = null
     await fetchData()
-  } catch {
-    // 失败提示按分支区分：用户需要知道是「改单没成功」还是「新挂单没成功」
-    ElMessage.error(amendingId.value !== null
-      ? t('tradingMarket.amendOrderFailed')
-      : t('tradingMarket.submitFailed'))
+  } catch (error) {
+    // 后端的价格拒绝信息含「偏离多少、可挂区间是多少」，吞掉它只留一句
+    // 「提交订单失败」会让用户无从下手——尤其当这个价格正是系统自己推荐的。
+    // 有后端原文就用原文；只有拿不到时才退回通用文案。
+    const detail = extractErrorMessage(error)
+    if (detail) {
+      ElMessage.error(detail)
+      // 推荐价被限价拒绝：该推荐价对本平台不可用，不再提供一键采用
+      if (isPriceRejection(detail)) {
+        suggestionRejected.value = true
+      }
+    } else {
+      // 失败提示按分支区分：用户需要知道是「改单没成功」还是「新挂单没成功」
+      ElMessage.error(amendingId.value !== null
+        ? t('tradingMarket.amendOrderFailed')
+        : t('tradingMarket.submitFailed'))
+    }
   } finally {
     submitting.value = false
   }
@@ -741,6 +796,7 @@ const marketStats = computed(() => [
       :source="aiSource"
       :forecast-date="aiForecast?.forecastDates?.[0] ?? null"
       :reason="aiSource === 'insufficient_data' ? t('marketPrediction.orderSuggestUnavailable') : null"
+      :rejected="suggestionRejected"
       @apply="applySuggestion"
     />
 
@@ -805,7 +861,7 @@ const marketStats = computed(() => [
         <el-table-column :label="t('tradingMarket.colActions')" width="160">
           <template #default="{ row }">
             <el-button
-              v-if="canAmendOrder(row.status)"
+              v-if="canAmendOrder(row)"
               link
               type="primary"
               size="small"
@@ -815,7 +871,7 @@ const marketStats = computed(() => [
               {{ t('tradingMarket.btnAmendOrder') }}
             </el-button>
             <el-button
-              v-if="canCancelOrder(row.status)"
+              v-if="canCancelOrder(row)"
               link
               type="danger"
               size="small"
@@ -825,6 +881,18 @@ const marketStats = computed(() => [
             >
               {{ t('tradingMarket.btnCancelOrder') }}
             </el-button>
+            <!-- 他人挂单：明确说明为什么没有操作按钮，而不是留一片空白 -->
+            <span
+              v-if="!isOwnOrder(row)"
+              class="not-own-hint"
+              :data-testid="`not-own-${row.id}`"
+            >{{ t('tradingMarket.notOwnOrder') }}</span>
+            <!-- 本人挂单但状态已终结：说明为什么不能改/撤 -->
+            <span
+              v-else-if="!canCancelOrder(row)"
+              class="not-own-hint"
+              :data-testid="`order-final-${row.id}`"
+            >{{ t('tradingMarket.orderAlreadyFinal') }}</span>
           </template>
         </el-table-column>
       </el-table>
@@ -1040,6 +1108,12 @@ const marketStats = computed(() => [
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+}
+
+/* 「他人挂单」「已终结」：不可操作时的说明文字，不能留空白让用户以为加载失败 */
+.not-own-hint {
+  color: var(--pen-muted);
+  font-size: var(--fs-caption);
 }
 
 /* 撮合时钟提示：低干扰发丝线细条，仅说明「系统会自动出清」 */

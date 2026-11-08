@@ -363,6 +363,8 @@ export default {
     cancelOrderSuccess: '挂单已撤销，冻结资产已解冻',
     cancelOrderFailed: '撤单失败，请稍后重试',
     btnAmendOrder: '改单',
+    notOwnOrder: '他人挂单',
+    orderAlreadyFinal: '已终结',
     dialogAmend: '修改挂单',
     amendDirectionLocked: '改单仅支持改价/改量，买卖方向不可变更；如需换向请先撤单再重新挂单。',
     amendOrderSuccess: '挂单已修改，按新参数重新挂出',
@@ -428,6 +430,7 @@ export default {
     suggestBarRange: '{low}–{high} 碳币/吨（中值 {mid}）',
     suggestBarForecastDate: '预测日 {date}',
     suggestBarUnavailable: '暂无建议：历史成交数据不足，无法给出可靠区间',
+    suggestBarRejected: '该建议价已被平台限价拒绝（偏离近 30 日均价超出允许范围），请按错误提示中的可挂区间手动填写',
     // 行情走势折叠区（图表与推演沙盘，默认收起）
     trendSectionTitle: '行情走势',
     trendSectionMeta: '趋势与供需预测，按需展开',

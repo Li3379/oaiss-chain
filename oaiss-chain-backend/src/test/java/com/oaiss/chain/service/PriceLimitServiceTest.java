@@ -121,6 +121,36 @@ class PriceLimitServiceTest {
     }
 
     @Test
+    @DisplayName("偏离拒绝时给出可挂区间，用户不必自己算")
+    void deviationExceeded_reportsAllowedRange() {
+        stubAvg("100");
+
+        // 均价 100、允许 ±20% → 可挂 [80, 120]
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.validate(new BigDecimal("130"), NOW));
+        String msg = ex.getMessage();
+        assertTrue(msg.contains("80") && msg.contains("120"),
+                "错误信息须给出可挂区间 [80, 120]，实际: " + msg);
+        assertTrue(msg.contains("可挂单价区间"),
+                "区间须有明确说明，实际: " + msg);
+    }
+
+    @Test
+    @DisplayName("可挂区间与平台绝对限价取交集（不越出 [min, max]）")
+    void deviationExceeded_rangeRespectsAbsoluteBounds() {
+        // 均价 3、允许 ±20% → 理论 [2.4, 3.6]，全部落在绝对区间 [1, 500] 内
+        stubAvg("3");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.validate(new BigDecimal("43.75"), NOW));
+        String msg = ex.getMessage();
+        // 不得出现负数或越界值
+        assertFalse(msg.contains("-"), "可挂区间不得为负，实际: " + msg);
+        assertTrue(msg.contains("2.4") && msg.contains("3.6"),
+                "区间应为 [2.40, 3.60]，实际: " + msg);
+    }
+
+    @Test
     @DisplayName("偏离恰好等于阈值不拒绝（严格大于才算异常）")
     void deviationAtThreshold_passes() {
         stubAvg("100");

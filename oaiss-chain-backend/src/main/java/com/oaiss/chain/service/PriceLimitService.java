@@ -107,13 +107,27 @@ public class PriceLimitService {
                 .setScale(2, RoundingMode.HALF_UP);
 
         if (deviationPercent.compareTo(deviationLimit) > 0) {
+            // 直接给出可用区间：只说「偏离 337%」用户还得自己算能填多少，
+            // 而改完可能又撞上绝对区间，来回两次才成功。
+            BigDecimal ratio = deviationLimit.divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP);
+            BigDecimal lowerAllowed = avg.multiply(BigDecimal.ONE.subtract(ratio));
+            BigDecimal upperAllowed = avg.multiply(BigDecimal.ONE.add(ratio));
+            if (min != null && lowerAllowed.compareTo(min) < 0) {
+                lowerAllowed = min;
+            }
+            if (max != null && upperAllowed.compareTo(max) > 0) {
+                upperAllowed = max;
+            }
             throw new BusinessException(ErrorCode.PARAM_ERROR,
-                    String.format("单价 %s 碳币/吨 偏离近 %d 日均价 %s 达 %s%%，超过允许的 ±%s%%",
+                    String.format("单价 %s 碳币/吨 偏离近 %d 日均价 %s 达 %s%%，超过允许的 ±%s%%；"
+                                    + "当前可挂单价区间为 [%s, %s] 碳币/吨",
                             unitPrice.toPlainString(),
                             properties.getReferenceDays(),
                             avg.setScale(2, RoundingMode.HALF_UP).toPlainString(),
                             deviationPercent.toPlainString(),
-                            deviationLimit.toPlainString()));
+                            deviationLimit.toPlainString(),
+                            lowerAllowed.setScale(2, RoundingMode.HALF_UP).toPlainString(),
+                            upperAllowed.setScale(2, RoundingMode.HALF_UP).toPlainString()));
         }
     }
 

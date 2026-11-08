@@ -39,6 +39,14 @@ const props = defineProps<{
   forecastDate?: string | null
   /** 数据不足时后端给出的业务原因 */
   reason?: string | null
+  /**
+   * 该推荐价已被平台限价拒绝过。
+   *
+   * 推荐价来自 ML 预测，限价来自「近 30 日均价 ±20%」，两者不同源；
+   * 市场刚建立、均价极低时预测价可能远超偏离带，一键采用必然失败。
+   * 置真后禁用按钮并说明原因，不让用户反复点一个注定失败的入口。
+   */
+  rejected?: boolean
 }>()
 
 const emit = defineEmits<{ apply: [] }>()
@@ -65,7 +73,7 @@ const dateText = computed(() => {
 
 const onApply = () => {
   // 双保险：按钮已 disabled，这里再拦一次，避免程序化触发绕过
-  if (!available.value) return
+  if (!available.value || props.rejected) return
   emit('apply')
 }
 </script>
@@ -92,11 +100,12 @@ const onApply = () => {
     </div>
 
     <div class="suggest-bar__side">
-      <AiSourceBadge :source="source" :reason="reason" />
+      <AiSourceBadge :source="source" :reason="rejected ? t('tradingMarket.suggestBarRejected') : reason" />
       <el-button
         type="primary"
         size="small"
-        :disabled="!available"
+        :disabled="!available || rejected"
+        :title="rejected ? t('tradingMarket.suggestBarRejected') : undefined"
         data-testid="market-suggestion-apply"
         @click="onApply"
       >
