@@ -95,6 +95,21 @@ const resultValue = computed<number | null>(() => {
 /** 结果文本：直接 String(value)，不做任何二次格式化 */
 const resultText = computed(() => (resultValue.value === null ? t('derivation.pending') : String(resultValue.value)))
 
+/**
+ * 本模式依赖的输入是否齐备。
+ *
+ * 不齐时不再逐字段铺「待填写」——那会在一条链上连出四个「待填写」，用户看不出
+ * 到底缺什么、也不知道去哪里补。改为整行一句引导，指明回「本期实测」填写。
+ *
+ * `of` 模式恒为齐备：它有国标表 1 推荐值兜底，本来就不需要用户输入。
+ */
+const inputsMissing = computed(() => {
+  if (props.mode === 'of') return false
+  if (isNum(props.result)) return false
+  if (props.mode === 'ncv') return !isNum(props.ncvKjPerKg)
+  return !isNum(props.carbonPercent) || !isNum(props.ncvKjPerKg)
+})
+
 /** 摘要行：每模式一句人话，数字全部来自真实推导 */
 const summaryText = computed(() => {
   switch (props.mode) {
@@ -142,7 +157,15 @@ const standardText = computed(() => {
 
 <template>
   <div class="derivation-chain" :data-mode="mode" :data-fuel="fuelKey">
-    <div class="derivation-chain__row">
+    <!-- 输入缺失：整行一句引导，不再逐字段铺「待填写」 -->
+    <div
+      v-if="inputsMissing"
+      class="derivation-chain__empty"
+      :data-testid="`derivation-missing-${mode}`"
+    >
+      {{ t('derivation.needMeasured') }}
+    </div>
+    <div v-else class="derivation-chain__row">
       <span class="derivation-chain__text">{{ summaryText }}</span>
       <span class="derivation-chain__value">{{ resultText }}</span>
       <button
@@ -155,7 +178,11 @@ const standardText = computed(() => {
         {{ expanded ? '▾' : '▸' }} {{ toggleLabel }}
       </button>
     </div>
-    <div v-if="expanded" class="derivation-chain__detail" :data-testid="`derivation-detail-${mode}`">
+    <div
+      v-if="expanded && !inputsMissing"
+      class="derivation-chain__detail"
+      :data-testid="`derivation-detail-${mode}`"
+    >
       <p class="derivation-chain__formula">{{ formulaText }}</p>
       <p class="derivation-chain__standard">{{ standardText }}</p>
     </div>
@@ -177,6 +204,17 @@ const standardText = computed(() => {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 8px;
+}
+
+/* 输入缺失时的整行引导：比结果行更轻，因为它不是结论 */
+.derivation-chain__empty {
+  padding: 4px 8px;
+  border-left: 2px solid var(--pen-border);
+  border-radius: 0 6px 6px 0;
+  background: var(--pen-sunken);
+  color: var(--pen-muted);
+  font-size: var(--text-xs);
+  line-height: 1.6;
 }
 
 .derivation-chain__text {

@@ -2664,6 +2664,7 @@ export default {
       unavailable: 'Enterprise profile is temporarily unavailable',
       benchmarksTitle: 'Industry generation benchmarks (read-only)',
       benchmarksUnavailable: 'Benchmarks are temporarily unavailable',
+      benchmarksNeedUnitType: 'Select a unit type under quota parameters to see its benchmark (the I/II/III/IV values are not interchangeable).',
       benchmarkMissing: 'No benchmark recorded for this year',
       colUnitType: 'Unit type',
     },
@@ -2700,6 +2701,7 @@ export default {
     expand: 'Show formula',
     collapse: 'Hide formula',
     pending: 'Pending input',
+    needMeasured: 'Missing measured values: fill in this fuel type\u2019s carbon content and net calorific value under "Measured (this period)" above, and the result appears here automatically.',
     cc: {
       summary: 'Based on: carbon content {carbon}% × 10⁶ ÷ net calorific value {ncv} kJ/kg = {result} tC/TJ',
       formula: 'Carbon content per unit calorific value CC = elemental carbon C(%) × 10⁶ ÷ net calorific value NCV(kJ/kg)',

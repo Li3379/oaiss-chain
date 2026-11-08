@@ -186,9 +186,21 @@ const benchmarksUnavailable = ref(false)
 const BENCHMARK_YEARS = [2024, 2025, 2026] as const
 const BENCHMARK_UNIT_TYPES = ['I', 'II', 'III', 'IV'] as const
 
-/** 4 行（机组类型）× 3 列（年度）；缺失格为 null，由界面渲染「该年度基准值未录入」 */
-const benchmarkRows = computed(() =>
-  BENCHMARK_UNIT_TYPES.map((unitType) => ({
+/**
+ * 基准值行，按当前机组类型过滤。
+ *
+ * 已选机组类型时只给该机型一行——其余三个机型的数值与该企业无关，铺满四行
+ * 只会把用户真正要看的那一行埋在噪音里。未选时返回空数组，由界面提示
+ * 「先选机组类型」，而不是默认铺四行（曾经的表现是无条件全量渲染）。
+ *
+ * 缺失格为 null，由界面渲染「该年度基准值未录入」——这是数据缺失，
+ * 与「机型未选」是两回事，不合并。
+ */
+const benchmarkRows = computed(() => {
+  const selected = (formModel.unitType || '').trim()
+  if (!selected) return []
+  const visible = BENCHMARK_UNIT_TYPES.filter((unitType) => unitType === selected)
+  return visible.map((unitType) => ({
     unitType,
     cells: BENCHMARK_YEARS.map((year) => {
       const hit = benchmarks.value.find(
@@ -200,7 +212,12 @@ const benchmarkRows = computed(() =>
         unit: hit?.benchmarkUnit ?? '',
       }
     }),
-  })),
+  }))
+})
+
+/** 机组类型未选时，基准值区显示引导语而不是空表 */
+const benchmarkNeedsUnitType = computed(
+  () => !(formModel.unitType || '').trim() && !benchmarksUnavailable.value,
 )
 
 /** 机组类型标签（复用 `unitTypeOptions`，只读展示 `CarbonReport.unitType`） */
@@ -492,8 +509,18 @@ function syncEmissionData() {
 /** 存量口径原文（未标注时详情/表单要如实展示，不改写） */
 const rawMethodText = computed(() => (formModel.calculationMethod || '').trim())
 
-/** 口径是否未标注——未标注时附注原始内容，避免「看起来像国标」 */
-const showLegacyRaw = computed(() => isUnlabeledMethod(formModel.calculationMethod))
+/**
+ * 是否展示「存量报告口径原文」。
+ *
+ * 必须同时满足两个条件：
+ * 1. **编辑态**——创建态还没有任何落库口径，`calculationMethod` 为空是正常初始值，
+ *    不是「未标注」。曾因漏判这一点，新建弹窗底部出现「该报告创建于口径标识规范之前，
+ *    原始内容：无」，一个尚未创建的报告不可能创建于任何规范之前。
+ * 2. **口径未标注**——避免未标注的存量值看起来像国标。
+ */
+const showLegacyRaw = computed(
+  () => props.mode === 'edit' && isUnlabeledMethod(formModel.calculationMethod),
+)
 
 /** 用户点「重新生成」时强制用实测层覆盖已手改的 JSON */
 function regenerateEmissionData() {
@@ -1324,10 +1351,6 @@ defineExpose({
           </template>
 
           <div class="measured-layer" data-testid="measured-layer">
-            <p v-if="skippedRejectedText" class="prior-skipped" data-testid="prior-skipped-rejected">
-              {{ skippedRejectedText }}
-            </p>
-
             <div
               v-for="prefix in activeFuelPrefixes"
               :key="prefix"
@@ -1515,6 +1538,15 @@ defineExpose({
                 show-icon
                 :title="t('paramLayer.enterprise.benchmarksUnavailable')"
               />
+              <!-- 未选机组类型：三行无关机型的数值没有参考价值，改为引导选择 -->
+              <el-alert
+                v-else-if="benchmarkNeedsUnitType"
+                data-testid="benchmarks-need-unit-type"
+                type="info"
+                :closable="false"
+                show-icon
+                :title="t('paramLayer.enterprise.benchmarksNeedUnitType')"
+              />
               <table v-else class="benchmark-table" data-testid="benchmark-table">
                 <thead>
                   <tr>
@@ -1551,6 +1583,14 @@ defineExpose({
 
           <div class="prior-section" data-testid="prior-source-section">
             <p class="prior-hint">{{ t('priorSource.sectionHint') }}</p>
+
+            <!--
+              「已跳过被驳回的 X」必须留在这个组内：它讲的是「为什么没沿用上期」，
+              放在「本期实测」组会读成「本期实测被跳过」，且用户展开沿用组时反而看不到。
+            -->
+            <p v-if="skippedRejectedText" class="prior-skipped" data-testid="prior-skipped-rejected">
+              {{ skippedRejectedText }}
+            </p>
 
             <!-- 未找到：给出原因，不预填任何值，也不弹窗打断 -->
             <el-alert

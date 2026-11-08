@@ -99,13 +99,46 @@ describe('DerivationChain（专业推导链，只读）', () => {
     wrapper.unmount()
   })
 
-  it('输入缺失时显示「待填写」而不是编造数字', () => {
+  it('输入缺失时给整行回填引导，而不是逐字段铺「待填写」', () => {
     const wrapper = mountChain({ mode: 'cc' })
 
     expect(deriveCarbonContent(null, null)).toBeNull()
-    expect(wrapper.text()).toContain('待填写')
+    // 不再渲染结果行：一条链上连出四个「待填写」用户看不出缺什么
+    expect(wrapper.find('.derivation-chain__value').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('待填写')
+
+    const hint = wrapper.find('[data-testid="derivation-missing-cc"]')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toContain('本期实测')
     // 不得把 null 渲染成 0
-    expect(wrapper.find('.derivation-chain__value').text()).toBe('待填写')
+    expect(wrapper.text()).not.toMatch(/\b0\b/)
+    wrapper.unmount()
+  })
+
+  it('cc 模式只缺一项时仍按缺失处理（两个输入都是必需）', () => {
+    const onlyCarbon = mountChain({ mode: 'cc', carbonPercent: 58.2 })
+    expect(onlyCarbon.find('[data-testid="derivation-missing-cc"]').exists()).toBe(true)
+    onlyCarbon.unmount()
+
+    const onlyNcv = mountChain({ mode: 'cc', ncvKjPerKg: 20908 })
+    expect(onlyNcv.find('[data-testid="derivation-missing-cc"]').exists()).toBe(true)
+    onlyNcv.unmount()
+  })
+
+  it('of 模式从不需要用户输入（国标表 1 兜底），不显示缺失引导', () => {
+    const wrapper = mountChain({ mode: 'of', fuelKey: 'rawCoal' })
+    expect(wrapper.find('[data-testid="derivation-missing-of"]').exists()).toBe(false)
+    expect(wrapper.find('.derivation-chain__value').text()).toBe('0.98')
+    wrapper.unmount()
+  })
+
+  it('输入齐备后缺失引导消失，恢复正常结果行', async () => {
+    const wrapper = mountChain({ mode: 'cc' })
+    expect(wrapper.find('[data-testid="derivation-missing-cc"]').exists()).toBe(true)
+
+    await wrapper.setProps({ carbonPercent: 58.2, ncvKjPerKg: 20908 })
+    expect(wrapper.find('[data-testid="derivation-missing-cc"]').exists()).toBe(false)
+    expect(wrapper.find('.derivation-chain__value').text()).toBe('27.8362')
     wrapper.unmount()
   })
 

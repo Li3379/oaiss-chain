@@ -271,6 +271,7 @@ type ComponentVm = {
   benchmarks: Array<Record<string, unknown>>
   benchmarksUnavailable: boolean
   benchmarkRows: Array<{ unitType: string; cells: Array<{ year: number; value: number | null; unit: string }> }>
+  benchmarkNeedsUnitType: boolean
   BENCHMARK_YEARS: number[]
   unitTypeLabel: string
   // 系统预置
@@ -838,6 +839,17 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
       wrapper.unmount()
     })
 
+    it('跳过提示归属于「沿用上期」组，而不是「本期实测」组', async () => {
+      const wrapper = await openWithPeriod({ ...foundResponse, skippedRejectedPeriods: ['2025-Q4'] })
+
+      // 位置即语义：它解释的是「为什么没沿用上期」，放进实测组会被读成「实测被跳过」
+      const carriedOver = wrapper.find('[data-testid="layer-carriedOver"]')
+      const measured = wrapper.find('[data-testid="layer-measured"]')
+      expect(carriedOver.find('[data-testid="prior-skipped-rejected"]').exists()).toBe(true)
+      expect(measured.find('[data-testid="prior-skipped-rejected"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
     it('上期被驳回且无可用时渲染原因说明，且不预填任何值', async () => {
       const wrapper = await openWithPeriod({
         found: false,
@@ -1399,7 +1411,7 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
       benchmarkUnit: 'tCO2/MWh',
     })
 
-    it('4 行（I/II/III/IV）× 3 列（2024/2025/2026），数值取 benchmarkValue', async () => {
+    it('已选机组类型时只渲染该机型一行 × 3 列（2024/2025/2026）', async () => {
       vi.mocked(getIndustryBenchmarks).mockResolvedValueOnce([
         bench('I', 2024, 0.79),
         bench('I', 2025, 0.78),
@@ -1412,24 +1424,50 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
       const wrapper = mountForm()
       await flushPromises()
       const vm = vmOf(wrapper)
+      vm.formModel.unitType = 'I'
+      await flushPromises()
 
-      expect(vm.benchmarkRows).toHaveLength(4)
+      // 只显示选中机型：其余三类数值与该企业无关，铺满四行正是被修掉的信息噪音
+      expect(vm.benchmarkRows).toHaveLength(1)
+      expect(vm.benchmarkRows[0].unitType).toBe('I')
       expect(vm.BENCHMARK_YEARS).toEqual([2024, 2025, 2026])
-      for (const row of vm.benchmarkRows) {
-        expect(row.cells).toHaveLength(3)
-      }
-      // 表头 + 4 行
-      expect(wrapper.findAll('[data-testid="benchmark-table"] tbody tr')).toHaveLength(4)
+      expect(vm.benchmarkRows[0].cells).toHaveLength(3)
+      expect(wrapper.findAll('[data-testid="benchmark-table"] tbody tr')).toHaveLength(1)
       expect(wrapper.find('[data-testid="benchmark-row-I"]').text()).toContain('0.75')
+      expect(wrapper.find('[data-testid="benchmark-row-II"]').exists()).toBe(false)
       wrapper.unmount()
     })
 
-    it('某年某机组缺失时该格显示「该年度基准值未录入」，不是空白或 0', async () => {
+    it('未选机组类型时不铺四行，改显示引导语', async () => {
+      vi.mocked(getIndustryBenchmarks).mockResolvedValueOnce([
+        bench('I', 2024, 0.79),
+        bench('II', 2024, 0.85),
+        bench('III', 2024, 0.9),
+        bench('IV', 2024, 0.39),
+      ] as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.formModel.unitType).toBeFalsy()
+      expect(vm.benchmarkRows).toHaveLength(0)
+      expect(vm.benchmarkNeedsUnitType).toBe(true)
+      expect(wrapper.find('[data-testid="benchmark-table"]').exists()).toBe(false)
+      const hint = wrapper.find('[data-testid="benchmarks-need-unit-type"]')
+      expect(hint.exists()).toBe(true)
+      expect(hint.text()).toContain('机组类型')
+      wrapper.unmount()
+    })
+
+    it('某年缺失时该格显示「该年度基准值未录入」，不是空白或 0', async () => {
       vi.mocked(getIndustryBenchmarks).mockResolvedValueOnce([
         bench('I', 2026, 0.75),
       ] as never)
 
       const wrapper = mountForm()
+      await flushPromises()
+      vmOf(wrapper).formModel.unitType = 'I'
       await flushPromises()
 
       // I 机组 2024 缺失
@@ -1871,10 +1909,38 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
 
       const tag = wrapper.find('[data-testid="calc-method-tag"]')
       expect(tag.text()).toBe('未标注口径')
-      // 附注原文为「无」
+      wrapper.unmount()
+    })
+
+    it('创建态不渲染存量口径提示（尚未创建的报告不可能「创建于规范之前」）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      // 创建态 calculationMethod 为空是正常初始值，不是「未标注的存量值」
+      expect(wrapper.find('[data-testid="calc-method-raw"]').exists()).toBe(false)
+      expect(vmOf(wrapper).showLegacyRaw).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('编辑态口径未标注时才渲染存量原文（回归锚点）', async () => {
+      const wrapper = mountForm({
+        visible: true,
+        mode: 'edit',
+        reportId: 7,
+        initial: {
+          id: 7,
+          title: '存量报告',
+          accountingPeriod: '2024-Q4',
+          reportType: 1,
+          calculationMethod: '按老板要求估的',
+          emissionData: '{"scope1":[{"activity_data":10,"emission_factor":2}]}',
+        },
+      })
+      await flushPromises()
+
       const raw = wrapper.find('[data-testid="calc-method-raw"]')
       expect(raw.exists()).toBe(true)
-      expect(raw.text()).toContain('无')
+      expect(raw.text()).toContain('按老板要求估的')
       wrapper.unmount()
     })
 

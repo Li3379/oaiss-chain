@@ -998,6 +998,47 @@ class CarbonServiceTest {
         verify(carbonReportRepository, times(1)).save(any(CarbonReport.class));
     }
 
+    /**
+     * 量级门禁的<b>覆盖边界契约</b>（REQ-P-08 / D-06）。
+     *
+     * <p>2026-11-08 的 Phase 15 UAT 在实机填入 {@code rawCoalFc=999999999} 后报告创建成功，
+     * 当时被记为缺陷 G-15-7。复核后确认这是<b>已裁定的设计边界</b>，不是漏检：</p>
+     *
+     * <p>{@code TemplateFieldRegistry} 的窗口表刻意只覆盖十个 {@code Ncv} / {@code Cc} 列，
+     * 注释写明「{@code Fc} / 电量 / SF6 的单位错填不会造成 1000× 系统性偏差
+     * （且无可靠的国标量级锚点）」。消耗量没有国标量级锚点，任何窄窗口都会误杀真实数据。</p>
+     *
+     * <p>本用例把这条边界钉死：<b>消耗量越界放行</b>，而同一份载荷里的
+     * <b>发热量越界必须被拒</b>。若将来有人给 {@code Fc} 补了窗口，或反过来把
+     * {@code Ncv} 的窗口删了，这条会失败并迫使重新裁决 REQ-P-08。</p>
+     */
+    @Test
+    @DisplayName("量级边界契约：消耗量 Fc 越界放行（无国标锚点），同载荷的 Ncv 越界必须被拒")
+    void testMagnitudeBoundaryCoversNcvButNotFc() throws Exception {
+        // 消耗量 999999999 t 不在窗口表内——按 D-06 刻意放行
+        String fcOnly = "{\"scope1\":[],\"nationalStandardInputs\":"
+                + "{\"templateType\":\"POWGEN_25\",\"rawCoalFc\":999999999,\"rawCoalNcv\":20908}}";
+        reportRequest.setEmissionData(fcOnly);
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(objectMapper.readTree(fcOnly)).thenReturn(new ObjectMapper().readTree(fcOnly));
+        when(carbonReportRepository.save(any(CarbonReport.class))).thenReturn(testReport);
+
+        CarbonReportResponse accepted = carbonService.createReport(currentUser, reportRequest);
+        assertNotNull(accepted, "消耗量越界按已裁定边界放行，不应抛异常");
+
+        // 同一份数据的发热量越界则必须被拒——证明门禁本身在工作，上一条不是「校验整体失效」
+        String ncvOutOfRange = "{\"scope1\":[],\"nationalStandardInputs\":"
+                + "{\"templateType\":\"POWGEN_25\",\"rawCoalFc\":999999999,\"rawCoalNcv\":20.908}}";
+        reportRequest.setEmissionData(ncvOutOfRange);
+        when(objectMapper.readTree(ncvOutOfRange))
+                .thenReturn(new ObjectMapper().readTree(ncvOutOfRange));
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> carbonService.createReport(currentUser, reportRequest));
+        assertTrue(ex.getMessage().contains("原煤低位发热量"),
+                "Ncv 越界仍须被拒并定位到字段，实际: " + ex.getMessage());
+    }
+
     @Test
     @DisplayName("get report with enterprise and reviewer names resolved")
     void testGetReportWithEnterpriseAndReviewer() {

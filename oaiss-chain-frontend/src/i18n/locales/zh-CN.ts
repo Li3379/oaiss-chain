@@ -2663,6 +2663,7 @@ export default {
       unavailable: '企业档案暂不可用',
       benchmarksTitle: '行业发电基准值（只读）',
       benchmarksUnavailable: '基准值暂不可用',
+      benchmarksNeedUnitType: '先在「配额参数」里选择机组类型，再显示对应的行业基准值（I/II/III/IV 四类数值互不通用）。',
       benchmarkMissing: '该年度基准值未录入',
       colUnitType: '机组类型',
     },
@@ -2699,6 +2700,7 @@ export default {
     expand: '展开算式',
     collapse: '收起算式',
     pending: '待填写',
+    needMeasured: '还缺本期实测值：请回到上方「本期实测」组，填写该煤种的碳含量与低位发热量后，这里会自动算出结果。',
     cc: {
       summary: '依据：碳含量 {carbon}% × 10⁶ ÷ 低位发热量 {ncv} kJ/kg = {result} tC/TJ',
       formula: '单位热值含碳量 CC = 元素碳含量 C(%) × 10⁶ ÷ 低位发热量 NCV(kJ/kg)',
