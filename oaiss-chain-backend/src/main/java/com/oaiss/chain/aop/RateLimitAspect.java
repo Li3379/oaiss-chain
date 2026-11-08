@@ -44,6 +44,20 @@ public class RateLimitAspect {
 
     private static final String RATE_LIMIT_KEY_PREFIX = "rate_limit:";
 
+    /**
+     * Redis 熔断窗口（G-16-X2）。
+     *
+     * <p>限流是 Redis 故障时最典型的放大器：它在<b>每个</b>限流端点上先跑一次
+     * Lua 往返。超时从 10s 压到 2s 后，黑洞场景下验证码请求仍要 2.1s——
+     * 这 2.1s 就是本切面在等超时，而它每次都会重试。
+     *
+     * <p>降级语义沿用既有设计：限流检查失败时<b>放行</b>请求（原代码的
+     * catch 分支即如此）。Redis 不可用时宁可暂时不限流，也不能拖垮业务端点。
+     */
+    private static final long REDIS_BREAKER_MILLIS = 30_000;
+
+    private volatile long redisBrokenSince = 0L;
+
     private static final String LUA_INCR_EXPIRE = """
             local current = redis.call('incr', KEYS[1])
             if current == 1 then
@@ -66,11 +80,20 @@ public class RateLimitAspect {
         int period = annotation.period();
         int limit = annotation.limit();
 
+        // Redis 正在熔断窗口内：直接放行，不再付一次超时代价（G-16-X2）
+        if (isRedisBroken()) {
+            log.debug("Redis breaker open, skipping rate limit check for key: {}", key);
+            return joinPoint.proceed();
+        }
+        // 必须放在 try 之外——在 try 内 proceed() 抛出的业务异常会被下面的
+        // catch(Exception) 吞掉，那会把「业务校验失败」变成「静默成功」。
         try {
+
             // 浣跨敤Lua鑴氭湰鍘熷瓙鎿嶄綔锛氶€掑+璁剧疆杩囨湡
             DefaultRedisScript<Long> script = new DefaultRedisScript<>(LUA_INCR_EXPIRE, Long.class);
             Long currentCount = redisScriptTemplate.execute(script,
                     Collections.singletonList(key), String.valueOf(period));
+            markRedisHealthy();
 
             // 妫€鏌ユ槸鍚﹁秴杩囬檺鍒?
             if (currentCount != null && currentCount > limit) {
@@ -83,12 +106,28 @@ public class RateLimitAspect {
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            log.error("Rate limit check failed for key: {}", key, e);
+            markRedisBroken();
+            log.error("Rate limit check failed for key: {} (breaker opened for {}s)", key, REDIS_BREAKER_MILLIS / 1000, e);
             // 闄愭祦妫€鏌ュけ璐ユ椂涓嶉樆姝㈣姹傦紙闄嶇骇澶勭悊锛?
         }
 
         // 鎵ц鍘熸柟娉?
         return joinPoint.proceed();
+    }
+
+    /** Redis 是否处于熔断窗口内。 */
+    private boolean isRedisBroken() {
+        long since = redisBrokenSince;
+        return since != 0L && System.currentTimeMillis() - since < REDIS_BREAKER_MILLIS;
+    }
+
+    /** 熔断窗口过后放行的真实调用成功了：清标记，恢复正常限流。 */
+    private void markRedisHealthy() {
+        redisBrokenSince = 0L;
+    }
+
+    private void markRedisBroken() {
+        redisBrokenSince = System.currentTimeMillis();
     }
 
     /**

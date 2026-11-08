@@ -40,7 +40,10 @@ spring:
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD}
       database: ${REDIS_DATABASE:0}
-      timeout: ${REDIS_TIMEOUT_MS:10000}
+      # G-16-X2：Redis 故障时必须快速失败，不要退回 10s——一次请求含两次往返，
+      # 10s 会拖成 20s 级挂起，前端 15s 超时先触发，用户只看到「无响应」。
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT_MS:2000}
+      timeout: ${REDIS_TIMEOUT_MS:2000}
 
 jwt:
   secret: ${JWT_SECRET}

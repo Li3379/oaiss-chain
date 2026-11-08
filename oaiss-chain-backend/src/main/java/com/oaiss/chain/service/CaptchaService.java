@@ -36,11 +36,26 @@ public class CaptchaService {
     private static final String CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final long EXPIRE_SECONDS = 300; // 5分钟
 
+    /**
+     * Redis 熔断窗口（G-16-X2）。
+     *
+     * <p>单靠 {@code spring.data.redis.timeout} 不够：一次验证码请求会经过
+     * {@code @RateLimit} 的 Lua 与本次 SET 两次往返，各自计满超时后叠加。
+     * 实测把超时从 10s 降到 2s，黑洞场景下仍要 4～6.6s。
+     *
+     * <p>熔断的意义：Redis 明显不可用时，后续请求直接走本地存储，
+     * 把「每次请求都等满超时」压成「每个窗口只等一次」。
+     */
+    private static final long REDIS_BREAKER_MILLIS = 30_000;
+
     @Autowired(required = false)
     private StringRedisTemplate redisTemplate;
 
     private final ConcurrentHashMap<String, CaptchaEntry> captchaStore = new ConcurrentHashMap<>();
     private final Random random = new SecureRandom();
+
+    /** Redis 最近一次失败的时刻；{@code 0} 表示从未失败或已恢复。 */
+    private volatile long redisBrokenSince = 0L;
 
     public CaptchaService() {
         this.redisTemplate = null;
@@ -58,10 +73,12 @@ public class CaptchaService {
         String code = generateCode();
         String imageBase64 = generateImage(code);
 
-        if (redisTemplate != null) {
+        if (redisTemplate != null && !isRedisBroken()) {
             try {
                 redisTemplate.opsForValue().set("captcha:" + captchaKey, code, EXPIRE_SECONDS, TimeUnit.SECONDS);
+                markRedisHealthy();
             } catch (Exception e) {
+                markRedisBroken();
                 log.warn("Redis unavailable for storing captcha, fallback to local: {}", e.getMessage());
                 captchaStore.put(captchaKey, new CaptchaEntry(code, System.currentTimeMillis()));
             }
@@ -87,14 +104,16 @@ public class CaptchaService {
         }
 
         String expectedCode = null;
-        if (redisTemplate != null) {
+        if (redisTemplate != null && !isRedisBroken()) {
             try {
                 String redisKey = "captcha:" + captchaKey;
                 expectedCode = redisTemplate.opsForValue().get(redisKey);
                 if (expectedCode != null) {
                     redisTemplate.delete(redisKey);
                 }
+                markRedisHealthy();
             } catch (Exception e) {
+                markRedisBroken();
                 log.warn("Redis unavailable for verifying captcha, fallback to local: {}", e.getMessage());
             }
         }
@@ -170,6 +189,26 @@ public class CaptchaService {
     }
 
     // ==================== 私有方法 ====================
+
+    /**
+     * Redis 是否处于熔断窗口内。
+     *
+     * <p>窗口过期后自动放行一次真实调用（半开）：成功由 {@link #markRedisHealthy()}
+     * 清除标记，失败由 {@link #markRedisBroken()} 重新计时，因此不需要额外的状态机。
+     */
+    private boolean isRedisBroken() {
+        long since = redisBrokenSince;
+        return since != 0L && System.currentTimeMillis() - since < REDIS_BREAKER_MILLIS;
+    }
+
+    private void markRedisBroken() {
+        redisBrokenSince = System.currentTimeMillis();
+    }
+
+    /** 熔断窗口过后放行的一次调用成功了：清掉标记，恢复正常路径。 */
+    private void markRedisHealthy() {
+        redisBrokenSince = 0L;
+    }
 
     private String generateKey() {
         return "CAP_" + System.currentTimeMillis() + "_" + random.nextInt(10000);

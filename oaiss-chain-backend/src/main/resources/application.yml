@@ -49,18 +49,20 @@ spring:
       max-request-size: 55MB
 
   # Redis Configuration
+  #
+  # 超时口径（G-16-X2）：Redis 不可用时必须快速失败，不能阻塞请求线程。
+  # connect-timeout 覆盖建连，timeout 覆盖命令读写；两者 Boot 默认值均为 10s，
+  # 叠上 @RateLimit 与业务操作两次往返会把一次请求拖到 8s 以上。
+  # 注：此处原有一段 lettuce.pool 配置，但 pom 未引入 commons-pool2，
+  # 该段从未生效（Boot 静默忽略），已移除以免误以为有池保护。
   data:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
       database: 0
-      timeout: 10000
-      lettuce:
-        pool:
-          max-active: 8
-          max-idle: 8
-          min-idle: 0
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT_MS:2000}
+      timeout: ${REDIS_TIMEOUT_MS:2000}
 
   # Flyway Configuration
   flyway:
