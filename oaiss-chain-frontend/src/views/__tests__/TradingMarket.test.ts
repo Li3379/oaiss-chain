@@ -295,6 +295,11 @@ describe('TradingMarket.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     setActivePinia(createPinia())
+    // 挂单归属校验（6dcc21e，13-03）：canCancelOrder / canAmendOrder 现在收整行
+    // order 而非 status，并叠加 isOwnOrder(row) = row.userId === appStore.userId。
+    // store 的 userId 初始为 null，不预置就会把所有挂单判成「他人订单」，
+    // 撤单/改单入口全不渲染。这里与 fixture 的 userId: 7 对齐。
+    useAppStore().userId = 7
     // composable 是模块级单例，用例之间必须清空，否则状态串场
     useCertificateStatus().resetAdmission()
 
@@ -312,9 +317,6 @@ describe('TradingMarket.vue', () => {
       createdAt: '2026-01-01T00:00:00',
       updatedAt: '2026-01-01T00:00:00',
     }] as never)
-    // 当前登录用户 = fixture 里的挂单归属人（userId: 7）。
-    // 「全部挂单」标签会列出所有企业的单，操作列按归属渲染，因此必须显式设 userId。
-    useAppStore().userId = 7
     vi.mocked(getAuctionOrders).mockResolvedValue(pageOf(orderRows) as never)
     vi.mocked(getMyOrders).mockResolvedValue(pageOf(myOrderRows) as never)
     vi.mocked(getMatchResults).mockResolvedValue(pageOf(matchingRows) as never)
