@@ -12,6 +12,7 @@ import com.oaiss.chain.exception.CarbonException;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.service.CarbonService;
 import com.oaiss.chain.service.CarbonTemplateService;
+import com.oaiss.chain.service.IndustryBenchmarkService;
 import com.oaiss.chain.service.PowerGenerationFormulaService;
 import com.oaiss.chain.service.PowerGridFormulaService;
 import org.junit.jupiter.api.DisplayName;
@@ -71,6 +72,16 @@ class CarbonTemplateControllerTest {
 
     @MockBean
     private CarbonTemplateService carbonTemplateService;
+
+    /**
+     * Phase 15（15-03）给 {@code CarbonController} 增加了第 5 个构造参数
+     * {@code IndustryBenchmarkService}（服务企业填报侧的只读基准值查询，REQ-P-02）。
+     * {@code @WebMvcTest} 只装配 Controller 切片，容器里没有该 Bean 的自动实现，
+     * 缺这一个 {@code @MockBean} 会让整个 ApplicationContext 启动失败——
+     * 本类 6 个用例全部报 {@code No qualifying bean}，而不是某个断言失败。
+     */
+    @MockBean
+    private IndustryBenchmarkService industryBenchmarkService;
 
     @MockBean
     private JwtTokenProvider jwtTokenProvider;
