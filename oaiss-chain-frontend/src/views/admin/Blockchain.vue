@@ -1,9 +1,15 @@
 <script setup lang="ts">
 /**
  * ==============================================================================
- * 【页面模块】：企业端 - 超级账本（Hyperledger Fabric）区块链浏览器 (Blockchain Explorer)
+ * 【页面模块】：超级账本（Hyperledger Fabric）区块链浏览器 (Blockchain Explorer)
  * 【路由地址】：/enterprise/blockchain/browser
- * 【访问权限】：ROLE_ENTERPRISE / ROLE_ADMIN / ROLE_THIRD_PARTY
+ * 【访问权限】：ADMIN / THIRD_PARTY（`meta.roles = [ROLE.ADMIN, ROLE.THIRD_PARTY]`）
+ * 【文件归属】：`views/admin/`（Phase 16 / D-16-06）。本页从来不是企业端页面——企业看
+ *   不到全链账本细节，只有管理员与监管方需要溯源。放在 `views/enterprise/` 是历史遗留，
+ *   移到 `views/admin/` 后与同样面向 ADMIN 的 `ChainOps.vue` 同目录，更易被找到。
+ *   路由路径保留 `enterprise` 前缀是历史包袱——改路径会让管理员书签与 6 处 e2e 硬编码
+ *   （`BlockchainExplorerPage` fixture、`blockchain-flow.spec.ts` 等）全部失效，收益仅为语义
+ *   美观（Phase 16 D-16-06 显式一次门决策：选择「不动」）。语义错位在此登记，不通过改 URL 修补。
  * 【界面可见功能】：
  *   1. 底层 Fabric 网络拓扑状态卡片：通道名称、节点数、排序节点、运行模式
  *   2. 最新区块列表：区块号、数据哈希、前序哈希、交易数量与出块时间

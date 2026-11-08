@@ -706,8 +706,9 @@ onBeforeUnmount(() => {
     <!-- ============ 次要区：经营数据（原「数据大屏」内容，一张未删） ============ -->
     <div class="secondary-head">
       <h2 class="secondary-title">{{ t('workbench.secondaryTitle') }}</h2>
-      <!-- 市场预测入口保留（原先挂在已移除的晨报面板上，不是新功能） -->
-      <router-link to="/enterprise/market-prediction" class="pen-action-link">
+      <!-- 市场预测入口：16-04 / D-16-05 起预测页并入交易页，此处直接指向落点，
+           不再绕道已降级为 redirect 的 /enterprise/market-prediction。 -->
+      <router-link to="/enterprise/trading/market" class="pen-action-link">
         <el-icon><TrendCharts /></el-icon>
         <span>{{ t('companyDashboard.btnMarketTerminal') }}</span>
       </router-link>

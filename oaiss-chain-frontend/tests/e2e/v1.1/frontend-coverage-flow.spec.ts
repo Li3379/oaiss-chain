@@ -162,13 +162,14 @@ test.describe('Frontend Coverage Flow', () => {
       expect(count).toBeGreaterThan(0)
     })
 
-    test('market prediction page loads (v1.1 feature)', async ({ page }) => {
+    test('legacy market prediction path redirects to trading market (v1.1 feature)', async ({ page }) => {
       await loginViaApi(page, TEST_USERS.enterprise.username, TEST_USERS.enterprise.password)
+      // 16-04 / D-16-05：预测页已删除，能力并入交易页。这里覆盖的是「旧深链不 404」，
+      // 落点页本身由本文件其它用例覆盖。
       await page.goto('/enterprise/market-prediction')
       await page.waitForLoadState('networkidle')
 
-      // Page should load without errors
-      await expect(page).not.toHaveURL(/error|500/)
+      await expect(page).toHaveURL(/\/enterprise\/trading\/market/)
     })
 
     // 15-05 / D-15-13：计算器页面已删除，旧路径降级为到填报页的纯重定向。

@@ -15,11 +15,8 @@ describe('Lazy Loading Strategy', () => {
     expect(lazyPages).toContain('DataStatistics')
   })
 
-  it('MarketPrediction should use IntersectionObserver', () => {
-    const lazyPages = ['MarketPrediction']
-    expect(lazyPages).toContain('MarketPrediction')
-  })
-
+  // 16-04 / D-16-05：MarketPrediction.vue 已删除（图表迁入 TradingMarket 的折叠区）。
+  // 这条占位断言随页面一起移除——留着名字会让下一位读者去找一个不存在的文件。
   it('lazy loading rootMargin should be 200px', () => {
     const ROOT_MARGIN = '200px'
     expect(ROOT_MARGIN).toBe('200px')

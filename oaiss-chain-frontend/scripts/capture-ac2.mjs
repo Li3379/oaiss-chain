@@ -29,7 +29,8 @@ const PAGES = [
   ['/enterprise/carbon-coin/account', '12 碳币账户', 'ENT'],
   ['/enterprise/credit/score', '13 信誉评分', 'ENT'],
   ['/enterprise/blockchain/browser', '14 区块链浏览器', 'ENT'],
-  ['/enterprise/market-prediction', '15 AI市场预测', 'ENT'],
+  // 16-04 / D-16-05：预测页已删除，截图落点是交易页（旧路径纯 redirect）。
+  ['/enterprise/market-prediction', '15 市场预测（已并入交易页·重定向）', 'ENT'],
   ['/enterprise/enterprise-inference', '16 AI企业推理', 'ENT'],
   ['/enterprise/info', '17 企业信息', 'ENT'],
   ['/enterprise/user/profile', '18 个人中心', 'ENT'],

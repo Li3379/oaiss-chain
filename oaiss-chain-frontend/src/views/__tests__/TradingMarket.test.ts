@@ -1060,7 +1060,7 @@ describe('TradingMarket.vue', () => {
     expect(templateBlock).not.toContain('market-order-suggestion')
   })
 
-  it('TradingMarket.vue 与 MarketSuggestionBar.vue 源码中不存在已废弃的写死参考价', async () => {
+  it('TradingMarket.vue / MarketSuggestionBar.vue / MarketTrendSection.vue 源码中不存在已废弃的写死指标', async () => {
     const { readFileSync } = await import('node:fs')
     const { dirname, join } = await import('node:path')
     const { fileURLToPath } = await import('node:url')
@@ -1070,15 +1070,23 @@ describe('TradingMarket.vue', () => {
     // 断言将恒假（自失效），因此不得写成一整串。
     const deprecated = '58' + '.20'
     const deprecatedShort = '58' + '.2'
+    // D-16-05 迁入的图表/统计组件同样是「写死指标」的落点：Spot 参考价、
+    // 拟合优度 R²=91.2、算法架构「Prophet + XGBoost」曾在该页写死。
+    // 删除 MarketPrediction.vue 后，这三条保护必须由接收方继续承担。
+    const deprecatedR2 = '91' + '.2'
+    const deprecatedArch = 'XGBoost'
 
     const files = [
       join(here, '../enterprise/TradingMarket.vue'),
       join(here, '../../components/MarketSuggestionBar.vue'),
+      join(here, '../../components/MarketTrendSection.vue'),
     ]
     for (const file of files) {
       const src = readFileSync(file, 'utf8')
       expect(src).not.toContain(deprecated)
       expect(src).not.toContain(deprecatedShort)
+      expect(src).not.toContain(deprecatedR2)
+      expect(src).not.toContain(deprecatedArch)
     }
 
     // `aiReferencePrice` 的初值必须是空串，不得是数字字面量

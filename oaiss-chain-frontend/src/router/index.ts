@@ -87,10 +87,13 @@ const routes: RouteRecordRaw[] = [
       },
       {
         // 区块浏览器归属监管与管理员：含区块列表、块内交易、MSP、背书节点等溯源信息。
-        // 组件文件保留在 views/enterprise/Blockchain.vue 原地，仅调整可见角色。
+        // 组件文件位于 views/admin/Blockchain.vue（Phase 16 / D-16-06：企业端目录不该存放
+        // 非企业页面）。**路径刻意保留 `enterprise/` 前缀不改**——改路径会让管理员书签、
+        // `BlockchainExplorerPage` fixture 与 blockchain-flow 等 6 处 e2e 硬编码同时失效，
+        // 收益仅为语义美观。这是显式一次门决策，已被 enterpriseIaRoutes.test.ts 断言锁定。
         path: 'enterprise/blockchain/browser',
         name: 'EnterpriseBlockchain',
-        component: () => import('../views/enterprise/Blockchain.vue'),
+        component: () => import('../views/admin/Blockchain.vue'),
         meta: { title: '区块链浏览器', roles: [ROLE.ADMIN, ROLE.THIRD_PARTY] },
       },
       {
@@ -118,10 +121,13 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '个人中心', roles: [ROLE.ENTERPRISE] },
       },
       {
+        // 16-04 / D-16-05：市场预测页已删除，能力并入交易页（建议价提示条 MarketSuggestionBar
+        // + 行情走势折叠区 MarketTrendSection）。这里保留**纯重定向**（无 name / 无 component /
+        // 无 meta）：历史深链与外部引用不会 404，但没有任何代码能 `router.push({ name })`
+        // 到这里——带 name 会让「按名字跳转」继续编译通过而语义已不存在。
+        // 不带 meta.roles 亦刻意为之一：重定向本身不需要授权，落点页面自己校验。
         path: 'enterprise/market-prediction',
-        name: 'EnterpriseMarketPrediction',
-        component: () => import('../views/enterprise/MarketPrediction.vue'),
-        meta: { title: 'AI市场预测', roles: [ROLE.ENTERPRISE] },
+        redirect: '/enterprise/trading/market',
       },
       {
         // 15-05 / D-15-13：计算器页面已删除，其表单能力并入填报弹窗的「精确核算」组。

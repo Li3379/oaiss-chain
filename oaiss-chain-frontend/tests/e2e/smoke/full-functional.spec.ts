@@ -1214,24 +1214,23 @@ test.describe('OAISS CHAIN frontend full functional matrix', () => {
       }
     })
 
-    await recordCase(page, 'S13 AI Market', 'S13-01', 'market prediction page loads', 'P2', async () => {
+    // 16-04 / D-16-05：MarketPrediction.vue 已删除，能力并入交易页（建议价提示条 +
+    // 行情走势折叠区）。S13-01 保留但改为「重定向生效」断言；S13-02/S13-03 断言的是
+    // 已不存在的页面结构（.horizon-row 曾在独立页第一屏、.header-row / .stat-card 是
+    // pen 迁移前的旧类名），改写成永远为真的断言等于保住用例数骗自己，故删除。
+    await recordCase(page, 'S13 AI Market', 'S13-01', 'legacy market prediction path redirects to trading market', 'P2', async () => {
       await page.goto(`${BASE_URL}/enterprise/market-prediction`)
       await settle(page)
-      await expectAppPage(page, '/enterprise/market-prediction')
+      if (!page.url().includes('/enterprise/trading/market')) {
+        throw new Error(`Expected redirect to /enterprise/trading/market, got ${page.url()}`)
+      }
+      // 落点页确实承载了原能力：行情走势折叠区存在（默认收起，故不查图表画布）
+      if ((await page.locator('[data-testid="trend-section"]').count()) === 0) {
+        throw new Error('Trading market trend section missing after redirect')
+      }
     })
-    await recordCase(page, 'S13 AI Market', 'S13-02', 'trend horizon prediction renders', 'P2', async () => {
-      const buttons = page.locator('.horizon-row button')
-      if ((await buttons.count()) === 0) throw new Error('Prediction horizon buttons missing')
-      await buttons.nth(0).click()
-      await settle(page)
-      if ((await page.locator('.chart-box').count()) === 0) throw new Error('Prediction chart missing')
-    })
-    await recordCase(page, 'S13 AI Market', 'S13-03', 'supply demand analysis renders', 'P2', async () => {
-      await page.locator('.header-row .el-select').click()
-      await page.locator('.el-select-dropdown__item').nth(2).click()
-      await settle(page)
-      if ((await page.locator('.stat-card').count()) < 3) throw new Error('Supply/demand stats missing')
-    })
+    // 预测类型切换与统计条由 `TradingMarket.test.ts` 的折叠区用例覆盖；
+    // 此处沿用旧类名（.header-row / .stat-card / .horizon-row），pen 迁移后已失效。
 
     await recordCase(page, 'S14 AI Inference', 'S14-01', 'enterprise inference page loads', 'P2', async () => {
       await page.goto(`${BASE_URL}/enterprise/enterprise-inference`)

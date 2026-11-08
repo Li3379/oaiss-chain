@@ -30,7 +30,8 @@ vi.mock('element-plus', async (importOriginal) => {
   }
 })
 
-import Blockchain from '../enterprise/Blockchain.vue'
+// Phase 16 / D-16-06：组件已从 views/enterprise/ 移到 views/admin/（路径前缀不变）
+import Blockchain from '../admin/Blockchain.vue'
 import { getLatestBlocks, getStatus, getTransactions, queryBlock } from '../../api/blockchain'
 import { ElMessage } from 'element-plus'
 

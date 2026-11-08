@@ -109,7 +109,9 @@ test('bug stats probe', async ({ page, request }) => {
       if (msg.type() === 'error') consoleErrors.push(msg.text())
     }
     page.on('console', onConsole as never)
-    await page.goto(`${BASE_URL}/enterprise/market-prediction`)
+    // 16-04 / D-16-05：预测页已删除，图表能力并入交易页的行情走势折叠区。
+    // 本探针只做诊断输出（不断言页面结构），改指落点页即可继续捕获 console 错误。
+    await page.goto(`${BASE_URL}/enterprise/trading/market`)
     await settle(page)
     await page.waitForTimeout(1500)
     const hasNullMapError = consoleErrors.some(e => e.includes('reading') && e.includes('map'))

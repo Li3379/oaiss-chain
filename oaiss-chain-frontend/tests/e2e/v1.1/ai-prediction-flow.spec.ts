@@ -1,7 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { TEST_USERS, loginViaApi } from '../fixtures/auth'
 import { isMlServiceAvailable } from '../fixtures/test-env'
-import { MarketPredictionPage } from '../fixtures/page-objects/MarketPredictionPage'
 
 import type { APIRequestContext } from '@playwright/test'
 
@@ -207,51 +206,21 @@ test.describe('AI Prediction Flow', () => {
 
   // ─── REQ-04: Market Prediction Frontend ───────────────────────────────────
 
+  // 16-04 / D-16-05：MarketPrediction.vue 已删除，能力并入交易页（建议价提示条 +
+  // 行情走势折叠区）。原先此处的四条用例（访问页 / 图表 / 统计行 / 周期选择器）
+  // 断言的都是已不存在的页面，删掉它们的同时保留一条更有价值的断言：
+  // 旧深链**重定向生效**，落点真的渲染出图表折叠区。
   test.describe('Market Prediction Frontend (REQ-04)', () => {
-    test('enterprise user can access market prediction page', async ({ page }) => {
+    test('legacy market prediction deep link redirects to trading market page', async ({ page }) => {
       await loginViaApi(page, TEST_USERS.enterprise.username, TEST_USERS.enterprise.password)
-      const marketPage = new MarketPredictionPage(page)
+      await page.goto('/enterprise/market-prediction')
+      await page.waitForLoadState('networkidle')
 
-      await marketPage.goto()
-      await marketPage.expectLoaded()
-    })
+      // 纯 redirect 生效：URL 落到交易页，不再停留在旧路径
+      await expect(page).toHaveURL(/\/enterprise\/trading\/market/)
 
-    test('market prediction page displays chart', async ({ page }) => {
-      test.skip(!await isMlServiceAvailable(), 'ML service not available')
-
-      await loginViaApi(page, TEST_USERS.enterprise.username, TEST_USERS.enterprise.password)
-      const marketPage = new MarketPredictionPage(page)
-
-      await marketPage.goto()
-      await marketPage.expectChartVisible()
-    })
-
-    test('market prediction page displays stats row', async ({ page }) => {
-      test.skip(!await isMlServiceAvailable(), 'ML service not available')
-
-      await loginViaApi(page, TEST_USERS.enterprise.username, TEST_USERS.enterprise.password)
-      const marketPage = new MarketPredictionPage(page)
-
-      await marketPage.goto()
-      await marketPage.expectStatsRow()
-
-      const count = await marketPage.getStatCardCount()
-      expect(count).toBeGreaterThanOrEqual(3)
-    })
-
-    test('user can interact with horizon selector', async ({ page }) => {
-      test.skip(!await isMlServiceAvailable(), 'ML service not available')
-
-      await loginViaApi(page, TEST_USERS.enterprise.username, TEST_USERS.enterprise.password)
-      const marketPage = new MarketPredictionPage(page)
-
-      await marketPage.goto()
-      await marketPage.expectHorizonSelector()
-      await marketPage.selectHorizon(90)
-
-      // Wait for API call and chart re-render
-      await page.waitForTimeout(2000)
-      await marketPage.expectChartVisible()
+      // 落点页确实承载了原能力：行情走势折叠区存在（未展开，故不查图表画布）
+      await expect(page.locator('[data-testid="trend-section"]').first()).toBeVisible()
     })
   })
 
@@ -345,8 +314,9 @@ test.describe('AI Prediction Flow', () => {
 
   test.describe('Permission Checks', () => {
     test('unauthenticated user cannot access market prediction', async ({ page }) => {
-      const marketPage = new MarketPredictionPage(page)
-      await marketPage.goto()
+      // 16-04 / D-16-05：旧路径现在是纯 redirect（无 meta.roles —— 重定向本身不需要授权，
+      // 落点页自己校验）。未登录时守卫先拦，最终落在 /login 而不是交易页。
+      await page.goto('/enterprise/market-prediction')
 
       // Should redirect to login
       await expect(page).toHaveURL(/\/login/)
