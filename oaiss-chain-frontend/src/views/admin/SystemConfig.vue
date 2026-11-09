@@ -5,7 +5,7 @@
  * 【路由地址】：/admin/system/config
  * 【访问权限】：ROLE_ADMIN (系统管理员)
  * 【界面可见功能】：
- *   1. 系统运行配置表格：展示系统名称、区块链连通状态、最大上传限制、会话超时
+ *   1. 系统运行配置表格：展示区块链集成开关、最大上传限制、验证码开关（全部读自后端真实配置）
  *   2. 参数检索过滤栏：支持按参数名称或说明快速搜索
  *   3. 配置参数只读安全视图与规则释义（PageHint）
  * 【对应后端 Controller & API】：
@@ -17,7 +17,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, CircleClose, Setting, Tickets } from '@element-plus/icons-vue'
+import { CircleCheck, CircleClose, Tickets } from '@element-plus/icons-vue'
 import { getConfig } from '../../api/admin'
 import type { AdminConfigResponse } from '../../types'
 import PageHeader from '../../components/pen/PageHeader.vue'
@@ -54,11 +54,8 @@ function normalizeValue(value: unknown) {
 
 function buildRows(config: Partial<AdminConfigResponse>): ConfigRow[] {
   const mapping: Array<{ key: string; name: string; description: string }> = [
-    { key: 'systemName', name: 'systemName', description: t('systemConfig.descSystemName') },
     { key: 'enableBlockChain', name: 'enableBlockChain', description: t('systemConfig.descEnableBlockchain') },
     { key: 'maxUploadSize', name: 'maxUploadSize', description: t('systemConfig.descMaxUploadSize') },
-    { key: 'sessionTimeout', name: 'sessionTimeout', description: t('systemConfig.descSessionTimeout') },
-    { key: 'version', name: 'version', description: t('systemConfig.descVersion') },
     { key: 'enableCaptcha', name: 'enableCaptcha', description: t('systemConfig.descEnableCaptcha') },
   ]
 
@@ -96,7 +93,6 @@ const overviewStats = computed(() => {
   const rows = configList.value
   const enabled = rows.filter((row) => row.value === 'true').length
   const disabled = rows.filter((row) => row.value === 'false').length
-  const version = rows.find((row) => row.name === 'version')?.value ?? '-'
 
   return [
     {
@@ -122,14 +118,6 @@ const overviewStats = computed(() => {
       delta: t('systemConfig.statDisabledHint'),
       tone: disabled > 0 ? ('neg' as const) : ('neu' as const),
       icon: CircleClose,
-    },
-    {
-      label: t('systemConfig.statVersion'),
-      value: version,
-      unit: '',
-      delta: t('systemConfig.statVersionHint'),
-      tone: 'neu' as const,
-      icon: Setting,
     },
   ]
 })

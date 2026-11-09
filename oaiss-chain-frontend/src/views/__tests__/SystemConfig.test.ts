@@ -14,10 +14,7 @@ vi.mock('vue-i18n', () => ({
 
 vi.mock('../../api/admin', () => ({
   getConfig: vi.fn(() => Promise.resolve({
-    systemName: 'OAISS CHAIN',
-    version: '1.0.0',
-    maxUploadSize: '10MB',
-    sessionTimeout: 3600,
+    maxUploadSize: '50MB',
     enableCaptcha: true,
     enableBlockChain: false,
   })),
@@ -107,7 +104,7 @@ describe('SystemConfig.vue', () => {
 
     expect(wrapper.find('.config-page').exists()).toBe(true)
     expect(getConfig).toHaveBeenCalled()
-    expect((wrapper.vm as unknown as { configList: Array<{ id: string }> }).configList).toHaveLength(6)
+    expect((wrapper.vm as unknown as { configList: Array<{ id: string }> }).configList).toHaveLength(3)
     wrapper.unmount()
   })
 
@@ -119,7 +116,7 @@ describe('SystemConfig.vue', () => {
       expect.arrayContaining([
         expect.objectContaining({ id: 'enableCaptcha', value: 'true' }),
         expect.objectContaining({ id: 'enableBlockChain', value: 'false' }),
-        expect.objectContaining({ id: 'sessionTimeout', value: '3600' }),
+        expect.objectContaining({ id: 'maxUploadSize', value: '50MB' }),
       ]),
     )
     wrapper.unmount()
@@ -135,12 +132,12 @@ describe('SystemConfig.vue', () => {
       onQuery: () => void
     }
 
-    vm.searchForm.name = 'version'
+    vm.searchForm.name = 'maxUploadSize'
     vm.onQuery()
     await flushPromises()
 
     expect(vm.filteredData).toEqual([
-      expect.objectContaining({ id: 'version' }),
+      expect.objectContaining({ id: 'maxUploadSize' }),
     ])
     wrapper.unmount()
   })

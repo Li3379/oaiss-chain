@@ -30,10 +30,7 @@ export interface AdminDashboardResponse {
 }
 
 export interface AdminConfigResponse {
-  systemName: string
-  version: string
   maxUploadSize: string
-  sessionTimeout: number
   enableCaptcha: boolean
   enableBlockChain: boolean
   [key: string]: string | number | boolean
