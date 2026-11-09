@@ -23,6 +23,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -60,6 +61,22 @@ public class AdminController {
     private final ChainReconciliationService chainReconciliationService;
     private final com.oaiss.chain.service.IndustryBenchmarkService industryBenchmarkService;
     private final com.oaiss.chain.service.QuotaAllocationService quotaAllocationService;
+
+    /**
+     * 系统配置页展示的三项真实运行配置。
+     *
+     * <p>为什么用标量注入而不是配置属性类：后者的唯一注册点由 {@code @Profile("fabric")}
+     * 门控，本控制器无 profile 限制，构造注入会让所有非 fabric profile（含默认 local 与
+     * 测试的 test）启动失败。标量注入读的是同一批配置键，且不引入 profile 专属依赖。</p>
+     */
+    @Value("${app.security.captcha.enabled:true}")
+    private boolean captchaEnabled = true;
+
+    @Value("${spring.servlet.multipart.max-file-size:50MB}")
+    private String maxUploadSize = "50MB";
+
+    @Value("${fabric.enabled:false}")
+    private boolean fabricEnabled = false;
 
     /**
      * 【业务功能】：分页多条件查询系统全量用户列表（支持按角色、启用状态、用户名检索）
@@ -223,10 +240,13 @@ public class AdminController {
     }
 
     /**
-     * 【业务功能】：获取平台基础运行配置与参数（区块链开启状态、上传上限、会话超时等）
+     * 【业务功能】：获取平台基础运行配置与参数（区块链开启状态、上传上限、验证码开关）
      * 【对应前端页面】：views/admin/SystemConfig.vue (/admin/system/config)
      * 【对应前端API】：api/admin.ts -> getConfig()
      * 【可见UI操作】：进入系统配置页面展示当前只读参数列表
+     *
+     * <p>三项均为后端运行中的真实配置，不是展示用常量。sessionTimeout 已移除：
+     * 项目没有真实的 Spring session 超时配置，展示编造值属缺陷（Phase 14 / D-14-02）。</p>
      */
     @AuditLog(module = "系统管理", action = "获取系统配置", description = "系统管理 获取系统配置")
     @GetMapping("/config")
@@ -241,13 +261,15 @@ public class AdminController {
     })
     public ApiResponse<java.util.Map<String, Object>> getConfig() {
         java.util.Map<String, Object> config = new java.util.HashMap<>();
-        config.put("systemName", "OAISS CHAIN 双碳链动系统");
-        config.put("version", "1.0.0");
-        // 与 spring.servlet.multipart.max-file-size(50MB) 保持一致，避免配置页展示值与真实上限不符
-        config.put("maxUploadSize", "50MB");
-        config.put("sessionTimeout", 3600);
-        config.put("enableCaptcha", true);
-        config.put("enableBlockChain", true);
+        // 三项均为后端运行中的真实配置，不是展示用常量：
+        // - enableCaptcha 与 AuthService 读同一个键 app.security.captcha.enabled
+        // - maxUploadSize 直读 spring.servlet.multipart.max-file-size
+        // - enableBlockChain 直读 fabric.enabled
+        // sessionTimeout / systemName / version 已移除：项目没有对应的真实配置源，
+        // 展示编造值属缺陷（Phase 14 / D-14-02）。
+        config.put("maxUploadSize", maxUploadSize);
+        config.put("enableCaptcha", captchaEnabled);
+        config.put("enableBlockChain", fabricEnabled);
         return ApiResponse.success(config);
     }
 

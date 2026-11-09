@@ -48,6 +48,10 @@ class AdminControllerTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    // @WebMvcTest 会注册该控制器 bean，这里拿到实例用于给 @Value 字段显式赋值
+    @Autowired
+    private AdminController adminController;
+
     @MockBean
     private UserRepository userRepository;
 
@@ -427,11 +431,20 @@ class AdminControllerTest {
     @Test
     @DisplayName("获取系统配置-成功")
     void testGetConfigSuccess() throws Exception {
+        // @WebMvcTest 切片不绑定 @Value，字段保持初始化值；不显式赋值则断言只是在测常量
+        org.springframework.test.util.ReflectionTestUtils.setField(adminController, "captchaEnabled", false);
+        org.springframework.test.util.ReflectionTestUtils.setField(adminController, "maxUploadSize", "80MB");
+        org.springframework.test.util.ReflectionTestUtils.setField(adminController, "fabricEnabled", true);
+
         mockMvc.perform(get("/admin/config"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.systemName").exists())
-                .andExpect(jsonPath("$.data.enableBlockChain").value(true));
+                .andExpect(jsonPath("$.data.enableCaptcha").value(false))
+                .andExpect(jsonPath("$.data.maxUploadSize").value("80MB"))
+                .andExpect(jsonPath("$.data.enableBlockChain").value(true))
+                .andExpect(jsonPath("$.data.systemName").doesNotExist())
+                .andExpect(jsonPath("$.data.sessionTimeout").doesNotExist())
+                .andExpect(jsonPath("$.data.version").doesNotExist());
     }
 
     @Test
