@@ -162,14 +162,14 @@ for (const c of controllers) {
 
 // 公开端点（SecurityConfig permitAll，无需 @PreAuthorize）
 // 口径与 SecurityConfig.java:66-75 的 requestMatchers(...).permitAll() 保持一致。
+// `/sms/send` 与 `/email/send` 已随 Phase 14 删除，不再属于公开端点清单；
+// `/captcha` 前缀仍覆盖 generate/verify。
 const PUBLIC_ENDPOINTS = [
   '/login',
   '/register',
   '/captcha',
   '/refresh',
   '/check-ip',
-  '/sms/send',
-  '/email/send',
 ]
 
 // 自助端点（仅操作当前登录者的本人资源，无跨账号影响面）——按控制器+路径片段豁免。

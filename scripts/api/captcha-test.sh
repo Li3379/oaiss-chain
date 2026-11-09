@@ -1,5 +1,5 @@
 #!/bin/bash
-# Captcha - Generate, Verify, SMS/Email send
+# Captcha - Generate, Verify
 # Covers: CaptchaController [/captcha/*]
 set -euo pipefail
 
@@ -10,7 +10,7 @@ echo "=== Captcha Test ==="
 echo ""
 
 # --- Generate captcha ---
-echo "[1/3] Generate captcha..."
+echo "[1/2] Generate captcha..."
 RESP_GEN=$(curl -s $CURL_OPTS "$BASE_URL/captcha/generate")
 TEST_ID=$((TEST_ID + 1))
 if echo "$RESP_GEN" | grep -qF '"data"'; then
@@ -23,7 +23,7 @@ fi
 echo ""
 
 # --- Verify captcha (expected to fail with random code) ---
-echo "[2/3] Verify captcha (negative test)..."
+echo "[2/2] Verify captcha (negative test)..."
 RESP_VERIFY=$(curl -s $CURL_OPTS -X POST "$BASE_URL/captcha/verify" \
     -H "Content-Type: application/json" \
     -d '{"uuid":"test-uuid","code":"000000"}')
@@ -38,20 +38,6 @@ elif [[ "$VERIFY_CODE" == "1001" ]]; then
 else
     echo "  [SKIP] Test $TEST_ID: Captcha verify returned unexpected code=$VERIFY_CODE"
     SKIP=$((SKIP + 1))
-fi
-echo ""
-
-# --- SMS/Email endpoints (existence check) ---
-echo "[3/3] SMS/Email send endpoints (existence check)..."
-RESP_SMS=$(curl -s $CURL_OPTS -X POST "$BASE_URL/captcha/sms/send" -H "Content-Type: application/json" -d '{"phone":"13800138000"}')
-TEST_ID=$((TEST_ID + 1))
-SMS_CODE=$(extract_field "$RESP_SMS" "code")
-if [[ -n "$SMS_CODE" ]]; then
-    echo "  [PASS] Test $TEST_ID: SMS endpoint exists (code=$SMS_CODE)"
-    PASS=$((PASS + 1))
-else
-    echo "  [FAIL] Test $TEST_ID: SMS endpoint not responding"
-    FAIL=$((FAIL + 1))
 fi
 echo ""
 
