@@ -245,7 +245,7 @@ public class AdminController {
      * 【对应前端API】：api/admin.ts -> getConfig()
      * 【可见UI操作】：进入系统配置页面展示当前只读参数列表
      *
-     * <p>三项均为后端运行中的真实配置，不是展示用常量。sessionTimeout 已移除：
+     * <p>三项均为后端运行中的真实配置，不是展示用常量。会话超时一项已移除：
      * 项目没有真实的 Spring session 超时配置，展示编造值属缺陷（Phase 14 / D-14-02）。</p>
      */
     @AuditLog(module = "系统管理", action = "获取系统配置", description = "系统管理 获取系统配置")
@@ -265,7 +265,7 @@ public class AdminController {
         // - enableCaptcha 与 AuthService 读同一个键 app.security.captcha.enabled
         // - maxUploadSize 直读 spring.servlet.multipart.max-file-size
         // - enableBlockChain 直读 fabric.enabled
-        // sessionTimeout / systemName / version 已移除：项目没有对应的真实配置源，
+        // 会话超时、系统名称、版本号三项已移除：项目没有对应的真实配置源，
         // 展示编造值属缺陷（Phase 14 / D-14-02）。
         config.put("maxUploadSize", maxUploadSize);
         config.put("enableCaptcha", captchaEnabled);
