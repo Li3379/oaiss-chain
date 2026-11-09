@@ -161,7 +161,9 @@ onMounted(() => {
       :crumbs="[t('systemConfig.breadcrumbSystem'), t('systemConfig.breadcrumbConfig')]"
     />
 
-    <PageHint :text="t('pageHints.systemConfig')" />
+    <PageHint :text="t('pageHints.systemConfig')">
+      <el-tag type="info" size="small">{{ t('systemConfig.readOnlyTag') }}</el-tag>
+    </PageHint>
 
     <StatStrip :items="overviewStats" :loading="loading" />
 

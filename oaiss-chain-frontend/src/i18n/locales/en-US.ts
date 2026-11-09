@@ -1404,6 +1404,7 @@ export default {
   systemConfig: {
     breadcrumbSystem: 'System Manage',
     breadcrumbConfig: 'System Config',
+    readOnlyTag: 'Read-only',
     defaultConfig1Desc: 'Core business service config',
     defaultConfig2Desc: 'Blockchain gateway config',
     defaultConfig3Desc: 'Audit service config',
@@ -2460,7 +2461,7 @@ export default {
     tradeAudit: 'The system flagged suspicious trades: unusually large, far off market price, low-credit counterparty, or wash-trade suspicion. Review and decide.',
     systemUsers: 'Platform-wide account list: who is using the system, their role and whether they are disabled.',
     systemCarbon: 'The master ledger of carbon reports submitted by all companies, filterable by status.',
-    systemConfig: 'System switches and parameters: platform name, blockchain switch, timeout and more.',
+    systemConfig: 'Live backend runtime config, shown read-only. Values share the same source as the environment variables (e.g. SECURITY_CAPTCHA_ENABLED), so the page can no longer drift from the real configuration.',
     auctionMatching: 'The clock behind the auction hall: matching clears every 30 seconds automatically, and you can force a round here.',
     dataStatistics: 'One dashboard for platform scale: users, companies and reviewers.',
     certificateManage: 'Issue admission certificates to companies and qualification certificates to reviewers, or revoke them.',

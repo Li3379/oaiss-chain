@@ -1404,6 +1404,7 @@ export default {
   systemConfig: {
     breadcrumbSystem: '系统管理',
     breadcrumbConfig: '系统配置',
+    readOnlyTag: '只读',
     defaultConfig1Desc: '核心业务服务配置',
     defaultConfig2Desc: '区块链网关配置',
     defaultConfig3Desc: '审核服务配置',
@@ -2459,7 +2460,7 @@ export default {
     tradeAudit: '系统把可疑的成交拦下来了：金额特别大、价格偏离市场太多、交易方信誉差，或者有自买自卖嫌疑。你核对后决定放行还是退回。',
     systemUsers: '全平台的账号名册：谁在用系统、什么角色、是否被停用。',
     systemCarbon: '全平台企业交上来的碳报告总账，可按状态筛查。',
-    systemConfig: '系统开关和参数都在这里改：名称、区块链开关、超时时间等。',
+    systemConfig: '以下为后端真实运行配置，只读展示，不可在此修改。展示值与环境变量（如 SECURITY_CAPTCHA_ENABLED）同源，不会再出现页面与真实配置不一致。',
     auctionMatching: '拍卖大厅的「后台钟摆」：系统每 30 秒自动撮合一次，这里能看运行状态，也能手动立即出清一轮。',
     dataStatistics: '一张大屏看全平台规模：多少用户、多少企业、多少审核员。',
     certificateManage: '给企业发「准入证」、给审核员发「资格证」，也能吊销。',
