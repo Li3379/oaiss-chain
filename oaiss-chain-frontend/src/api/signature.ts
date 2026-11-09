@@ -1,6 +1,6 @@
 /**
  * ==============================================================================
- * 【API 模块】：非对称加密数字签名与机密数据信封加解密 (Digital Signature API)
+ * 【API 模块】：非对称加密数字签名 (Digital Signature API)
  * 【对应后端】：com.oaiss.chain.controller.DigitalSignatureController (/signature)
  * 【主要服务页面】：
  *   - 个人中心密钥管理: views/enterprise/UserProfile.vue (/enterprise/user/profile)
@@ -59,32 +59,4 @@ export function signData(data: { data: string }): Promise<SignatureResult> {
  */
 export function verifySignature(data: SignatureVerifyRequest): Promise<{ valid: boolean }> {
   return request.post('/signature/verify', data)
-}
-
-/**
- * 【业务功能】：使用审核员公钥加密企业核心生产商业机密数据（非对称加密）
- * 【对应前端页面】：CarbonUpload.vue
- * 【界面触发操作】：上传敏感凭证时加密封包
- * 【后端对应端点】：DigitalSignatureController -> POST /signature/encrypt
- */
-export function encryptData(data: string, reviewerId: number): Promise<string> {
-  if (!data) return Promise.reject(new Error('待加密数据不能为空'))
-  if (!reviewerId) return Promise.reject(new Error('审核员ID不能为空'))
-  return request.post('/signature/encrypt', data, {
-    headers: { 'Content-Type': 'text/plain' },
-    params: { reviewerId }
-  })
-}
-
-/**
- * 【业务功能】：审核员使用私钥解密查看受保护的企业敏感工艺参数
- * 【对应前端页面】：AuditList.vue
- * 【界面触发操作】：核查员查阅敏感凭证时调用解密
- * 【后端对应端点】：DigitalSignatureController -> POST /signature/decrypt
- */
-export function decryptData(encryptedData: string): Promise<string> {
-  if (!encryptedData) return Promise.reject(new Error('加密数据不能为空'))
-  return request.post('/signature/decrypt', encryptedData, {
-    headers: { 'Content-Type': 'text/plain' }
-  })
 }

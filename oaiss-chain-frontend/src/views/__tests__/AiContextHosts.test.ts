@@ -36,8 +36,6 @@ vi.mock('../../api/signature', () => ({
   deleteKeyPair: vi.fn(),
   signData: vi.fn(),
   verifySignature: vi.fn(),
-  encryptData: vi.fn(),
-  decryptData: vi.fn(),
 }))
 
 vi.mock('../../api/file', () => ({

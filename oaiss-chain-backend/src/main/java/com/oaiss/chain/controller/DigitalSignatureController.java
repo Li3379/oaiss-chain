@@ -35,7 +35,7 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/signature")
 @RequiredArgsConstructor
-@Tag(name = "08. 数字签名", description = "RSA密钥管理、碳报告签名验签、数据加解密等数字签名相关接口")
+@Tag(name = "08. 数字签名", description = "RSA密钥管理、碳报告签名验签等数字签名相关接口")
 public class DigitalSignatureController {
 
     private final DigitalSignatureService digitalSignatureService;
@@ -260,106 +260,4 @@ public class DigitalSignatureController {
         );
     }
 
-    // ==================== 加密与解密 ====================
-
-    /**
-     * 【业务功能】：使用审核员公钥加密企业商业机密数据（非对称加密传输）
-     * 【对应前端页面】：views/enterprise/CarbonUpload.vue
-     * 【对应前端API】：api/signature.ts -> encryptData()
-     * 【可见UI操作】：上传敏感凭证时加密封包
-     */
-    @AuditLog(module = "数字签名", action = "为审核员加密数据", description = "数字签名 为审核员加密数据")
-    @PostMapping("/encrypt")
-    @Operation(
-        summary = "为审核员加密数据",
-        description = "使用审核员的公钥加密数据，确保数据传输安全。只有对应的审核员私钥才能解密。",
-        security = @SecurityRequirement(name = "Bearer Authentication")
-    )
-    @ApiResponses(value = {
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "200",
-            description = "加密成功"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "400",
-            description = "请求参数错误"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "401",
-            description = "未登录"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "5002",
-            description = "审核员密钥对不存在"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "5007",
-            description = "加密失败"
-        )
-    })
-    @PreAuthorize("hasRole('ENTERPRISE')")
-    @DataIsolation
-    public ApiResponse<String> encryptForReviewer(
-            @Parameter(description = "待加密的数据", required = true)
-            @RequestBody String data,
-            @Parameter(description = "审核员用户ID", required = true)
-            @RequestParam Long reviewerId) {
-        return ApiResponse.success(
-            digitalSignatureService.encryptForReviewer(data, reviewerId),
-            "数据加密成功"
-        );
-    }
-
-    /**
-     * 【业务功能】：审核员/企业使用自身私钥解密受保护的数据明文
-     * 【对应前端页面】：views/auditor/AuditList.vue
-     * 【对应前端API】：api/signature.ts -> decryptData()
-     * 【可见UI操作】：核查员查阅敏感凭据时调用解密
-     */
-    @AuditLog(module = "数字签名", action = "解密来自企业的数据", description = "数字签名 解密来自企业的数据")
-    @PostMapping("/decrypt")
-    @Operation(
-        summary = "解密来自企业的数据",
-        description = "使用当前用户的私钥解密数据。适用于审核员或企业解密对方发送的加密数据。",
-        security = @SecurityRequirement(name = "Bearer Authentication")
-    )
-    @ApiResponses(value = {
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "200",
-            description = "解密成功"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "400",
-            description = "请求参数错误"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "401",
-            description = "未登录"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "5002",
-            description = "密钥对不存在"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "5008",
-            description = "解密失败"
-        )
-    })
-    @PreAuthorize("hasAnyRole('REVIEWER', 'ENTERPRISE')")
-    @DataIsolation
-    public ApiResponse<String> decryptData(
-            @Parameter(description = "加密的数据（Base64编码）", required = true)
-            @RequestBody String encryptedData,
-            @Parameter(hidden = true)
-            @AuthenticationPrincipal JwtUserDetails userDetails) {
-        
-        String decryptedData;
-        if (userDetails.getUserType() == 2) { // REVIEWER
-            decryptedData = digitalSignatureService.decryptForReviewer(encryptedData, userDetails.getUserId());
-        } else { // ENTERPRISE
-            decryptedData = digitalSignatureService.decryptForEnterprise(encryptedData, userDetails.getUserId());
-        }
-        
-        return ApiResponse.success(decryptedData, "数据解密成功");
-    }
 }
