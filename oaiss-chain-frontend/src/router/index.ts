@@ -234,6 +234,14 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '系统配置', roles: [ROLE.ADMIN] },
       },
       {
+        // 信誉管理：加分 / 重新评级 / 受限名单 / 冻结名单 / 信誉明细
+        // 后端五个端点均带 @PreAuthorize("hasRole('ADMIN')")，前端路由守卫只是 UX。
+        path: 'admin/credit/manage',
+        name: 'AdminCreditManage',
+        component: () => import('../views/admin/CreditManage.vue'),
+        meta: { title: '信誉管理', roles: [ROLE.ADMIN] },
+      },
+      {
         path: 'admin/data/statistics',
         name: 'AdminDataStatistics',
         component: () => import('../views/admin/DataStatistics.vue'),

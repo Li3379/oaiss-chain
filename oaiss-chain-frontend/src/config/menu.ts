@@ -160,6 +160,8 @@ export const MENU_BY_ROLE: Record<RoleType, MenuItem[]> = {
         { label: 'menu.userManage', path: '/admin/system/users', tab: 'system', rail: true },
         { label: 'menu.carbonManage', path: '/admin/system/carbon', tab: 'system', rail: true },
         { label: 'menu.systemConfig', path: '/admin/system/config', tab: 'system', rail: true },
+        // 信誉管理：管理员侧唯一的加分/重评级入口，复用 system 页签以保持顶栏 7 个页签。
+        { label: 'menu.creditManage', path: '/admin/credit/manage', tab: 'system', rail: false },
       ],
     },
     { label: 'menu.dataManage', path: '/admin/data/statistics', tab: 'data', rail: true },
@@ -239,7 +241,7 @@ export const RAIL_BY_ROLE: Record<RoleType, RailItem[]> = {
     { label: 'menu.searchCenter', railLabel: 'menu.railSearch', path: '/search', icon: 'Search', match: ['/search'] },
   ],
   [ROLE.ADMIN]: [
-    { label: 'menu.systemManage', railLabel: 'menu.railSystem', path: '/admin/system/users', icon: 'Setting', match: ['/admin/system/users', '/admin/system/carbon', '/admin/system/config'] },
+    { label: 'menu.systemManage', railLabel: 'menu.railSystem', path: '/admin/system/users', icon: 'Setting', match: ['/admin/system/users', '/admin/system/carbon', '/admin/system/config', '/admin/credit/manage'] },
     { label: 'menu.dataManage', railLabel: 'menu.railData', path: '/admin/data/statistics', icon: 'DataBoard', match: ['/admin/data/statistics'] },
     { label: 'menu.auctionMatching', railLabel: 'menu.railMatching', path: '/admin/trading/matching', icon: 'Histogram', match: ['/admin/trading/matching'] },
     { label: 'menu.chainOps', railLabel: 'menu.railChainOps', path: '/admin/blockchain', icon: 'Link', match: ['/admin/blockchain'] },
