@@ -1064,4 +1064,126 @@ class TradeServiceTest {
         assertEquals(TradeStatusEnum.COMPLETED.getCode(), response.getStatus());
         verify(tradeAuditService, never()).createPendingAudit(any(), any());
     }
+
+    // ==================== D-14-05 匿名边界契约 ====================
+
+    @Test
+    @DisplayName("D-14-05：同一企业跨记录的别名恒等，且同一笔交易买卖双方别名不同")
+    void testAnonymousAliasIsStableAndSideDistinct() {
+        String sellerAlias = SearchService.ANONYMOUS_ALIAS_PREFIX + "AAAA1111";
+        String buyerAlias = SearchService.ANONYMOUS_ALIAS_PREFIX + "BBBB2222";
+
+        Transaction secondTrade = Transaction.builder()
+                .tradeNo("TX20240101002")
+                .tradeType(TradeTypeEnum.P2P.getCode())
+                .sellerId(1L)
+                .buyerId(2L)
+                .quantity(new BigDecimal("10.00"))
+                .unitPrice(BigDecimal.ONE)
+                .totalAmount(new BigDecimal("10.00"))
+                .status(TradeStatusEnum.PENDING.getCode())
+                .build();
+        secondTrade.setId(2L);
+
+        Page<Transaction> page = new PageImpl<>(Arrays.asList(testTransaction, secondTrade));
+        when(transactionRepository.search(any(), any(), any(), any(), any(Pageable.class))).thenReturn(page);
+        when(searchService.resolveParticipantNames(any(), eq(false)))
+                .thenReturn(java.util.Map.of(1L, sellerAlias, 2L, buyerAlias));
+
+        Page<TradeResponse> result = tradeService.listTrades(null, null, null, null, 1, 10, null);
+
+        // 同一企业（userId=1）在两条记录中拿到同一别名
+        assertEquals(result.getContent().get(0).getSellerName(),
+                result.getContent().get(1).getSellerName());
+        // 同一笔交易内买卖双方别名必然不同
+        assertNotEquals(result.getContent().get(0).getSellerName(),
+                result.getContent().get(0).getBuyerName());
+        assertTrue(result.getContent().get(0).getSellerName()
+                .startsWith(SearchService.ANONYMOUS_ALIAS_PREFIX));
+    }
+
+    @Test
+    @DisplayName("D-14-05：交易完成后也不揭晓，企业视角仍为别名")
+    void testCompletedTradeStillAnonymous() {
+        String sellerAlias = SearchService.ANONYMOUS_ALIAS_PREFIX + "CCCC3333";
+        String buyerAlias = SearchService.ANONYMOUS_ALIAS_PREFIX + "DDDD4444";
+
+        testTransaction.setStatus(TradeStatusEnum.COMPLETED.getCode());
+        testTransaction.setCompletedAt(LocalDateTime.now());
+        currentUser.setRoles(java.util.List.of("ENTERPRISE"));
+
+        when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
+        when(searchService.resolveParticipantNames(any(), eq(false)))
+                .thenReturn(java.util.Map.of(1L, sellerAlias, 2L, buyerAlias));
+
+        TradeResponse response = tradeService.getTrade(1L, currentUser);
+
+        assertNotNull(response.getCompletedAt());
+        assertEquals(TradeStatusEnum.COMPLETED.getCode(), response.getStatus());
+        assertTrue(response.getSellerName().startsWith(SearchService.ANONYMOUS_ALIAS_PREFIX),
+                "成交后也不得揭晓真实主体（D-14-05）");
+        assertTrue(response.getBuyerName().startsWith(SearchService.ANONYMOUS_ALIAS_PREFIX));
+    }
+
+    @Test
+    @DisplayName("D-14-05：第三方监管走实名口径，监管穿透能力不回退")
+    void testThirdPartySeesRealNames() {
+        currentUser.setRoles(java.util.List.of("THIRD_PARTY"));
+
+        when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
+        when(searchService.resolveParticipantNames(any(), eq(true)))
+                .thenReturn(java.util.Map.of(1L, "Seller", 2L, "Buyer"));
+
+        TradeResponse response = tradeService.getTrade(1L, currentUser);
+
+        assertEquals("Seller", response.getSellerName());
+        assertEquals("Buyer", response.getBuyerName());
+        verify(searchService).resolveParticipantNames(any(), eq(true));
+    }
+
+    @Test
+    @DisplayName("D-14-05：审核员不享受实名，走匿名口径")
+    void testReviewerSeesAnonymous() {
+        String sellerAlias = SearchService.ANONYMOUS_ALIAS_PREFIX + "EEEE5555";
+        String buyerAlias = SearchService.ANONYMOUS_ALIAS_PREFIX + "FFFF6666";
+        currentUser.setRoles(java.util.List.of("REVIEWER"));
+
+        when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
+        when(searchService.resolveParticipantNames(any(), eq(false)))
+                .thenReturn(java.util.Map.of(1L, sellerAlias, 2L, buyerAlias));
+
+        TradeResponse response = tradeService.getTrade(1L, currentUser);
+
+        assertEquals(sellerAlias, response.getSellerName());
+        assertEquals(buyerAlias, response.getBuyerName());
+        verify(searchService).resolveParticipantNames(any(), eq(false));
+    }
+
+    @Test
+    @DisplayName("D-14-05：写路径响应不揭晓身份（创建与确认一律匿名）")
+    void testWritePathsAlwaysAnonymous() {
+        // 创建：即便调用方是 ADMIN（本不该走到这里），单参路径已固定匿名
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(sellerEnterprise));
+        when(transactionRepository.save(any(Transaction.class))).thenReturn(testTransaction);
+        currentUser.setRoles(java.util.List.of("ADMIN"));
+        when(searchService.resolveParticipantNames(any(), eq(true)))
+                .thenReturn(java.util.Map.of(1L, "Seller", 2L, "Buyer"));
+
+        tradeService.createP2PTrade(currentUser, tradeRequest);
+        verify(searchService).resolveParticipantNames(any(), eq(true));
+
+        // 确认：只有 userId，拿不到角色，固定 false
+        reset(searchService);
+        when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(sellerEnterprise));
+        when(enterpriseRepository.findByUserId(2L)).thenReturn(Optional.of(buyerEnterprise));
+        when(transactionRepository.save(any(Transaction.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(searchService.resolveParticipantNames(any(), eq(false)))
+                .thenReturn(java.util.Map.of(1L, SearchService.ANONYMOUS_ALIAS_PREFIX + "AAAA1111",
+                        2L, SearchService.ANONYMOUS_ALIAS_PREFIX + "BBBB2222"));
+
+        TradeResponse confirmed = tradeService.confirmTrade(1L, 1L);
+        verify(searchService).resolveParticipantNames(any(), eq(false));
+        assertTrue(confirmed.getSellerName().startsWith(SearchService.ANONYMOUS_ALIAS_PREFIX));
+    }
 }
