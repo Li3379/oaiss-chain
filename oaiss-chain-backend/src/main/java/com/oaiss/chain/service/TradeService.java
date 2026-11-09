@@ -63,6 +63,13 @@ public class TradeService {
     /** 命中风控时建待审工单；审核通过才结算，驳回纯解冻 */
     private final TradeAuditService tradeAuditService;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
+    /**
+     * 参与方姓名脱敏的唯一实现方（D-14-05）。
+     *
+     * <p>交易侧只消费其 {@code resolveParticipantNames} 的结果，不得自行实现哈希或脱敏逻辑；
+     * {@code SearchService} 不依赖 {@code TradeService}，不构成循环依赖。</p>
+     */
+    private final SearchService searchService;
 
     /**
      * 创建交易（P2P）
@@ -291,7 +298,7 @@ public class TradeService {
             throw new BusinessException(ErrorCode.PERMISSION_DENIED, "无权查看此交易详情");
         }
 
-        return toResponse(trade);
+        return toResponse(trade, canRevealRealNames(currentUser));
     }
 
     /**
@@ -366,12 +373,31 @@ public class TradeService {
                 .collect(Collectors.toMap(User::getId, User::getRealName, (a, b) -> a));
     }
 
+    /**
+     * 单笔交易的响应组装：固定走匿名口径。
+     *
+     * <p>写路径（创建 / 确认 / 取消）的调用方不是 ENTERPRISE 就是 ENTERPRISE/ADMIN，
+     * 响应体不承担身份披露职责，故统一匿名（与 D-14-05「全程匿名、成交后也不揭晓」一致）。</p>
+     */
     private TradeResponse toResponse(Transaction trade) {
-        String sellerName = userRepository.findById(trade.getSellerId())
-                .map(User::getRealName).orElse("未知");
+        return toResponse(trade, false);
+    }
+
+    /**
+     * 单笔交易的响应组装，按角色决定实名或匿名。
+     *
+     * <p>脱敏逻辑全部委托 {@link SearchService#resolveParticipantNames}，
+     * 本类不持有任何哈希或盐值（D-14-05）。</p>
+     *
+     * @param revealNames true = 管理员 / 第三方监管，返回真实姓名；false = 其余角色，返回稳定别名
+     */
+    private TradeResponse toResponse(Transaction trade, boolean revealNames) {
+        Map<Long, String> displayNames =
+                searchService.resolveParticipantNames(java.util.List.of(trade), revealNames);
+        String sellerName = displayNames.getOrDefault(trade.getSellerId(), SearchService.UNKNOWN_NAME);
         String buyerName = trade.getBuyerId() > 0
-                ? userRepository.findById(trade.getBuyerId()).map(User::getRealName).orElse("未知")
-                : "待定";
+                ? displayNames.getOrDefault(trade.getBuyerId(), SearchService.UNKNOWN_NAME)
+                : SearchService.PENDING_BUYER_NAME;
 
         return buildResponse(trade, sellerName, buyerName);
     }
@@ -383,6 +409,17 @@ public class TradeService {
                 : "待定";
 
         return buildResponse(trade, sellerName, buyerName);
+    }
+
+    /**
+     * 是否允许看到真实主体名称。
+     *
+     * <p>判据与 {@code SearchService.searchTradesWithKeyword} 同一口径：
+     * 仅管理员与第三方监管具备穿透核查需要，其余角色（含审核员）一律匿名。</p>
+     */
+    private boolean canRevealRealNames(JwtUserDetails currentUser) {
+        return currentUser != null
+                && (currentUser.isAdmin() || currentUser.hasRole("THIRD_PARTY"));
     }
 
     private TradeResponse buildResponse(Transaction trade, String sellerName, String buyerName) {

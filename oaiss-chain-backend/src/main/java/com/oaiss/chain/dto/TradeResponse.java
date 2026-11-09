@@ -24,8 +24,20 @@ public class TradeResponse {
     private Integer tradeType;
     private String tradeTypeText;
     private Long sellerId;
+    /**
+     * 卖方展示名称。
+     *
+     * <p>可能是真实姓名，也可能是 {@code 匿名企业-XXXXXXXX} 别名；调用方不得据内容做角色判定，
+     * 脱敏口径由服务端按当前登录角色决定（D-14-05）。</p>
+     */
     private String sellerName;
     private Long buyerId;
+    /**
+     * 买方展示名称。
+     *
+     * <p>可能是真实姓名，也可能是 {@code 匿名企业-XXXXXXXX} 别名；未指定买方时为「待定」。
+     * 调用方不得据内容做角色判定，脱敏口径由服务端按当前登录角色决定（D-14-05）。</p>
+     */
     private String buyerName;
     private BigDecimal quantity;
     private BigDecimal unitPrice;

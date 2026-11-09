@@ -81,6 +81,10 @@ class TradeServiceTest {
     @Mock
     private TradeAuditService tradeAuditService;
 
+    // D-14-05：交易侧不实现脱敏，全部委托 SearchService；不加此 mock 会让 toResponse 路径 NPE。
+    @Mock
+    private SearchService searchService;
+
     @InjectMocks
     private TradeService tradeService;
 
@@ -141,6 +145,11 @@ class TradeServiceTest {
                 .thenReturn(new TradeRiskAssessor.Decision(false, java.util.List.of()));
         lenient().when(tradeRiskAssessor.getProperties())
                 .thenReturn(new com.oaiss.chain.config.TradeAuditProperties());
+
+        // D-14-05：姓名解析由 SearchService 统一提供。用 lenient 的理由与 tradeRiskAssessor 一致——
+        // 校验失败即抛出的用例走不到 toResponse，严格桩会误报；不预置则走到 toResponse 的用例会 NPE。
+        lenient().when(searchService.resolveParticipantNames(any(), anyBoolean()))
+                .thenReturn(java.util.Map.of());
     }
 
     @Test
@@ -260,14 +269,9 @@ class TradeServiceTest {
     @DisplayName("获取交易详情成功")
     void testGetTradeSuccess() {
         // Given
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
-
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
-        when(userRepository.findById(2L)).thenReturn(Optional.of(buyer));
+        when(searchService.resolveParticipantNames(any(), eq(false)))
+                .thenReturn(java.util.Map.of(1L, "Seller", 2L, "Buyer"));
 
         // When
         TradeResponse response = tradeService.getTrade(1L, currentUser);
@@ -275,6 +279,42 @@ class TradeServiceTest {
         // Then
         assertNotNull(response);
         assertEquals("TX20240101001", response.getTradeNo());
+    }
+
+    @Test
+    @DisplayName("获取交易详情-企业视角拿到匿名别名（D-14-05）")
+    void testGetTradeEnterpriseSeesAnonymousAlias() {
+        String sellerAlias = SearchService.ANONYMOUS_ALIAS_PREFIX + "AAAA1111";
+        String buyerAlias = SearchService.ANONYMOUS_ALIAS_PREFIX + "BBBB2222";
+        currentUser.setRoles(java.util.List.of("ENTERPRISE"));
+
+        when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
+        when(searchService.resolveParticipantNames(any(), eq(false)))
+                .thenReturn(java.util.Map.of(1L, sellerAlias, 2L, buyerAlias));
+
+        TradeResponse response = tradeService.getTrade(1L, currentUser);
+
+        assertEquals(sellerAlias, response.getSellerName());
+        assertEquals(buyerAlias, response.getBuyerName());
+        assertTrue(response.getSellerName().startsWith(SearchService.ANONYMOUS_ALIAS_PREFIX));
+        assertTrue(response.getBuyerName().startsWith(SearchService.ANONYMOUS_ALIAS_PREFIX));
+        verify(searchService).resolveParticipantNames(any(), eq(false));
+    }
+
+    @Test
+    @DisplayName("获取交易详情-管理员视角拿到真实姓名（D-14-05）")
+    void testGetTradeAdminSeesRealNames() {
+        currentUser.setRoles(java.util.List.of("ADMIN"));
+
+        when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
+        when(searchService.resolveParticipantNames(any(), eq(true)))
+                .thenReturn(java.util.Map.of(1L, "Seller", 2L, "Buyer"));
+
+        TradeResponse response = tradeService.getTrade(1L, currentUser);
+
+        assertEquals("Seller", response.getSellerName());
+        assertEquals("Buyer", response.getBuyerName());
+        verify(searchService).resolveParticipantNames(any(), eq(true));
     }
 
     @Test
@@ -492,18 +532,14 @@ class TradeServiceTest {
     void testGetTradeAdminCanViewAll() {
         currentUser.setRoles(java.util.List.of("ADMIN"));
 
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
-
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
-        when(userRepository.findById(2L)).thenReturn(Optional.of(buyer));
+        when(searchService.resolveParticipantNames(any(), eq(true)))
+                .thenReturn(java.util.Map.of(1L, "Seller", 2L, "Buyer"));
 
         TradeResponse response = tradeService.getTrade(1L, currentUser);
 
         assertNotNull(response);
+        verify(searchService).resolveParticipantNames(any(), eq(true));
     }
 
     @Test
@@ -559,11 +595,8 @@ class TradeServiceTest {
     @DisplayName("获取交易详情-买方为0时buyerName显示待定")
     void testGetTradeBuyerIdZero() {
         testTransaction.setBuyerId(0L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
 
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
 
         currentUser.setRoles(java.util.List.of("ADMIN"));
 
@@ -577,14 +610,7 @@ class TradeServiceTest {
     void testGetTradeReviewerCanViewAll() {
         currentUser.setRoles(java.util.List.of("REVIEWER"));
 
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
-
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
-        when(userRepository.findById(2L)).thenReturn(Optional.of(buyer));
 
         TradeResponse response = tradeService.getTrade(1L, currentUser);
         assertNotNull(response);
@@ -595,14 +621,9 @@ class TradeServiceTest {
     void testGetTradeThirdPartyCanViewAll() {
         currentUser.setRoles(java.util.List.of("THIRD_PARTY"));
 
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
-
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
-        when(userRepository.findById(2L)).thenReturn(Optional.of(buyer));
+        when(searchService.resolveParticipantNames(any(), eq(true)))
+                .thenReturn(java.util.Map.of(1L, "Seller", 2L, "Buyer"));
 
         TradeResponse response = tradeService.getTrade(1L, currentUser);
         assertNotNull(response);
@@ -614,14 +635,7 @@ class TradeServiceTest {
         currentUser.setUserId(2L);
         currentUser.setRoles(java.util.List.of("ENTERPRISE"));
 
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
-
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
-        when(userRepository.findById(2L)).thenReturn(Optional.of(buyer));
 
         TradeResponse response = tradeService.getTrade(1L, currentUser);
         assertNotNull(response);
@@ -630,12 +644,9 @@ class TradeServiceTest {
     @Test
     @DisplayName("获取交易详情-卖方用户名解析失败时显示未知")
     void testGetTradeSellerNameNotFound() {
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
-
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.empty());
-        when(userRepository.findById(2L)).thenReturn(Optional.of(buyer));
+        when(searchService.resolveParticipantNames(any(), eq(true)))
+                .thenReturn(java.util.Map.of(2L, "Buyer"));
 
         currentUser.setRoles(java.util.List.of("ADMIN"));
 
@@ -647,12 +658,9 @@ class TradeServiceTest {
     @Test
     @DisplayName("获取交易详情-买方用户名解析失败时显示未知")
     void testGetTradeBuyerNameNotFound() {
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
-        when(userRepository.findById(2L)).thenReturn(Optional.empty());
+        when(searchService.resolveParticipantNames(any(), eq(true)))
+                .thenReturn(java.util.Map.of(1L, "Seller"));
 
         currentUser.setRoles(java.util.List.of("ADMIN"));
 
@@ -758,11 +766,8 @@ class TradeServiceTest {
     @DisplayName("safeTradeTypeText-未知交易类型返回未知")
     void testSafeTradeTypeTextUnknown() {
         testTransaction.setTradeType(99);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
 
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
 
         currentUser.setRoles(java.util.List.of("ADMIN"));
 
@@ -774,11 +779,8 @@ class TradeServiceTest {
     @DisplayName("safeTradeStatusText-未知交易状态返回未知")
     void testSafeTradeStatusTextUnknown() {
         testTransaction.setStatus(99);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
 
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
 
         currentUser.setRoles(java.util.List.of("ADMIN"));
 
@@ -851,14 +853,7 @@ class TradeServiceTest {
         currentUser.setUserId(1L);
         currentUser.setRoles(java.util.List.of("ENTERPRISE"));
 
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
-
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
-        when(userRepository.findById(2L)).thenReturn(Optional.of(buyer));
 
         TradeResponse response = tradeService.getTrade(1L, currentUser);
         assertNotNull(response);
@@ -916,11 +911,8 @@ class TradeServiceTest {
     @DisplayName("toResponse-buyerId为0时buyerName显示待定")
     void testToResponseBuyerIdZero() {
         testTransaction.setBuyerId(0L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
 
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
-        when(userRepository.findById(1L)).thenReturn(Optional.of(seller));
 
         currentUser.setRoles(java.util.List.of("ADMIN"));
 

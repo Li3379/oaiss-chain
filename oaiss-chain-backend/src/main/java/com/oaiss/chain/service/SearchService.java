@@ -304,7 +304,7 @@ public class SearchService {
      * @param revealNames true  = 管理员/第三方监管，返回真实名称用于穿透核查
      *                    false = 企业/审核员，返回按企业 ID 稳定派生的匿名别名
      */
-    private Map<Long, String> resolveParticipantNames(List<Transaction> trades, boolean revealNames) {
+    Map<Long, String> resolveParticipantNames(List<Transaction> trades, boolean revealNames) {
         Set<Long> userIds = new HashSet<>();
         for (Transaction trade : trades) {
             userIds.add(trade.getSellerId());
