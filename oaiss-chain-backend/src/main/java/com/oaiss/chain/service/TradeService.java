@@ -4,7 +4,6 @@ import com.oaiss.chain.dto.TradeRequest;
 import com.oaiss.chain.dto.TradeResponse;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.Transaction;
-import com.oaiss.chain.entity.User;
 import com.oaiss.chain.enums.TradeStatusEnum;
 import com.oaiss.chain.enums.TradeTypeEnum;
 import com.oaiss.chain.constant.ErrorCode;
@@ -13,7 +12,6 @@ import com.oaiss.chain.annotation.DistributedLock;
 import com.oaiss.chain.exception.TradeException;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.TransactionRepository;
-import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.util.CommonUtils;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -28,11 +26,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * 碳交易服务
@@ -50,7 +46,6 @@ public class TradeService {
 
     private final TransactionRepository transactionRepository;
     private final EnterpriseRepository enterpriseRepository;
-    private final UserRepository userRepository;
     private final MetricsService metricsService;
     private final NotificationService notificationService;
     private final CarbonCoinService carbonCoinService;
@@ -132,10 +127,11 @@ public class TradeService {
 
         trade = transactionRepository.save(trade);
 
-        log.info("P2P trade created: {} ({} -> {}, qty: {}, price: {})", 
+        log.info("P2P trade created: {} ({} -> {}, qty: {}, price: {})",
                 trade.getTradeNo(), sellerId, buyerId, request.getQuantity(), unitPrice);
 
-        return toResponse(trade);
+        // 写路径调用方受 hasRole('ENTERPRISE') 约束，实际恒为匿名；仍走同一闸门以保持单一口径
+        return toResponse(trade, canRevealRealNames(currentUser));
     }
 
     /**
@@ -148,6 +144,10 @@ public class TradeService {
      * 安全措施：
      * 1. 仅允许PENDING状态的交易确认（防止并发重复确认）
      * 2. 立即转移为PROCESSING状态，防止竞态条件
+     *
+     * <p>确认回执对双方一律匿名，与 D-14-05「成交后也不揭晓」一致；确认方身份由当前登录态决定，
+     * 响应体不承担身份披露职责。本方法只有 userId 拿不到角色，`@PreAuthorize` 虽含 ADMIN，
+     * 但 D-14-05 的实名豁免只覆盖交易列表与详情两条读路径，故此处固定匿名。</p>
      */
     @Transactional
     public TradeResponse confirmTrade(Long tradeId, Long currentUserId) {
@@ -201,7 +201,7 @@ public class TradeService {
 
             log.info("P2P confirm routed to audit: tradeId={}, qty={}, price={}, reasons={}",
                     tradeId, tradeQuantity, trade.getUnitPrice(), riskDecision.reasons());
-            return toResponse(trade);
+            return toResponse(trade, false);
         }
 
         // 立即将状态设置为PROCESSING并保存，防止并发请求重复操作
@@ -241,7 +241,7 @@ public class TradeService {
                 "TRADE", trade.getId(), "TRADE");
 
         log.info("Trade completed: {}", trade.getTradeNo());
-        return toResponse(trade);
+        return toResponse(trade, false);
     }
 
     /**
@@ -280,7 +280,7 @@ public class TradeService {
                 "TRADE", trade.getId(), "TRADE");
 
         log.info("Trade cancelled: {} by user {}", trade.getTradeNo(), currentUser.getUsername());
-        return toResponse(trade);
+        return toResponse(trade, canRevealRealNames(currentUser));
     }
 
     /**
@@ -305,12 +305,14 @@ public class TradeService {
      * 分页查询交易
      */
     public Page<TradeResponse> listTrades(Long sellerId, Long buyerId,
-            Integer tradeType, Integer status, Integer page, Integer size) {
+            Integer tradeType, Integer status, Integer page, Integer size,
+            JwtUserDetails currentUser) {
         size = CommonUtils.sanitizePageSize(size);
         Pageable pageable = PageRequest.of(page - 1, size, Sort.by(Sort.Direction.DESC, "createdAt"));
         Page<Transaction> trades = transactionRepository.search(sellerId, buyerId, tradeType, status, pageable);
-        Map<Long, String> userNames = resolveUserNames(trades.getContent());
-        return trades.map(t -> toResponse(t, userNames));
+        Map<Long, String> displayNames =
+                searchService.resolveParticipantNames(trades.getContent(), canRevealRealNames(currentUser));
+        return trades.map(t -> toResponse(t, displayNames));
     }
 
     /**
@@ -333,8 +335,9 @@ public class TradeService {
                 startTime,
                 endTime,
                 pageable);
-        Map<Long, String> userNames = resolveUserNames(trades.getContent());
-        return trades.map(t -> toResponse(t, userNames));
+        Map<Long, String> displayNames =
+                searchService.resolveParticipantNames(trades.getContent(), canRevealRealNames(currentUser));
+        return trades.map(t -> toResponse(t, displayNames));
     }
 
     // ==================== 私有方法 ====================
@@ -356,31 +359,6 @@ public class TradeService {
             throw TradeException.creditTradeRestricted(
                     "您的信誉分过低，暂不可参与碳交易（账户可能已被限制交易或冻结），请联系平台管理员");
         }
-    }
-
-    /**
-     * 批量解析交易涉及的用户名称（解决 N+1 查询问题）
-     */
-    private Map<Long, String> resolveUserNames(java.util.List<Transaction> trades) {
-        Set<Long> userIds = new HashSet<>();
-        for (Transaction t : trades) {
-            userIds.add(t.getSellerId());
-            if (t.getBuyerId() > 0) {
-                userIds.add(t.getBuyerId());
-            }
-        }
-        return userRepository.findAllById(userIds).stream()
-                .collect(Collectors.toMap(User::getId, User::getRealName, (a, b) -> a));
-    }
-
-    /**
-     * 单笔交易的响应组装：固定走匿名口径。
-     *
-     * <p>写路径（创建 / 确认 / 取消）的调用方不是 ENTERPRISE 就是 ENTERPRISE/ADMIN，
-     * 响应体不承担身份披露职责，故统一匿名（与 D-14-05「全程匿名、成交后也不揭晓」一致）。</p>
-     */
-    private TradeResponse toResponse(Transaction trade) {
-        return toResponse(trade, false);
     }
 
     /**

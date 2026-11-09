@@ -4,13 +4,11 @@ import com.oaiss.chain.dto.TradeRequest;
 import com.oaiss.chain.dto.TradeResponse;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.Transaction;
-import com.oaiss.chain.entity.User;
 import com.oaiss.chain.enums.TradeStatusEnum;
 import com.oaiss.chain.enums.TradeTypeEnum;
 import com.oaiss.chain.exception.TradeException;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.TransactionRepository;
-import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -48,9 +46,6 @@ class TradeServiceTest {
 
     @Mock
     private EnterpriseRepository enterpriseRepository;
-
-    @Mock
-    private UserRepository userRepository;
 
     @Mock
     private MetricsService metricsService;
@@ -345,17 +340,13 @@ class TradeServiceTest {
     @DisplayName("分页查询交易")
     void testListTrades() {
         // Given
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
-
         Page<Transaction> page = new PageImpl<>(Arrays.asList(testTransaction));
         when(transactionRepository.search(any(), any(), any(), any(), any(Pageable.class))).thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(Arrays.asList(seller, buyer));
+        when(searchService.resolveParticipantNames(any(), eq(false)))
+                .thenReturn(java.util.Map.of(1L, "Seller", 2L, "Buyer"));
 
         // When
-        Page<TradeResponse> result = tradeService.listTrades(null, null, null, null, 1, 10);
+        Page<TradeResponse> result = tradeService.listTrades(null, null, null, null, 1, 10, null);
 
         // Then
         assertNotNull(result);
@@ -366,17 +357,11 @@ class TradeServiceTest {
     @DisplayName("查询我的交易时将身份和关键词筛选透传到仓储")
     void testListMyTradesPassesKeywordAndIdentityFilters() {
         // Given
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer Co").build();
-        buyer.setId(2L);
-
         Page<Transaction> page = new PageImpl<>(Arrays.asList(testTransaction));
         when(transactionRepository.findByUserIdRelated(
                 eq(1L), eq(TradeTypeEnum.P2P.getCode()), eq(TradeStatusEnum.PENDING.getCode()),
                 eq("TRX"), eq("Buyer"), eq("seller"), any(), any(), any(Pageable.class)))
                 .thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(Arrays.asList(seller, buyer));
 
         // When
         Page<TradeResponse> result = tradeService.listMyTrades(
@@ -673,14 +658,11 @@ class TradeServiceTest {
     @DisplayName("列表交易-买方ID为0时buyerName显示待定")
     void testListTradesBuyerIdZero() {
         testTransaction.setBuyerId(0L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
 
         Page<Transaction> page = new PageImpl<>(Arrays.asList(testTransaction));
         when(transactionRepository.search(any(), any(), any(), any(), any(Pageable.class))).thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(Arrays.asList(seller));
 
-        Page<TradeResponse> result = tradeService.listTrades(null, null, null, null, 1, 10);
+        Page<TradeResponse> result = tradeService.listTrades(null, null, null, null, 1, 10, null);
         assertEquals(1, result.getContent().size());
         assertEquals("待定", result.getContent().get(0).getBuyerName());
     }
@@ -689,14 +671,11 @@ class TradeServiceTest {
     @DisplayName("列表我的交易-buyerId为0时buyerName显示待定")
     void testListMyTradesBuyerIdZero() {
         testTransaction.setBuyerId(0L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
 
         Page<Transaction> page = new PageImpl<>(Arrays.asList(testTransaction));
         when(transactionRepository.findByUserIdRelated(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Pageable.class)))
                 .thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(Arrays.asList(seller));
 
         Page<TradeResponse> result = tradeService.listMyTrades(
                 currentUser, null, null, null, null, null, null, null, 1, 10);
@@ -708,14 +687,11 @@ class TradeServiceTest {
     @DisplayName("normalizeFilterValue-空字符串返回null")
     void testNormalizeFilterValueEmpty() {
         testTransaction.setBuyerId(0L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
 
         Page<Transaction> page = new PageImpl<>(Arrays.asList(testTransaction));
         when(transactionRepository.findByUserIdRelated(
                 any(), any(), any(), isNull(), isNull(), isNull(), any(), any(), any(Pageable.class)))
                 .thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(Arrays.asList(seller));
 
         Page<TradeResponse> result = tradeService.listMyTrades(
                 currentUser, null, null, "  ", "  ", "invalid_identity", null, null, 1, 10);
@@ -726,16 +702,11 @@ class TradeServiceTest {
     @DisplayName("normalizeIdentity-无效identity返回null")
     void testNormalizeIdentityInvalid() {
         testTransaction.setBuyerId(2L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
 
         Page<Transaction> page = new PageImpl<>(Arrays.asList(testTransaction));
         when(transactionRepository.findByUserIdRelated(
                 any(), any(), any(), any(), any(), isNull(), any(), any(), any(Pageable.class)))
                 .thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(Arrays.asList(seller, buyer));
 
         Page<TradeResponse> result = tradeService.listMyTrades(
                 currentUser, null, null, null, null, "invalid", null, null, 1, 10);
@@ -746,16 +717,11 @@ class TradeServiceTest {
     @DisplayName("normalizeIdentity-buyer身份")
     void testNormalizeIdentityBuyer() {
         testTransaction.setBuyerId(2L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
 
         Page<Transaction> page = new PageImpl<>(Arrays.asList(testTransaction));
         when(transactionRepository.findByUserIdRelated(
                 any(), any(), any(), any(), any(), eq("buyer"), any(), any(), any(Pageable.class)))
                 .thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(Arrays.asList(seller, buyer));
 
         Page<TradeResponse> result = tradeService.listMyTrades(
                 currentUser, null, null, null, null, "BUYER", null, null, 1, 10);
@@ -874,14 +840,10 @@ class TradeServiceTest {
     @Test
     @DisplayName("listMyTrades-所有filter为null时透传null")
     void testListMyTradesAllNullFilters() {
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-
         Page<Transaction> page = new PageImpl<>(java.util.Arrays.asList(testTransaction));
         when(transactionRepository.findByUserIdRelated(
                 eq(1L), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), any(Pageable.class)))
                 .thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(java.util.Arrays.asList(seller));
 
         Page<TradeResponse> result = tradeService.listMyTrades(
                 currentUser, null, null, null, null, null, null, null, 1, 10);
@@ -890,21 +852,46 @@ class TradeServiceTest {
     }
 
     @Test
-    @DisplayName("listTrades-买卖方都有名称")
+    @DisplayName("listTrades-管理员视角买卖方都有真实姓名")
     void testListTradesWithBothNames() {
-        User seller = User.builder().username("seller").realName("Seller Name").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer Name").build();
-        buyer.setId(2L);
+        JwtUserDetails admin = new JwtUserDetails();
+        admin.setUserId(3L);
+        admin.setUsername("admin");
+        admin.setRoles(java.util.List.of("ADMIN"));
 
         Page<Transaction> page = new PageImpl<>(java.util.Arrays.asList(testTransaction));
         when(transactionRepository.search(any(), any(), any(), any(), any(Pageable.class))).thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(java.util.Arrays.asList(seller, buyer));
+        when(searchService.resolveParticipantNames(any(), eq(true)))
+                .thenReturn(java.util.Map.of(1L, "Seller Name", 2L, "Buyer Name"));
 
-        Page<TradeResponse> result = tradeService.listTrades(null, null, null, null, 1, 10);
+        Page<TradeResponse> result = tradeService.listTrades(null, null, null, null, 1, 10, admin);
         assertEquals(1, result.getContent().size());
         assertEquals("Seller Name", result.getContent().get(0).getSellerName());
         assertEquals("Buyer Name", result.getContent().get(0).getBuyerName());
+        verify(searchService).resolveParticipantNames(any(), eq(true));
+    }
+
+    @Test
+    @DisplayName("listTrades-审核员视角拿到匿名别名")
+    void testListTradesReviewerSeesAnonymous() {
+        JwtUserDetails reviewer = new JwtUserDetails();
+        reviewer.setUserId(4L);
+        reviewer.setUsername("reviewer");
+        reviewer.setRoles(java.util.List.of("REVIEWER"));
+
+        String sellerAlias = SearchService.ANONYMOUS_ALIAS_PREFIX + "AAAA1111";
+        String buyerAlias = SearchService.ANONYMOUS_ALIAS_PREFIX + "BBBB2222";
+
+        Page<Transaction> page = new PageImpl<>(java.util.Arrays.asList(testTransaction));
+        when(transactionRepository.search(any(), any(), any(), any(), any(Pageable.class))).thenReturn(page);
+        when(searchService.resolveParticipantNames(any(), eq(false)))
+                .thenReturn(java.util.Map.of(1L, sellerAlias, 2L, buyerAlias));
+
+        Page<TradeResponse> result = tradeService.listTrades(null, null, null, null, 1, 10, reviewer);
+
+        assertEquals(sellerAlias, result.getContent().get(0).getSellerName());
+        assertEquals(buyerAlias, result.getContent().get(0).getBuyerName());
+        verify(searchService).resolveParticipantNames(any(), eq(false));
     }
 
     @Test
@@ -925,16 +912,11 @@ class TradeServiceTest {
     @DisplayName("normalizeIdentity-buyer身份（小写）")
     void testNormalizeIdentityBuyerLowercase() {
         testTransaction.setBuyerId(2L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
 
         Page<Transaction> page = new PageImpl<>(java.util.Arrays.asList(testTransaction));
         when(transactionRepository.findByUserIdRelated(
                 any(), any(), any(), any(), any(), eq("buyer"), any(), any(), any(Pageable.class)))
                 .thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(java.util.Arrays.asList(seller, buyer));
 
         Page<TradeResponse> result = tradeService.listMyTrades(
                 currentUser, null, null, null, null, "buyer", null, null, 1, 10);
@@ -945,14 +927,11 @@ class TradeServiceTest {
     @DisplayName("listMyTrades-buyerId为0时buyerName显示待定")
     void testListMyTradesBuyerIdZeroV2() {
         testTransaction.setBuyerId(0L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
 
         Page<Transaction> page = new PageImpl<>(java.util.Arrays.asList(testTransaction));
         when(transactionRepository.findByUserIdRelated(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(Pageable.class)))
                 .thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(java.util.Arrays.asList(seller));
 
         Page<TradeResponse> result = tradeService.listMyTrades(
                 currentUser, null, null, null, null, null, null, null, 1, 10);
@@ -963,14 +942,11 @@ class TradeServiceTest {
     @DisplayName("listTrades-buyerId为0时buyerName显示待定")
     void testListTradesBuyerIdZeroV2() {
         testTransaction.setBuyerId(0L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
 
         Page<Transaction> page = new PageImpl<>(java.util.Arrays.asList(testTransaction));
         when(transactionRepository.search(any(), any(), any(), any(), any(Pageable.class))).thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(java.util.Arrays.asList(seller));
 
-        Page<TradeResponse> result = tradeService.listTrades(null, null, null, null, 1, 10);
+        Page<TradeResponse> result = tradeService.listTrades(null, null, null, null, 1, 10, null);
         assertEquals("待定", result.getContent().get(0).getBuyerName());
     }
 
@@ -978,16 +954,11 @@ class TradeServiceTest {
     @DisplayName("normalizeIdentity-SELLER身份（大写转小写）")
     void testNormalizeIdentitySellerUppercase() {
         testTransaction.setBuyerId(2L);
-        User seller = User.builder().username("seller").realName("Seller").build();
-        seller.setId(1L);
-        User buyer = User.builder().username("buyer").realName("Buyer").build();
-        buyer.setId(2L);
 
         Page<Transaction> page = new PageImpl<>(java.util.Arrays.asList(testTransaction));
         when(transactionRepository.findByUserIdRelated(
                 any(), any(), any(), any(), any(), eq("seller"), any(), any(), any(Pageable.class)))
                 .thenReturn(page);
-        when(userRepository.findAllById(any())).thenReturn(java.util.Arrays.asList(seller, buyer));
 
         Page<TradeResponse> result = tradeService.listMyTrades(
                 currentUser, null, null, null, null, "SELLER", null, null, 1, 10);

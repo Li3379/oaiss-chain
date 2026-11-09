@@ -473,7 +473,8 @@ class TradeControllerTest {
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
         Page<TradeResponse> page = new PageImpl<>(List.of(tradeResponse));
-        when(tradeService.listTrades(isNull(), isNull(), isNull(), isNull(), eq(1), eq(10)))
+        when(tradeService.listTrades(isNull(), isNull(), isNull(), isNull(), eq(1), eq(10),
+                any(JwtUserDetails.class)))
                 .thenReturn(page);
 
         // When & Then
@@ -483,7 +484,8 @@ class TradeControllerTest {
                 .andExpect(jsonPath("$.data.content").isArray())
                 .andExpect(jsonPath("$.data.content[0].id").value(1));
 
-        verify(tradeService, times(1)).listTrades(isNull(), isNull(), isNull(), isNull(), eq(1), eq(10));
+        verify(tradeService, times(1)).listTrades(isNull(), isNull(), isNull(), isNull(), eq(1), eq(10),
+                any(JwtUserDetails.class));
     }
 
     @Test
@@ -496,7 +498,8 @@ class TradeControllerTest {
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
         Page<TradeResponse> page = new PageImpl<>(List.of(tradeResponse));
-        when(tradeService.listTrades(eq(1L), eq(2L), eq(1), eq(1), eq(1), eq(20)))
+        when(tradeService.listTrades(eq(1L), eq(2L), eq(1), eq(1), eq(1), eq(20),
+                any(JwtUserDetails.class)))
                 .thenReturn(page);
 
         // When & Then
@@ -510,7 +513,8 @@ class TradeControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
-        verify(tradeService, times(1)).listTrades(eq(1L), eq(2L), eq(1), eq(1), eq(1), eq(20));
+        verify(tradeService, times(1)).listTrades(eq(1L), eq(2L), eq(1), eq(1), eq(1), eq(20),
+                any(JwtUserDetails.class));
     }
 
     @Test
@@ -524,7 +528,8 @@ class TradeControllerTest {
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
         // Mock service to throw authorization exception
-        when(tradeService.listTrades(isNull(), isNull(), isNull(), isNull(), eq(1), eq(10)))
+        when(tradeService.listTrades(isNull(), isNull(), isNull(), isNull(), eq(1), eq(10),
+                any(JwtUserDetails.class)))
                 .thenThrow(new BusinessException(403, "无权限查询所有交易"));
 
         // When & Then - GlobalExceptionHandler converts to HTTP 400 with code 403
@@ -532,7 +537,8 @@ class TradeControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(403));
 
-        verify(tradeService, times(1)).listTrades(isNull(), isNull(), isNull(), isNull(), eq(1), eq(10));
+        verify(tradeService, times(1)).listTrades(isNull(), isNull(), isNull(), isNull(), eq(1), eq(10),
+                any(JwtUserDetails.class));
     }
 
     // ==================== My Trades Tests ====================

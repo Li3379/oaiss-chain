@@ -214,6 +214,7 @@ public class TradeController {
     })
     @PreAuthorize("hasAnyRole('ADMIN', 'REVIEWER', 'THIRD_PARTY')")
     public ApiResponse<Page<TradeResponse>> listTrades(
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
             @Parameter(description = "卖方企业ID筛选", example = "1")
             @RequestParam(required = false) Long sellerId,
             @Parameter(description = "买方企业ID筛选", example = "2")
@@ -226,7 +227,8 @@ public class TradeController {
             @RequestParam(defaultValue = "1") Integer page,
             @Parameter(description = "每页数量", example = "10")
             @RequestParam(defaultValue = "10") Integer size) {
-        return ApiResponse.success(tradeService.listTrades(sellerId, buyerId, tradeType, status, page, size));
+        return ApiResponse.success(tradeService.listTrades(
+                sellerId, buyerId, tradeType, status, page, size, currentUser));
     }
 
     /**
