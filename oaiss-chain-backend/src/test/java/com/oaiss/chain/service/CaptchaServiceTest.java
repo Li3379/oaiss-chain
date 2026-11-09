@@ -102,18 +102,6 @@ class CaptchaServiceTest {
     }
 
     @Test
-    @DisplayName("发送短信验证码")
-    void testSendSmsCode() {
-        assertDoesNotThrow(() -> captchaService.sendSmsCode("13800138000", 1));
-    }
-
-    @Test
-    @DisplayName("发送邮箱验证码")
-    void testSendEmailCode() {
-        assertDoesNotThrow(() -> captchaService.sendEmailCode("test@example.com", 1));
-    }
-
-    @Test
     @DisplayName("生成多个验证码应有不同key")
     void testGenerateMultipleCaptchas() {
         CaptchaResponse response1 = captchaService.generateCaptcha();
@@ -177,13 +165,6 @@ class CaptchaServiceTest {
         captchaService.verifyCaptcha(response.getCaptchaKey(), "XXXX"); // first verify removes it
         CaptchaVerifyResult result = captchaService.verifyCaptchaDetailed(response.getCaptchaKey(), "XXXX");
         assertEquals(CaptchaVerifyResult.NOT_FOUND, result);
-    }
-
-    @Test
-    @DisplayName("sendSmsCode和sendEmailCode不应抛异常")
-    void testSendCodesDoNotThrow() {
-        assertDoesNotThrow(() -> captchaService.sendSmsCode("13800138000", 1));
-        assertDoesNotThrow(() -> captchaService.sendEmailCode("test@example.com", 2));
     }
 
     @SuppressWarnings("unchecked")

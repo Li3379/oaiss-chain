@@ -551,8 +551,8 @@ class JwtAuthenticationFilterTest {
     @Test
     @DisplayName("合法白名单子路径应正常放行")
     void doFilterInternal_legitimateWhitelistSubpath_shouldPassThrough() throws ServletException, IOException {
-        // Arrange: /api/v1/captcha/sms/send is a legitimate sub-path under /api/v1/captcha/
-        request.setRequestURI("/api/v1/captcha/sms/send");
+        // Arrange: /api/v1/captcha/verify is a legitimate sub-path under /api/v1/captcha/
+        request.setRequestURI("/api/v1/captcha/verify");
 
         // Act
         filter.doFilterInternal(request, response, filterChain);

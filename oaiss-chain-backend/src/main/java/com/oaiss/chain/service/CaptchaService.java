@@ -144,50 +144,6 @@ public class CaptchaService {
         return verifyCaptchaDetailed(captchaKey, userInput) == CaptchaVerifyResult.SUCCESS;
     }
 
-    /**
-     * 发送短信验证码
-     */
-    public void sendSmsCode(String phone, Integer type) {
-        // 生成6位验证码
-        String code = String.format("%06d", random.nextInt(1000000));
-        String key = "SMS_" + phone + "_" + type;
-        
-        if (redisTemplate != null) {
-            try {
-                redisTemplate.opsForValue().set("sms:" + key, code, EXPIRE_SECONDS, TimeUnit.SECONDS);
-            } catch (Exception e) {
-                captchaStore.put(key, new CaptchaEntry(code, System.currentTimeMillis()));
-            }
-        } else {
-            captchaStore.put(key, new CaptchaEntry(code, System.currentTimeMillis()));
-        }
-        
-        // 实际项目中应调用短信服务发送，日志脱敏
-        log.info("SMS code sent to {}: [MASKED] (type: {})", phone, type);
-    }
-
-    /**
-     * 发送邮箱验证码
-     */
-    public void sendEmailCode(String email, Integer type) {
-        // 生成6位验证码
-        String code = String.format("%06d", random.nextInt(1000000));
-        String key = "EMAIL_" + email + "_" + type;
-        
-        if (redisTemplate != null) {
-            try {
-                redisTemplate.opsForValue().set("email:" + key, code, 600, TimeUnit.SECONDS);
-            } catch (Exception e) {
-                captchaStore.put(key, new CaptchaEntry(code, System.currentTimeMillis()));
-            }
-        } else {
-            captchaStore.put(key, new CaptchaEntry(code, System.currentTimeMillis()));
-        }
-        
-        // 实际项目中应调用邮件服务发送，日志脱敏
-        log.info("Email code sent to {}: [MASKED] (type: {})", email, type);
-    }
-
     // ==================== 私有方法 ====================
 
     /**

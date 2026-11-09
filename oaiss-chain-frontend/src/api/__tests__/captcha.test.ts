@@ -12,7 +12,7 @@ vi.mock('../request', () => ({
   },
 }))
 
-import { generateCaptcha, verifyCaptcha, sendSmsCode, sendEmailCode } from '../captcha'
+import { generateCaptcha, verifyCaptcha } from '../captcha'
 
 describe('captcha api client', () => {
   beforeEach(() => {
@@ -40,23 +40,5 @@ describe('captcha api client', () => {
       captchaCode: 'ABCD',
     })
     expect(result).toBe(true)
-  })
-
-  it('maps SMS requests to backend target/type payloads', async () => {
-    await sendSmsCode({ phone: '13800138000' })
-
-    expect(requestMock.post).toHaveBeenCalledWith('/captcha/sms/send', {
-      target: '13800138000',
-      type: 1,
-    })
-  })
-
-  it('maps email requests to backend target/type payloads', async () => {
-    await sendEmailCode({ email: 'qa@example.com', type: 2 })
-
-    expect(requestMock.post).toHaveBeenCalledWith('/captcha/email/send', {
-      target: 'qa@example.com',
-      type: 2,
-    })
   })
 })

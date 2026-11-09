@@ -2,7 +2,6 @@ package com.oaiss.chain.controller;
 
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.CaptchaResponse;
-import com.oaiss.chain.dto.CaptchaSendRequest;
 import com.oaiss.chain.service.CaptchaService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -10,7 +9,6 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -20,7 +18,7 @@ import com.oaiss.chain.annotation.RateLimit;
 
 /**
  * ==============================================================================
- * 【业务模块】：06. 安全验证码与多通道身份核验 (Captcha & Verification)
+ * 【业务模块】：06. 图形验证码与身份核验 (Graphical Captcha & Verification)
  * 【服务角色】：全系统角色（企业、审核员、第三方监管、管理员）
  * 【对应前端页面与路由】：
  *   - 登录页面: views/Login.vue -> 路由: /login
@@ -89,73 +87,5 @@ public class CaptchaController {
         String key = body.get("captchaKey");
         String code = body.get("captchaCode");
         return ApiResponse.success(captchaService.verifyCaptcha(key, code));
-    }
-
-    /**
-     * 【业务功能】：向指定手机号发送短信动态验证码
-     * 【对应前端页面】：views/Login.vue, views/enterprise/UserProfile.vue
-     * 【对应前端API】：api/captcha.ts -> sendSmsCode()
-     * 【可见UI操作】：点击【获取短信验证码】按钮，触发倒计时
-     */
-    @AuditLog(module = "验证码", action = "发送短信验证码", description = "验证码 发送短信验证码")
-    @RateLimit(key = "captcha:sms:send", limit = 1, period = 60, limitType = RateLimit.LimitType.IP)
-    @PostMapping("/sms/send")
-    @Operation(
-        summary = "发送短信验证码", 
-        description = "向指定手机号发送短信验证码。用于手机验证、找回密码等场景。验证码有效期为5分钟。"
-    )
-    @ApiResponses(value = {
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "200", 
-            description = "发送成功"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "400", 
-            description = "手机号格式错误"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "429", 
-            description = "发送过于频繁，请稍后再试"
-        )
-    })
-    public ApiResponse<Void> sendSmsCode(
-            @Parameter(description = "发送短信验证码请求", required = true)
-            @Valid @RequestBody CaptchaSendRequest request) {
-        captchaService.sendSmsCode(request.getTarget(), request.getType());
-        return ApiResponse.success(null, "验证码已发送");
-    }
-
-    /**
-     * 【业务功能】：向指定邮箱发送动态验证码
-     * 【对应前端页面】：views/Login.vue, views/enterprise/UserProfile.vue
-     * 【对应前端API】：api/captcha.ts -> sendEmailCode()
-     * 【可见UI操作】：点击【发送邮箱验证码】按钮
-     */
-    @AuditLog(module = "验证码", action = "发送邮箱验证码", description = "验证码 发送邮箱验证码")
-    @RateLimit(key = "captcha:email:send", limit = 1, period = 60, limitType = RateLimit.LimitType.IP)
-    @PostMapping("/email/send")
-    @Operation(
-        summary = "发送邮箱验证码", 
-        description = "向指定邮箱发送验证码。用于邮箱验证、找回密码等场景。验证码有效期为10分钟。"
-    )
-    @ApiResponses(value = {
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "200", 
-            description = "发送成功"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "400", 
-            description = "邮箱格式错误"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "429", 
-            description = "发送过于频繁"
-        )
-    })
-    public ApiResponse<Void> sendEmailCode(
-            @Parameter(description = "发送邮箱验证码请求", required = true)
-            @Valid @RequestBody CaptchaSendRequest request) {
-        captchaService.sendEmailCode(request.getTarget(), request.getType());
-        return ApiResponse.success(null, "验证码已发送至邮箱");
     }
 }

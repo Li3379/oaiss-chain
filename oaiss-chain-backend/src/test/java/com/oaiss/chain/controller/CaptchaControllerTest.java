@@ -2,7 +2,6 @@ package com.oaiss.chain.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.dto.CaptchaResponse;
-import com.oaiss.chain.dto.CaptchaSendRequest;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.service.CaptchaService;
 import org.junit.jupiter.api.BeforeEach;
@@ -102,75 +101,5 @@ class CaptchaControllerTest {
                 .andExpect(jsonPath("$.data").value(false));
 
         verify(captchaService).verifyCaptcha("captcha-uuid-123", "wrong");
-    }
-
-    @Test
-    @DisplayName("发送短信验证码成功")
-    void testSendSmsCodeSuccess() throws Exception {
-        doNothing().when(captchaService).sendSmsCode("13800138000", 1);
-
-        CaptchaSendRequest request = CaptchaSendRequest.builder()
-                .target("13800138000").type(1).build();
-
-        mockMvc.perform(post("/captcha/sms/send")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.message").value("验证码已发送"));
-
-        verify(captchaService).sendSmsCode("13800138000", 1);
-    }
-
-    @Test
-    @DisplayName("发送短信验证码-默认类型")
-    void testSendSmsCodeDefaultType() throws Exception {
-        doNothing().when(captchaService).sendSmsCode("13800138000", 1);
-
-        CaptchaSendRequest request = CaptchaSendRequest.builder()
-                .target("13800138000").build();
-
-        mockMvc.perform(post("/captcha/sms/send")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
-
-        verify(captchaService).sendSmsCode("13800138000", 1);
-    }
-
-    @Test
-    @DisplayName("发送邮箱验证码成功")
-    void testSendEmailCodeSuccess() throws Exception {
-        doNothing().when(captchaService).sendEmailCode("user@example.com", 1);
-
-        CaptchaSendRequest request = CaptchaSendRequest.builder()
-                .target("user@example.com").type(1).build();
-
-        mockMvc.perform(post("/captcha/email/send")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.message").value("验证码已发送至邮箱"));
-
-        verify(captchaService).sendEmailCode("user@example.com", 1);
-    }
-
-    @Test
-    @DisplayName("发送邮箱验证码-默认类型")
-    void testSendEmailCodeDefaultType() throws Exception {
-        doNothing().when(captchaService).sendEmailCode("user@example.com", 1);
-
-        CaptchaSendRequest request = CaptchaSendRequest.builder()
-                .target("user@example.com").build();
-
-        mockMvc.perform(post("/captcha/email/send")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
-
-        verify(captchaService).sendEmailCode("user@example.com", 1);
     }
 }
