@@ -155,8 +155,7 @@ async function submitBonus(): Promise<void> {
 }
 
 /**
- * 重新评级的完整交互（二次确认 + 新分数回显）在 Task 2 接线时补齐；
- * 本任务先落声明与前置校验，保证模板侧标识符先于引用存在。
+ * 重新评级：按企业履约行为重算分数与等级，成功后回显新分数并刷新两个名单。
  */
 async function submitEvaluate(): Promise<void> {
   const enterpriseId = Number(evaluateForm.enterpriseId)
@@ -164,7 +163,33 @@ async function submitEvaluate(): Promise<void> {
     ElMessage.warning(t('creditManage.bonusValidation'))
     return
   }
-  evaluateSubmitting.value = false
+
+  try {
+    await ElMessageBox.confirm(
+      t('creditManage.evaluateConfirm'),
+      t('creditManage.evaluateConfirmTitle'),
+      { type: 'info' },
+    )
+  } catch {
+    return
+  }
+
+  try {
+    evaluateSubmitting.value = true
+    const result = await evaluateLevel(enterpriseId)
+    ElMessage.success(
+      t('creditManage.evaluateSuccess', {
+        name: result?.enterpriseName ?? '',
+        score: result?.score ?? '-',
+        level: result?.level ?? '-',
+      }),
+    )
+    await Promise.all([fetchRestricted(), fetchFrozen()])
+  } catch {
+    ElMessage.error(t('creditManage.evaluateFailed'))
+  } finally {
+    evaluateSubmitting.value = false
+  }
 }
 
 async function loadHistory(): Promise<void> {
@@ -189,6 +214,26 @@ async function loadHistory(): Promise<void> {
 function onHistorySearch(): void {
   page.value = 1
   void loadHistory()
+}
+
+/** 信誉明细选中企业即加载第一页：可见明细 Tab 时不必再点一次查询 */
+function onHistoryEnterpriseChange(): void {
+  page.value = 1
+  historyList.value = []
+  total.value = 0
+  void loadHistory()
+}
+
+/** 分值变化带符号展示（加分显示 +N，扣分显示 -N） */
+function formatPointsChanged(points: number | undefined): string {
+  const value = Number(points ?? 0)
+  return value > 0 ? `+${value}` : String(value)
+}
+
+/** 分值变化的语义色：增加为 success，减少为 danger */
+function pointsTone(points: number | undefined): 'success' | 'danger' {
+  const value = Number(points ?? 0)
+  return value > 0 ? 'success' : 'danger'
 }
 
 function onHistorySizeChange(size: number): void {
@@ -299,25 +344,160 @@ onMounted(() => {
 
       <el-tab-pane :label="t('creditManage.tabEvaluate')" name="evaluate">
         <DataPanel :title="t('creditManage.panelEvaluateTitle')">
-          <EmptyHint :description="t('creditManage.tabEvaluate')" />
+          <el-form label-position="top">
+            <el-form-item :label="t('creditManage.selectEnterprise')">
+              <el-select
+                v-model="evaluateForm.enterpriseId"
+                filterable
+                v-loading="enterpriseOptionsLoading"
+                :placeholder="t('creditManage.selectEnterprise')"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="option in enterpriseOptions"
+                  :key="option.enterpriseId"
+                  :label="option.label"
+                  :value="option.enterpriseId"
+                />
+              </el-select>
+            </el-form-item>
+            <el-button type="primary" :loading="evaluateSubmitting" @click="submitEvaluate">
+              {{ t('creditManage.evaluateSubmit') }}
+            </el-button>
+          </el-form>
         </DataPanel>
       </el-tab-pane>
 
       <el-tab-pane :label="t('creditManage.tabRestricted')" name="restricted">
-        <DataPanel :title="t('creditManage.panelRestrictedTitle')">
-          <EmptyHint :description="t('creditManage.restrictedEmpty')" />
+        <DataPanel
+          :title="t('creditManage.panelRestrictedTitle')"
+          :meta="t('creditManage.panelMeta', { total: restrictedList.length })"
+        >
+          <el-table :data="restrictedList" v-loading="restrictedLoading">
+            <template #empty>
+              <EmptyHint :description="t('creditManage.restrictedEmpty')" />
+            </template>
+            <el-table-column prop="enterpriseId" :label="t('creditManage.colEnterpriseId')" min-width="120" />
+            <el-table-column prop="enterpriseName" :label="t('creditManage.colEnterpriseName')" min-width="160" />
+            <el-table-column prop="score" :label="t('creditManage.colScore')" width="90" />
+            <el-table-column prop="level" :label="t('creditManage.colLevel')" width="110" />
+            <el-table-column :label="t('creditManage.colRestrictTypes')" min-width="220">
+              <template #default="{ row }">
+                <el-tag v-if="row.tradeRestricted" type="warning" size="small" class="restrict-tag">
+                  {{ t('creditManage.restrictLowScore') }}
+                </el-tag>
+                <el-tag v-if="row.accountFrozen" type="danger" size="small" class="restrict-tag">
+                  {{ t('creditManage.restrictFrozen') }}
+                </el-tag>
+                <el-tag v-if="row.delisted" type="danger" size="small" class="restrict-tag">
+                  {{ t('creditManage.restrictDelisted') }}
+                </el-tag>
+                <span v-if="!row.tradeRestricted && !row.accountFrozen && !row.delisted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('creditManage.colLastEvaluated')" min-width="170">
+              <template #default="{ row }">{{ formatDateTime(row.lastEvaluatedAt) }}</template>
+            </el-table-column>
+          </el-table>
         </DataPanel>
       </el-tab-pane>
 
       <el-tab-pane :label="t('creditManage.tabFrozen')" name="frozen">
-        <DataPanel :title="t('creditManage.panelFrozenTitle')">
-          <EmptyHint :description="t('creditManage.frozenEmpty')" />
+        <DataPanel
+          :title="t('creditManage.panelFrozenTitle')"
+          :meta="t('creditManage.panelMeta', { total: frozenList.length })"
+        >
+          <el-table :data="frozenList" v-loading="frozenLoading">
+            <template #empty>
+              <EmptyHint :description="t('creditManage.frozenEmpty')" />
+            </template>
+            <el-table-column prop="enterpriseId" :label="t('creditManage.colEnterpriseId')" min-width="120" />
+            <el-table-column prop="enterpriseName" :label="t('creditManage.colEnterpriseName')" min-width="160" />
+            <el-table-column prop="score" :label="t('creditManage.colScore')" width="90" />
+            <el-table-column prop="level" :label="t('creditManage.colLevel')" width="110" />
+            <el-table-column :label="t('creditManage.colRestrictTypes')" min-width="220">
+              <template #default="{ row }">
+                <el-tag v-if="row.tradeRestricted" type="warning" size="small" class="restrict-tag">
+                  {{ t('creditManage.restrictLowScore') }}
+                </el-tag>
+                <el-tag v-if="row.accountFrozen" type="danger" size="small" class="restrict-tag">
+                  {{ t('creditManage.restrictFrozen') }}
+                </el-tag>
+                <el-tag v-if="row.delisted" type="danger" size="small" class="restrict-tag">
+                  {{ t('creditManage.restrictDelisted') }}
+                </el-tag>
+                <span v-if="!row.tradeRestricted && !row.accountFrozen && !row.delisted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('creditManage.colLastEvaluated')" min-width="170">
+              <template #default="{ row }">{{ formatDateTime(row.lastEvaluatedAt) }}</template>
+            </el-table-column>
+          </el-table>
         </DataPanel>
       </el-tab-pane>
 
       <el-tab-pane :label="t('creditManage.tabHistory')" name="history">
-        <DataPanel :title="t('creditManage.panelHistoryTitle')">
-          <EmptyHint :description="t('creditManage.historySelectHint')" />
+        <DataPanel
+          :title="t('creditManage.panelHistoryTitle')"
+          :meta="t('creditManage.panelMeta', { total })"
+        >
+          <FilterBar :aria-label="t('creditManage.filterLabel')">
+            <label class="pen-field">
+              <span class="pen-field__label">{{ t('creditManage.selectEnterprise') }}</span>
+              <el-select
+                v-model="historyEnterpriseId"
+                filterable
+                v-loading="enterpriseOptionsLoading"
+                :placeholder="t('creditManage.selectEnterprise')"
+                style="width: 240px"
+                @change="onHistoryEnterpriseChange"
+              >
+                <el-option
+                  v-for="option in enterpriseOptions"
+                  :key="option.enterpriseId"
+                  :label="option.label"
+                  :value="option.enterpriseId"
+                />
+              </el-select>
+            </label>
+            <el-button type="primary" @click="onHistorySearch">{{ t('common.search') }}</el-button>
+            <el-button @click="onHistorySearch">{{ t('common.refresh') }}</el-button>
+          </FilterBar>
+
+          <el-table v-if="historyEnterpriseId" :data="historyList" v-loading="historyLoading">
+            <template #empty>
+              <EmptyHint :description="t('creditManage.historyEmpty')" />
+            </template>
+            <el-table-column prop="eventTypeName" :label="t('creditManage.colEventType')" min-width="130" />
+            <el-table-column prop="eventDescription" :label="t('creditManage.colEventDescription')" min-width="220" show-overflow-tooltip />
+            <el-table-column :label="t('creditManage.colPointsChanged')" width="120">
+              <template #default="{ row }">
+                <el-tag :type="pointsTone(row.pointsChanged)" size="small">
+                  {{ formatPointsChanged(row.pointsChanged) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="scoreBefore" :label="t('creditManage.colScoreBefore')" width="110" />
+            <el-table-column prop="scoreAfter" :label="t('creditManage.colScoreAfter')" width="110" />
+            <el-table-column prop="triggeredByName" :label="t('creditManage.colTriggeredBy')" min-width="130" />
+            <el-table-column :label="t('creditManage.colTriggeredAt')" min-width="170">
+              <template #default="{ row }">{{ formatDateTime(row.triggeredAt) }}</template>
+            </el-table-column>
+          </el-table>
+          <EmptyHint v-else :description="t('creditManage.historySelectHint')" />
+
+          <template #footer>
+            <el-pagination
+              v-model:current-page="page"
+              v-model:page-size="pageSize"
+              background
+              :page-sizes="[10, 20, 50]"
+              layout="total, sizes, prev, pager, next, jumper"
+              :total="total"
+              @size-change="onHistorySizeChange"
+              @current-change="onHistoryCurrentChange"
+            />
+          </template>
         </DataPanel>
       </el-tab-pane>
     </el-tabs>
@@ -329,5 +509,10 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+}
+
+/* 同一单元格内的多个处置徽标之间留出间距 */
+.restrict-tag + .restrict-tag {
+  margin-left: var(--space-1);
 }
 </style>
