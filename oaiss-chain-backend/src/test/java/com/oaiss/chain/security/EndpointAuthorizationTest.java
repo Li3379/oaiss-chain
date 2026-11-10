@@ -42,6 +42,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -188,6 +189,21 @@ class EndpointAuthorizationTest {
                 com.oaiss.chain.service.AuctionMatchingScheduler auctionMatchingScheduler) {
             return new com.oaiss.chain.controller.DoubleAuctionController(
                     doubleAuctionService, auctionMatchingScheduler);
+        }
+
+        // ========== 12-10 追加：EnterpriseInferenceController（不改动既有 Bean） ==========
+
+        /**
+         * 12-10 追加：企业推断自动落线索的编排依赖，不改动既有 Bean。
+         * {@code RegulatoryFindingService} / {@code EnterpriseInferenceService} 的 mock
+         * 12-03 已声明，这里直接复用、不重复声明（重复会导致同类型双 Bean）。
+         */
+        @Bean
+        com.oaiss.chain.controller.EnterpriseInferenceController enterpriseInferenceController(
+                com.oaiss.chain.service.ml.EnterpriseInferenceService enterpriseInferenceService,
+                com.oaiss.chain.service.RegulatoryFindingService regulatoryFindingService) {
+            return new com.oaiss.chain.controller.EnterpriseInferenceController(
+                    enterpriseInferenceService, regulatoryFindingService);
         }
     }
 
@@ -658,6 +674,142 @@ class EndpointAuthorizationTest {
                     fromInferenceRequest(), currentPrincipal());
             assertNotNull(response, "管理员调用应正常返回");
             Mockito.verify(inferenceService).inferEnterprise(Mockito.eq(1L), Mockito.any());
+        }
+    }
+
+    // ==================== GET /predict/enterprise/{id}/inference（G-12-2：ADMIN 自动落线索、THIRD_PARTY 只读） ====================
+
+    /** at_risk 推断：既让 ADMIN 分支有机会落线索，也让「零写入」断言在命中风险时仍有意义。 */
+    private com.oaiss.chain.dto.EnterpriseInferenceResponse atRiskInference() {
+        return com.oaiss.chain.dto.EnterpriseInferenceResponse.builder()
+                .enterpriseId(1L)
+                .complianceStatus("at_risk")
+                .verdict("at_risk")
+                .confidence(0.65)
+                .anomalyScore(-0.3)
+                .isAnomaly(true)
+                .riskFactors(List.of("credit_score_low"))
+                .modelVersion("1.0.0")
+                .build();
+    }
+
+    /**
+     * 只读边界（T-12-39）：THIRD_PARTY 调用推断端点放行（注解读作 THIRD_PARTY+ADMIN），
+     * 但绝不产生任何业务写入。断言分两层：
+     * <ol>
+     *   <li>推断确实被调用，且控制器收到的主体带 THIRD_PARTY 角色——
+     *       这排除了「主体未解析/为 null 导致谁都不写」的假绿；</li>
+     *   <li>{@code verifyNoInteractions(findingService)} 证明该分支确实没触碰写服务。</li>
+     * </ol>
+     */
+    @Test
+    @DisplayName("企业推断-第三方监管放行但零写入（只读边界，D-02 / T-12-39）")
+    void inferEnterprise_thirdParty_allowedButWritesNothing() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.EnterpriseInferenceController controller =
+                    ctx.getBean(com.oaiss.chain.controller.EnterpriseInferenceController.class);
+            com.oaiss.chain.service.ml.EnterpriseInferenceService inferenceService =
+                    ctx.getBean(com.oaiss.chain.service.ml.EnterpriseInferenceService.class);
+            com.oaiss.chain.service.RegulatoryFindingService findingService =
+                    ctx.getBean(com.oaiss.chain.service.RegulatoryFindingService.class);
+
+            Mockito.when(inferenceService.inferEnterprise(Mockito.eq(1L), Mockito.any()))
+                    .thenReturn(atRiskInference());
+
+            authenticateAs("THIRD_PARTY");
+
+            ApiResponse<com.oaiss.chain.dto.EnterpriseInferenceResponse> response =
+                    controller.inferEnterprise(1L, currentPrincipal());
+
+            assertNotNull(response, "第三方监管调用推断应放行（只读）");
+            assertNull(response.getData().getFindingId(),
+                    "THIRD_PARTY 不应得到 findingId（只读，不落线索）");
+            // 主体确实解析成了 THIRD_PARTY：否则下面的「零写入」只是空转
+            Mockito.verify(inferenceService).inferEnterprise(Mockito.eq(1L),
+                    Mockito.argThat(u -> u != null && u.hasRole("THIRD_PARTY")));
+            Mockito.verifyNoInteractions(findingService);
+        }
+    }
+
+    /** ADMIN 命中风险时恰好落一条线索，并把线索主键回填到响应（G-12-2 的主路径）。 */
+    @Test
+    @DisplayName("企业推断-管理员命中风险恰好落一条线索并回填 findingId")
+    void inferEnterprise_admin_recordsFindingOnce() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.EnterpriseInferenceController controller =
+                    ctx.getBean(com.oaiss.chain.controller.EnterpriseInferenceController.class);
+            com.oaiss.chain.service.ml.EnterpriseInferenceService inferenceService =
+                    ctx.getBean(com.oaiss.chain.service.ml.EnterpriseInferenceService.class);
+            com.oaiss.chain.service.RegulatoryFindingService findingService =
+                    ctx.getBean(com.oaiss.chain.service.RegulatoryFindingService.class);
+
+            // id 在 BaseEntity 上，@Builder 不含父类字段——只能 build() 后 setId()
+            com.oaiss.chain.entity.RegulatoryFinding finding =
+                    com.oaiss.chain.entity.RegulatoryFinding.builder()
+                            .enterpriseId(1L)
+                            .ruleCode(com.oaiss.chain.entity.RegulatoryFinding.RULE_AI_COMPLIANCE_RISK)
+                            .severity(com.oaiss.chain.entity.RegulatoryFinding.SEVERITY_HIGH)
+                            .evidence("[AI_INFERENCE period=2026] complianceStatus=at_risk")
+                            .resolved(false)
+                            .build();
+            finding.setId(7L);
+
+            Mockito.when(inferenceService.inferEnterprise(Mockito.eq(1L), Mockito.any()))
+                    .thenReturn(atRiskInference());
+            Mockito.when(findingService.recordFromInference(
+                            Mockito.eq(1L), Mockito.any(), Mockito.anyInt()))
+                    .thenReturn(java.util.Optional.of(finding));
+
+            authenticateAs("ADMIN");
+
+            ApiResponse<com.oaiss.chain.dto.EnterpriseInferenceResponse> response =
+                    controller.inferEnterprise(1L, currentPrincipal());
+
+            assertNotNull(response);
+            assertEquals(7L, response.getData().getFindingId(), "findingId 应回填线索主键 7");
+            Mockito.verify(findingService, Mockito.times(1))
+                    .recordFromInference(Mockito.eq(1L), Mockito.any(), Mockito.anyInt());
+        }
+    }
+
+    /**
+     * 拒绝发生在方法体之前（T-12-08 保持）：ENTERPRISE 不在注解角色集内。
+     * 同时断言零写入——若拒绝失效而方法体被执行，这里会因写入被记录而变红。
+     */
+    @Test
+    @DisplayName("企业推断-企业角色被方法级安全拒绝且零写入")
+    void inferEnterprise_enterpriseRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.EnterpriseInferenceController controller =
+                    ctx.getBean(com.oaiss.chain.controller.EnterpriseInferenceController.class);
+            com.oaiss.chain.service.RegulatoryFindingService findingService =
+                    ctx.getBean(com.oaiss.chain.service.RegulatoryFindingService.class);
+
+            authenticateAs("ENTERPRISE");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.inferEnterprise(1L, currentPrincipal()),
+                    "企业用户不应能遍历同行的合规画像（REQ-R3-08）");
+            Mockito.verifyNoInteractions(findingService);
+        }
+    }
+
+    /** 审核员不承担监管画像职责，同样必须在拒绝前不发生任何写入。 */
+    @Test
+    @DisplayName("企业推断-审核员角色被方法级安全拒绝且零写入")
+    void inferEnterprise_reviewerRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            com.oaiss.chain.controller.EnterpriseInferenceController controller =
+                    ctx.getBean(com.oaiss.chain.controller.EnterpriseInferenceController.class);
+            com.oaiss.chain.service.RegulatoryFindingService findingService =
+                    ctx.getBean(com.oaiss.chain.service.RegulatoryFindingService.class);
+
+            authenticateAs("REVIEWER");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.inferEnterprise(1L, currentPrincipal()),
+                    "审核员不承担监管画像职责");
+            Mockito.verifyNoInteractions(findingService);
         }
     }
 

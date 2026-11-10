@@ -403,4 +403,44 @@ class RegulatoryFindingServiceTest {
         assertEquals(RegulatoryFinding.SEVERITY_MEDIUM, result.get().getSeverity());
         verify(findingRepository, times(1)).save(any(RegulatoryFinding.class));
     }
+
+    /**
+     * 真实序列「先写后读」的幂等证明（G-12-2 / T-12-40）。
+     *
+     * <p><b>为什么必须用有状态 stub：</b>{@code setUp} 把去重查询默认成 {@code List.of()}
+     * （恒空）、{@code save} 默认成「原样返回入参」。若照抄默认形状写两次调用再
+     * {@code verify(save, times(1))}，两条路都必红：两次都读到空 → save 累计 2 次；
+     * 恒返回既有线索 → save 累计 0 次。所以这里在用例内用 {@code thenAnswer}
+     * 建一个真实 store，显式定义时序（Mockito 后设的 stub 覆盖 setUp 的默认值）。</p>
+     *
+     * <p>与 {@code recordFromInference_samePeriodExisting_returnsExisting} 的分工：
+     * 那条锁「已有则复用」（{@code never()).save()}）；本条锁「无则写一次、再读则复用」。
+     * 两条各自锚定不同的序列位置，均不可删除。</p>
+     */
+    @Test
+    @DisplayName("连续两次同周期 ADMIN 推断：只落一条线索，第二次返回同一实例")
+    void recordFromInference_secondCallSamePeriod_doesNotDouble() {
+        java.util.List<RegulatoryFinding> store = new java.util.ArrayList<>();
+
+        when(findingRepository.save(any(RegulatoryFinding.class))).thenAnswer(i -> {
+            RegulatoryFinding f = i.getArgument(0);
+            f.setId(99L);
+            store.add(f);
+            return f;
+        });
+        when(findingRepository.findByEnterpriseIdAndRuleCodeAndDeletedFalseOrderByCreatedAtDesc(
+                10L, RegulatoryFinding.RULE_AI_COMPLIANCE_RISK))
+                .thenAnswer(i -> List.copyOf(store));
+
+        var first = service.recordFromInference(10L,
+                inference("1.0.0", "at_risk", false, List.of()), 2026);
+        var second = service.recordFromInference(10L,
+                inference("1.0.0", "at_risk", false, List.of()), 2026);
+
+        assertTrue(first.isPresent(), "第一次应落库");
+        assertTrue(second.isPresent(), "第二次应返回既有线索");
+        assertSame(first.get(), second.get(),
+                "第二次必须复用第一次建的那一条（走的是去重分支，不是新建）");
+        verify(findingRepository, times(1)).save(any(RegulatoryFinding.class));
+    }
 }

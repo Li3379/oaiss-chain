@@ -43,4 +43,11 @@ export interface EnterpriseInferenceResponse {
   isAnomaly: boolean
   riskFactors: string[]
   modelVersion: string
+  /**
+   * 本次推断自动生成的监管线索主键（G-12-2 / REQ-R3-06）。
+   *
+   * 仅 ADMIN 触发且命中风险时由后端回填；THIRD_PARTY 只读调用、未命中风险、
+   * 降级推断三类情况恒为 null。当前界面不消费该字段（线索在监管线索列表查看）。
+   */
+  findingId?: number | null
 }

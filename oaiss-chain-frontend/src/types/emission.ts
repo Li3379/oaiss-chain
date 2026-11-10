@@ -27,7 +27,12 @@ export interface EmissionRating {
 
 /** 碳排放预测请求 */
 export interface CarbonPredictionRequest {
-  enterpriseId: number
+  /**
+   * 目标企业 ID，可选。
+   * 可选：ENTERPRISE 由后端按 JWT 关联企业覆盖（请求体值被忽略）；仅 ADMIN 生效，
+   * ADMIN 省略时后端返回 1001。页面 UI 仍要求填写，此处的可选性只对齐后端契约。
+   */
+  enterpriseId?: number
   predictMonths?: number
 }
 

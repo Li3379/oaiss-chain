@@ -2,7 +2,6 @@ package com.oaiss.chain.dto;
 
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 
 /**
@@ -13,7 +12,13 @@ import lombok.Data;
 @Data
 public class CarbonPredictionRequest {
 
-    @NotNull(message = "企业ID不能为空")
+    /**
+     * 目标企业ID，可选。
+     *
+     * <p><b>契约：</b>ENTERPRISE 角色的实际取数企业恒由 JWT 关联企业覆盖，请求体值被忽略
+     * （D-04 归属边界）；仅 ADMIN 生效。ADMIN 省略该字段时由控制器返回 1001，
+     * 不会以 null 进入仓储查询。</p>
+     */
     private Long enterpriseId;
 
     /**

@@ -154,7 +154,9 @@ public class EmissionController {
     @PostMapping("/predict")
     @PreAuthorize("hasAnyRole('ENTERPRISE', 'ADMIN')")
     @RateLimit(key = "emission_predict", limit = 10, period = 60)
-    @Operation(summary = "AI碳排放预测", description = "基于企业历史碳排放数据，使用AI模型预测未来碳排放趋势")
+    @Operation(summary = "AI碳排放预测", description = "基于企业历史碳排放数据，使用AI模型预测未来碳排放趋势。"
+            + "enterpriseId 可选：ENTERPRISE 恒按 JWT 关联企业取数（请求体值被忽略），仅 ADMIN 生效；"
+            + "ADMIN 省略时返回 1001。")
     @ApiResponses(value = {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "预测成功"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "预测参数无效或历史数据不足"),
@@ -173,6 +175,10 @@ public class EmissionController {
      *
      * <p>返回**新的**请求对象而非就地修改入参（T-12-18），并显式透传 {@code predictMonths}
      * （为 null 时保持 null，交给 service 的既有默认逻辑）。</p>
+     *
+     * <p>{@code enterpriseId} 为可选字段：ENTERPRISE 分支恒产生非 null；仅当 ADMIN 省略时
+     * {@code target} 才会为 null，此时显式抛 1001（T-12-34），避免 null 流入仓储查询后被
+     * 误报为「历史数据不足」。</p>
      */
     private CarbonPredictionRequest withTargetEnterprise(CarbonPredictionRequest request,
                                                          JwtUserDetails currentUser) {
@@ -182,6 +188,11 @@ public class EmissionController {
                     .findByUserIdAndDeletedFalse(currentUser.getUserId())
                     .orElseThrow(() -> new com.oaiss.chain.exception.BusinessException(4004, "未找到关联企业信息"));
             target = enterprise.getId();
+        }
+        if (target == null) {
+            throw new com.oaiss.chain.exception.BusinessException(
+                    com.oaiss.chain.constant.ErrorCode.PARAM_ERROR,
+                    "管理员调用需指定目标企业 enterpriseId");
         }
         CarbonPredictionRequest resolved = new CarbonPredictionRequest();
         resolved.setEnterpriseId(target);

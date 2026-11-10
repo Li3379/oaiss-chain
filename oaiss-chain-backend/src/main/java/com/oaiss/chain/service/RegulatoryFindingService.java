@@ -214,6 +214,13 @@ public class RegulatoryFindingService {
      * 优先级 {@code unknown > non_compliant > at_risk > anomalous > compliant}，
      * 降级压过一切，否则熔断时会把所有企业判成风险。</p>
      *
+     * <p><b>两个调用方（G-12-2）：</b>本方法被 {@code RegulatoryFindingController}
+     * （POST {@code /regulatory/findings/from-inference}，显式生成）与
+     * {@code EnterpriseInferenceController}（ADMIN 调用推断端点时的自动落库）共用。
+     * <b>调用方不得把 empty 变成 4xx</b>：empty 的语义是「本次推断未命中风险或已降级」，
+     * 对推断端点而言这是正常结果，仍需 200 返回推断内容；只有 POST 显式生成路径
+     * 才把 empty 视为「请求的生成动作不成立」（1001）。</p>
+     *
      * @param enterpriseId {@code Enterprise} 表主键
      * @param inference    服务端刚取得的真实推断结果（绝不来自客户端）
      * @param periodYear   观察周期（当前合规年度）

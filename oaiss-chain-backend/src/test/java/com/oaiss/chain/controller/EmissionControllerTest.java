@@ -29,6 +29,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -360,5 +361,46 @@ class EmissionControllerTest {
                 r.getEnterpriseId().equals(999L) && Integer.valueOf(3).equals(r.getPredictMonths())));
         // 管理员不应触发企业归属查询
         verifyNoInteractions(enterpriseRepository);
+    }
+
+    @Test
+    @DisplayName("企业用户不传 enterpriseId 也按 JWT 取数（G-12-4）")
+    void predict_enterpriseOmitsEnterpriseId_succeeds() throws Exception {
+        authenticateAsEnterprise(1L);
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L))
+                .thenReturn(Optional.of(enterprise(1L)));
+        when(predictionService.predict(any(CarbonPredictionRequest.class)))
+                .thenReturn(stubPredictionResponse(1L));
+
+        // 用 Map 序列化，确保请求体里真的没有 enterpriseId 键
+        String body = objectMapper.writeValueAsString(Map.of("predictMonths", 3));
+
+        mockMvc.perform(post("/emission/predict")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.enterpriseId").value(1));
+
+        verify(predictionService).predict(argThat(r ->
+                Long.valueOf(1L).equals(r.getEnterpriseId())
+                        && Integer.valueOf(3).equals(r.getPredictMonths())));
+    }
+
+    @Test
+    @DisplayName("管理员省略 enterpriseId 返回 1001 且不查库（G-12-4）")
+    void predict_adminOmitsEnterpriseId_returns1001() throws Exception {
+        authenticateAsAdmin(4L);
+
+        String body = objectMapper.writeValueAsString(Map.of("predictMonths", 3));
+
+        mockMvc.perform(post("/emission/predict")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001));
+
+        // 守卫必须在控制器拦下：null 不得流入仓储查询
+        verifyNoInteractions(predictionService);
     }
 }
