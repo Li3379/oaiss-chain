@@ -65,7 +65,7 @@ class EmissionGapPlanServiceTest {
     @DisplayName("目标年恒为当前自然年 + 1（D-01）")
     void forecastYear_isCurrentYearPlusOne() {
         stubForecast(forecastInPartialYear(partialDates(Y - 1, 12, 15)));
-        stubAuthoritativeReports(List.of(quotaReport(Y, "10000.00")));
+        stubAuthoritativeReports(settledPair(Y, "10000.00"));
 
         EmissionGapPlanResponse response = service.plan(1L, 12);
 
@@ -104,7 +104,7 @@ class EmissionGapPlanServiceTest {
         LocalDate end = LocalDate.of(Y - 1, 12, 16).plusDays(179);
 
         stubForecast(forecastWith(dates, allHundreds(dates), "1.0.0"));
-        stubAuthoritativeReports(List.of(quotaReport(Y, "10000.00")));
+        stubAuthoritativeReports(settledPair(Y, "10000.00"));
 
         EmissionGapPlanResponse response = service.plan(1L, 6);
 
@@ -127,7 +127,7 @@ class EmissionGapPlanServiceTest {
         LocalDate end = LocalDate.of(Y - 1, 12, 3).plusDays(179);
 
         stubForecast(forecastWith(dates, allHundreds(dates), "1.0.0"));
-        stubAuthoritativeReports(List.of(quotaReport(Y, "10000.00")));
+        stubAuthoritativeReports(settledPair(Y, "10000.00"));
 
         EmissionGapPlanResponse response = service.plan(1L, 6);
 
@@ -148,7 +148,7 @@ class EmissionGapPlanServiceTest {
     void fullCoverage_isNotAnnualized() {
         List<String> dates = dateRun(LocalDate.of(Y, 1, 1), Year.of(Y).length());
         stubForecast(forecastWith(dates, allHundreds(dates), "1.0.0"));
-        stubAuthoritativeReports(List.of(quotaReport(Y, "10000.00")));
+        stubAuthoritativeReports(settledPair(Y, "10000.00"));
 
         EmissionGapPlanResponse response = service.plan(1L, 12);
 
@@ -170,7 +170,7 @@ class EmissionGapPlanServiceTest {
         List<Double> emissions = List.of(999.0, 100.0, 100.0, 999.0);
 
         stubForecast(forecastWith(dates, emissions, "1.0.0"));
-        stubAuthoritativeReports(List.of(quotaReport(Y, "10000.00")));
+        stubAuthoritativeReports(settledPair(Y, "10000.00"));
 
         EmissionGapPlanResponse response = service.plan(1L, 12);
 
@@ -185,13 +185,14 @@ class EmissionGapPlanServiceTest {
     @DisplayName("目标年有配额 → baselineYear=目标年、baselineIsTarget=true")
     void baselineYear_isTargetYearWhenQuotaExists() {
         stubPartialForecast();
-        stubAuthoritativeReports(List.of(quotaReport(Y, "10000.00")));
+        stubAuthoritativeReports(settledPair(Y, "10000.00"));
 
         EmissionGapPlanResponse response = service.plan(1L, 12);
 
         assertEquals(Y, response.getBaselineYear());
         assertTrue(response.getBaselineIsTarget());
-        assertEquals(1, response.getSettledReportCount());
+        // settledPair 使基线年已结算报告数为 2（配额和不重复计入，见 helper 注释）。
+        assertEquals(2, response.getSettledReportCount());
         assertEquals(0, response.getSkippedUnsettledReports());
     }
 
@@ -201,6 +202,7 @@ class EmissionGapPlanServiceTest {
         stubPartialForecast();
         stubAuthoritativeReports(List.of(
                 quotaReport(Y - 1, "1000.00"),
+                quotaReport(Y - 1, "0.00"),
                 quotaReport(Y - 2, "5000.00")));
 
         EmissionGapPlanResponse response = service.plan(1L, 12);
@@ -216,6 +218,7 @@ class EmissionGapPlanServiceTest {
         stubPartialForecast();
         stubAuthoritativeReports(List.of(
                 quotaReport(Y - 1, "1000.00"),
+                quotaReport(Y - 1, "0.00"),
                 quotaReport(Y - 2, "5000.00"),
                 quotaReport(Y - 3, "7000.00")));
 
@@ -224,7 +227,8 @@ class EmissionGapPlanServiceTest {
         assertEquals(Y - 1, response.getBaselineYear());
         assertEquals(0, response.getAllocatedQuota().compareTo(new BigDecimal("1000.00")),
                 "只应聚合 baselineYear 的配额，实际: " + response.getAllocatedQuota());
-        assertEquals(1, response.getSettledReportCount());
+        // baselineYear 的两份报告（1000.00 + 0.00）都算已结算。
+        assertEquals(2, response.getSettledReportCount());
     }
 
     @Test
@@ -234,7 +238,8 @@ class EmissionGapPlanServiceTest {
         // Y 年有报告但无配额 → 不得被当成基准年
         stubAuthoritativeReports(List.of(
                 quotaReport(Y, null),
-                quotaReport(Y - 1, "1000.00")));
+                quotaReport(Y - 1, "1000.00"),
+                quotaReport(Y - 1, "0.00")));
 
         EmissionGapPlanResponse response = service.plan(1L, 12);
 
@@ -249,7 +254,7 @@ class EmissionGapPlanServiceTest {
     @DisplayName("缺口为正 → hasShortfall=true")
     void positiveGap_hasShortfall() {
         stubPartialForecast();
-        stubAuthoritativeReports(List.of(quotaReport(Y, "10000.00")));
+        stubAuthoritativeReports(settledPair(Y, "10000.00"));
 
         EmissionGapPlanResponse response = service.plan(1L, 12);
 
@@ -261,12 +266,91 @@ class EmissionGapPlanServiceTest {
     @DisplayName("配额超过预测 → gap 保留负值（盈余），hasShortfall=false")
     void negativeGap_isSurplusAndKeepsNegativeValue() {
         stubPartialForecast();
-        stubAuthoritativeReports(List.of(quotaReport(Y, "50000.00")));
+        stubAuthoritativeReports(settledPair(Y, "50000.00"));
 
         EmissionGapPlanResponse response = service.plan(1L, 12);
 
         assertEquals(new BigDecimal("-13500.00"), response.getGap());
         assertFalse(response.getHasShortfall());
+    }
+
+    // ==================== G-12-1：缺口可信度门槛 ====================
+
+    @Test
+    @DisplayName("基线年仅 1 份已结算报告 → insufficient_data，不判盈余")
+    void singleSettledReport_isInsufficientData() {
+        // UAT 实测形态复现：1 份已结算 + 28 份配额为 null 的未结算报告。
+        stubPartialForecast();
+        stubAuthoritativeReports(onePlusUnsettled());
+
+        EmissionGapPlanResponse response = service.plan(1L, 12);
+
+        assertEquals("insufficient_data", response.getSource(),
+                "单份结算报告不足以支撑会驱动采购决策的缺口结论");
+        assertNull(response.getPredictedEmission());
+        assertNull(response.getAllocatedQuota());
+        assertNull(response.getGap(), "降级路径不得产出任何缺口金额（尤其是负值盈余）");
+        assertFalse(response.getHasShortfall());
+        assertEquals(28, response.getSkippedUnsettledReports());
+        assertNotNull(response.getInsufficientDataReason());
+        assertTrue(response.getInsufficientDataReason().contains("已结算报告"),
+                "原因应说明结算报告数不足，实际: " + response.getInsufficientDataReason());
+        assertTrue(response.getInsufficientDataReason().contains("2"),
+                "原因应写明门槛数字 2，实际: " + response.getInsufficientDataReason());
+    }
+
+    @Test
+    @DisplayName("基线年恰好 2 份已结算（含 0.00 配额）→ 仍出数，配额和不重复计入")
+    void twoSettledReportsWithZeroQuotaCompanion_isModel() {
+        // 门槛边界：settledReportCount 恰好等于 MIN_SETTLED_REPORTS，必须放行。
+        stubPartialForecast();
+        stubAuthoritativeReports(settledPair(Y, "10000.00"));
+
+        EmissionGapPlanResponse response = service.plan(1L, 12);
+
+        assertEquals("model", response.getSource(), "恰好 2 份结算即可出数，不得降级");
+        assertEquals(0, response.getAllocatedQuota().compareTo(new BigDecimal("10000.00")),
+                "0.00 伴随报告不得改变配额和，实际: " + response.getAllocatedQuota());
+        assertEquals(2, response.getSettledReportCount());
+        assertNotNull(response.getGap());
+    }
+
+    @Test
+    @DisplayName("目标年预测合计为 0 → insufficient_data，不推导盈余")
+    void allZeroForecast_isInsufficientData() {
+        // 与 stubPartialForecast 同锚点，保证 coverageDays > 0 从而绕过步骤 5 的覆盖守卫。
+        List<String> dates = partialDates(Y - 1, 12, 15);
+        stubForecast(forecastWith(dates, zeros(dates), "1.0.0"));
+        stubAuthoritativeReports(settledPair(Y, "10000.00"));
+
+        EmissionGapPlanResponse response = service.plan(1L, 12);
+
+        assertEquals("insufficient_data", response.getSource(),
+                "全 0 预测不是模型结论，不得据此判盈余");
+        assertNull(response.getPredictedEmission());
+        assertNull(response.getGap(), "不得出现负 gap（盈余）");
+        assertFalse(response.getHasShortfall());
+        assertNotNull(response.getInsufficientDataReason());
+        assertTrue(response.getInsufficientDataReason().contains("目标年度排放合计为 0"),
+                "原因应指向零预测，实际: " + response.getInsufficientDataReason());
+    }
+
+    @Test
+    @DisplayName("两道守卫同时触发 → 原因指向报告数不足，不掩盖真正原因")
+    void bothGuardsTriggered_reportsReasonFirst() {
+        List<String> dates = partialDates(Y - 1, 12, 15);
+        stubForecast(forecastWith(dates, zeros(dates), "1.0.0"));
+        // 只有 1 份已结算报告（< 门槛 2），同时预测全 0。
+        stubAuthoritativeReports(List.of(quotaReport(Y, "10000.00")));
+
+        EmissionGapPlanResponse response = service.plan(1L, 12);
+
+        assertEquals("insufficient_data", response.getSource());
+        assertTrue(response.getInsufficientDataReason().contains("已结算报告"),
+                "报告数守卫必须先于零预测守卫，实际: " + response.getInsufficientDataReason());
+        assertFalse(response.getInsufficientDataReason().contains("目标年度排放合计为 0"),
+                "不得用次因掩盖「只有 1 份结算」这个可修的问题，实际: "
+                        + response.getInsufficientDataReason());
     }
 
     // ==================== insufficient 分支 ====================
@@ -344,6 +428,26 @@ class EmissionGapPlanServiceTest {
         return values;
     }
 
+    /** 与 {@link #allHundreds} 同形，但逐日预测为 0.0——用于零预测守卫用例。 */
+    private List<Double> zeros(List<String> dates) {
+        List<Double> values = new ArrayList<>(dates.size());
+        for (int i = 0; i < dates.size(); i++) {
+            values.add(0.0);
+        }
+        return values;
+    }
+
+    /**
+     * 同一基線年的两份已结算报告：一份带真实配额、一份配额 0.00。
+     *
+     * <p>零配额伴随报告使 {@code settledReportCount} 由 1 变 2（满足
+     * {@code MIN_SETTLED_REPORTS} 门槛），但 {@code quotaByYear.merge} 加 0 不改变
+     * 配额和，故 {@code allocatedQuota / gap / hasShortfall} 的既有期望值全部不变。</p>
+     */
+    private static List<CarbonReport> settledPair(int year, String quota) {
+        return List.of(quotaReport(year, quota), quotaReport(year, "0.00"));
+    }
+
     private EmissionForecastResponse forecastInPartialYear(List<String> dates) {
         return forecastWith(dates, allHundreds(dates), "1.0.0");
     }
@@ -387,5 +491,20 @@ class EmissionGapPlanServiceTest {
         report.setPeriodYear(periodYear);
         report.setQuotaAllocatedAmount(quota == null ? null : new BigDecimal(quota).setScale(4, RoundingMode.HALF_UP));
         return report;
+    }
+
+    /**
+     * UAT 实测形态：目标年 1 份已结算（985.80）+ 28 份配额为 null 的未结算报告。
+     *
+     * <p>{@code List.of} 无法逐条追加，故用可变 {@code ArrayList}。断言依赖的是
+     * {@code skippedUnsettledReports=28} 与「基线年只有 1 份非空配额」。</p>
+     */
+    private static List<CarbonReport> onePlusUnsettled() {
+        List<CarbonReport> reports = new ArrayList<>(29);
+        reports.add(quotaReport(Y, "985.80"));
+        for (int i = 0; i < 28; i++) {
+            reports.add(quotaReport(Y - 1, null));
+        }
+        return reports;
     }
 }

@@ -68,6 +68,16 @@ public class EmissionGapPlanService {
 
     private static final int MIN_DATA_POINTS = 2;
 
+    /**
+     * 缺口可信度门槛：基线年至少要有 2 份已结算报告，才允许给出 {@code source=model} 的缺口结论。
+     *
+     * <p>单份结算报告的配额聚合不足以支撑一个会直接驱动采购/抵扣决策的年度数字
+     * （G-12-1：UAT 实测 1 份结算 + 全 0 预测却判出 −985.80 盈余）。这是判据 5
+     * 「数据不足时如实返回、不编造」的可信度门槛，与 {@link #MIN_DATA_POINTS}
+     * （预测侧历史点数）是两个独立维度。</p>
+     */
+    private static final int MIN_SETTLED_REPORTS = 2;
+
     private final CarbonPredictionService carbonPredictionService;
     private final CarbonReportRepository carbonReportRepository;
 
@@ -176,9 +186,31 @@ public class EmissionGapPlanService {
                     forecastYear + " 及历史各年度均无已结算配额，无法计算缺口", skippedUnsettled);
         }
 
-        // 步骤 9：缺口。DB 列 scale=4，响应金额统一收敛到 2 位（与 CarbonPredictionResponse 一致）。
-        BigDecimal allocatedQuota = quotaByYear.get(baselineYear).setScale(2, RoundingMode.HALF_UP);
+        // 步骤 9：缺口可信度守卫（G-12-1）。两道守卫都必须在任何缺口算术之前，
+        // 保证降级路径零算术、零写入——先算出金额再降级会浪费一次误导性的中间值。
         int settledReportCount = countSettledReports(authoritativeReports, baselineYear);
+
+        // 守卫一：结算报告数门槛。必须排在零预测守卫之前，否则「只有 1 份结算」
+        // 这个可修的问题会被「预测合计为 0」掩盖（同类误导换位复现）。
+        if (settledReportCount < MIN_SETTLED_REPORTS) {
+            log.info("Gap plan insufficient for enterpriseId={}: baselineYear={} has only {} settled reports (min {})",
+                    enterpriseId, baselineYear, settledReportCount, MIN_SETTLED_REPORTS);
+            return insufficient(enterpriseId, forecastYear, coverageDays, windowDays,
+                    forecast.getModelVersion(), forecast.getConfidence(),
+                    "基线年 " + baselineYear + " 仅 " + settledReportCount + " 份已结算报告（最少需要 "
+                            + MIN_SETTLED_REPORTS + " 份），不足以支撑模型缺口结论", skippedUnsettled);
+        }
+
+        // 守卫二：零预测。用窗口和而非年化值，避免小数舍入把极小正值抹成 0.00 造成误判。
+        if (windowSum.signum() == 0) {
+            log.info("Gap plan insufficient for enterpriseId={}: zero window sum in {}", enterpriseId, forecastYear);
+            return insufficient(enterpriseId, forecastYear, coverageDays, windowDays,
+                    forecast.getModelVersion(), forecast.getConfidence(),
+                    "模型预测的目标年度排放合计为 0，不能作为缺口结论", skippedUnsettled);
+        }
+
+        // 步骤 10：缺口。DB 列 scale=4，响应金额统一收敛到 2 位（与 CarbonPredictionResponse 一致）。
+        BigDecimal allocatedQuota = quotaByYear.get(baselineYear).setScale(2, RoundingMode.HALF_UP);
         BigDecimal gap = predictedEmission.subtract(allocatedQuota).setScale(2, RoundingMode.HALF_UP);
 
         EmissionGapPlanResponse response = baseBuilder(enterpriseId, forecastYear, coverageDays, windowDays,

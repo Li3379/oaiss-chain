@@ -544,4 +544,38 @@ describe('AiAssistant.vue', () => {
     expect(errEl.text()).toContain('当前推断未命中风险，不生成监管线索')
     wrapper.unmount()
   })
+
+  // ==================== 主结论行渲染 verdict（G-12-3） ====================
+
+  it('推断结论行渲染 verdict：anomalous 显示「分类合规但排放模式异常」而非 compliant', async () => {
+    // UAT 实测形态：complianceStatus=compliant 且 isAnomaly=true。
+    // 改动前用户会同时看到「合规状态: compliant」与「异常: ⚠」——自相矛盾。
+    const wrapper = await openInference(ROLE.ADMIN, {
+      ...AT_RISK,
+      complianceStatus: 'compliant',
+      isAnomaly: true,
+      verdict: 'anomalous',
+    })
+
+    const line = wrapper.find('[data-testid="inference-verdict"]')
+    expect(line.exists()).toBe(true)
+    // 本文件 i18n mock 为 t: (key) => key，所以断言 key 即断言文案
+    expect(line.text()).toContain('aiAssistant.verdictAnomalous')
+    // 判别力来自「值」而非标签：标签仍是 complianceStatus，值必须换成权威结论
+    expect(line.text()).not.toContain('aiAssistant.verdictCompliant')
+    expect(line.text()).not.toContain('compliant')
+    wrapper.unmount()
+  })
+
+  it('verdict 缺失（旧后端）时结论行回落到 complianceStatus', async () => {
+    // AT_RISK 夹具不含 verdict 字段：模拟旧后端
+    const wrapper = await openInference(ROLE.ADMIN, AT_RISK)
+
+    const line = wrapper.find('[data-testid="inference-verdict"]')
+    expect(line.exists()).toBe(true)
+    expect(line.text()).toContain('aiAssistant.complianceStatus')
+    expect(line.text()).toContain('at_risk')
+    expect(line.text().trim()).not.toBe('')
+    wrapper.unmount()
+  })
 })

@@ -45,3 +45,43 @@ export function isRiskHit(
   const status = (inference.complianceStatus ?? '').trim().toLowerCase()
   return inference.isAnomaly === true || status === 'at_risk' || status === 'non_compliant'
 }
+
+/* ==================== 唯一权威结论 verdict（G-12-3） ==================== */
+
+/**
+ * 后端 `util/InferenceVerdict` 的五个状态（展示层镜像）。
+ *
+ * **只用于文案映射**，不参与 `isRiskHit`：写入口的可用性不能依赖新字段存在，
+ * 否则旧后端下「生成监管线索」按钮会整体消失。
+ */
+export const VERDICT = {
+  COMPLIANT: 'compliant',
+  ANOMALOUS: 'anomalous',
+  AT_RISK: 'at_risk',
+  NON_COMPLIANT: 'non_compliant',
+  UNKNOWN: 'unknown',
+} as const
+
+export type Verdict = (typeof VERDICT)[keyof typeof VERDICT]
+
+/** verdict → i18n key（`aiAssistant` 命名空间） */
+const VERDICT_LABEL_KEYS: Readonly<Record<Verdict, string>> = {
+  [VERDICT.COMPLIANT]: 'aiAssistant.verdictCompliant',
+  [VERDICT.ANOMALOUS]: 'aiAssistant.verdictAnomalous',
+  [VERDICT.AT_RISK]: 'aiAssistant.verdictAtRisk',
+  [VERDICT.NON_COMPLIANT]: 'aiAssistant.verdictNonCompliant',
+  [VERDICT.UNKNOWN]: 'aiAssistant.verdictUnknown',
+}
+
+/**
+ * 结论 → 展示用 i18n key。
+ *
+ * @returns 五个合法值各自的 key；缺失或非法值返回 `null`，由调用方回落到
+ *          `complianceStatus` 渲染（旧后端不返回 verdict 时不出现空白结论）
+ */
+export function verdictLabelKey(
+  verdict: string | null | undefined,
+): string | null {
+  if (!verdict) return null
+  return VERDICT_LABEL_KEYS[verdict as Verdict] ?? null
+}

@@ -21,6 +21,7 @@ import com.oaiss.chain.repository.EmissionRatingRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.security.JwtUserDetails;
+import com.oaiss.chain.util.InferenceVerdict;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -161,9 +162,14 @@ public class EnterpriseInferenceService {
 
         EnterpriseInferenceResponse response = mlServiceClient.inferEnterprise(mlRequest);
 
-        log.info("Enterprise inference result: enterpriseId={}, status={}, confidence={}, anomaly={}",
+        // 唯一权威结论（G-12-3）：complianceStatus 与 isAnomaly 来自不同模型，可能互不一致。
+        // verdict 是二者的收口，也是「是否风险 / 线索严重级」的唯一来源。
+        // 原始字段保持不动——它们是可追溯的模型事实。
+        response.setVerdict(InferenceVerdict.of(response));
+
+        log.info("Enterprise inference result: enterpriseId={}, status={}, confidence={}, anomaly={}, verdict={}",
                 response.getEnterpriseId(), response.getComplianceStatus(),
-                response.getConfidence(), response.getIsAnomaly());
+                response.getConfidence(), response.getIsAnomaly(), response.getVerdict());
 
         return response;
     }

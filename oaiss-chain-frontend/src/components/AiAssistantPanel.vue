@@ -25,7 +25,7 @@ import type { MarketForecastResponse, EnterpriseInferenceResponse } from '../typ
 import type { AiReportAnalysisResponse } from '../api/carbon'
 import type { PolicyQaResponse } from '../api/carbonFormula'
 import type { CarbonReport } from '../types/carbon'
-import { isRiskHit } from '../utils/aiRisk'
+import { isRiskHit, verdictLabelKey } from '../utils/aiRisk'
 import { deriveAiSource, sourceFromVersion, type AiSource } from '../utils/aiSource'
 import AiContextChip from './AiContextChip.vue'
 import AiSourceBadge from './AiSourceBadge.vue'
@@ -306,6 +306,16 @@ const inferenceSource = computed<AiSource>(() =>
     Boolean(inference.value) && inference.value?.complianceStatus !== 'unknown',
     null,
   ),
+)
+
+/**
+ * 主结论行的 i18n key（G-12-3）。
+ *
+ * <p>verdict 是后端唯一权威结论；缺失或非法（旧后端）时返回 null，
+ * 模板据此回落到原始 `complianceStatus` 渲染——不让结论行变空。</p>
+ */
+const inferenceVerdictKey = computed<string | null>(() =>
+  verdictLabelKey(inference.value?.verdict),
 )
 
 /** 气泡级来源：每条 assistant 消息各自带模型标识，不能共用一个 computed */
@@ -664,8 +674,14 @@ function goToFindings(): void {
           {{ t('aiAssistant.emptyState') }}
         </p>
         <div v-if="inference" class="ai-result">
-          <p class="ai-result__text">
-            {{ t('aiAssistant.complianceStatus') }}: {{ inference.complianceStatus }}
+          <!--
+            主结论行（G-12-3）：只渲染后端权威 verdict，用户不再同时看到
+            「compliant」与「⚠」两个互相矛盾的结论。verdict 缺失（旧后端）时
+            回落到原始 complianceStatus，绝不出现空白结论。
+          -->
+          <p class="ai-result__text" data-testid="inference-verdict">
+            {{ t('aiAssistant.complianceStatus') }}:
+            {{ inferenceVerdictKey ? t(inferenceVerdictKey) : inference.complianceStatus }}
           </p>
           <p class="ai-result__meta">
             {{ t('aiAssistant.anomaly') }}: {{ inference.isAnomaly ? '⚠' : '—' }} ·

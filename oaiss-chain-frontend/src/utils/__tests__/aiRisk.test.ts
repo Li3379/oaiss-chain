@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEGRADED_MODEL_VERSIONS, isRiskHit } from '../aiRisk'
+import { DEGRADED_MODEL_VERSIONS, isRiskHit, verdictLabelKey } from '../aiRisk'
 import type { EnterpriseInferenceResponse } from '../../types/ai'
 
 function inference(
@@ -42,5 +42,23 @@ describe('aiRisk.isRiskHit', () => {
 
   it('合规且无异常不命中', () => {
     expect(isRiskHit(inference('1.0.0', 'compliant', false))).toBe(false)
+  })
+})
+
+describe('aiRisk.verdictLabelKey', () => {
+  it('五个合法 verdict 各自映射到 aiAssistant 命名空间的 i18n key', () => {
+    expect(verdictLabelKey('compliant')).toBe('aiAssistant.verdictCompliant')
+    expect(verdictLabelKey('anomalous')).toBe('aiAssistant.verdictAnomalous')
+    expect(verdictLabelKey('at_risk')).toBe('aiAssistant.verdictAtRisk')
+    expect(verdictLabelKey('non_compliant')).toBe('aiAssistant.verdictNonCompliant')
+    expect(verdictLabelKey('unknown')).toBe('aiAssistant.verdictUnknown')
+  })
+
+  it('缺失或非法值返回 null（旧后端 / 脏数据由调用方回落，不炸）', () => {
+    expect(verdictLabelKey(undefined)).toBeNull()
+    expect(verdictLabelKey(null)).toBeNull()
+    expect(verdictLabelKey('')).toBeNull()
+    expect(verdictLabelKey('ANOMALOUS')).toBeNull()
+    expect(verdictLabelKey('bogus')).toBeNull()
   })
 })

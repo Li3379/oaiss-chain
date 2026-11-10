@@ -361,4 +361,46 @@ class RegulatoryFindingServiceTest {
                         10L, RegulatoryFinding.RULE_AI_COMPLIANCE_RISK);
         order.verify(findingRepository).save(any(RegulatoryFinding.class));
     }
+
+    // ==================== G-12-3：verdict 收敛后的等价性边界 ====================
+
+    @Test
+    @DisplayName("verdict=anomalous（compliant + isAnomaly=true）：MEDIUM 线索，evidence 保留 isAnomaly=true")
+    void recordFromInference_anomalousOnly_isMedium() {
+        // 与既有 recordFromInference_anomalyOnly_createsMediumFinding 互补：
+        // 后者只断言 isPresent 与 severity，从不检查 evidence 文本。
+        // 本条补的是「anomalous 判定下 evidence 仍逐字保留 isAnomaly= 段」——
+        // 该段是前端 Monitor.test.ts 的样例依赖，改成输出 verdict 会破坏可追溯性。
+        var result = service.recordFromInference(10L,
+                inference("1.0.0", "compliant", true,
+                        List.of("Anomalous emission pattern detected")), 2026);
+
+        assertTrue(result.isPresent(), "compliant + isAnomaly=true 必须判为 anomalous 并命中");
+        RegulatoryFinding f = result.get();
+        assertEquals(RegulatoryFinding.SEVERITY_MEDIUM, f.getSeverity());
+        assertTrue(f.getEvidence().contains("isAnomaly=true"),
+                "evidence 必须保留原始异常事实，实际: " + f.getEvidence());
+        assertTrue(f.getEvidence().contains("complianceStatus=compliant"),
+                "evidence 必须保留原始分类事实，实际: " + f.getEvidence());
+    }
+
+    @Test
+    @DisplayName("modelVersion=1.0.0 + status=unknown + isAnomaly=true：仍命中 MEDIUM（等价性边界）")
+    void recordFromInference_unknownStatusWithAnomaly_stillHits() {
+        // 存在理由：这是既有 10 条用例**唯一未覆盖**的风险组合。
+        //
+        // 既有实现 risky = anomaly || at_risk || non_compliant 会因其 anomaly=true 而命中，
+        // 产出 MEDIUM 线索。新判据 InferenceVerdict.of 的第 4 步（isAnomaly 判定）
+        // 先于第 6 步（非法 status → UNKNOWN 兜底），故同样判 ANOMALOUS → isRisk=true → MEDIUM。
+        //
+        // 若执行者把「status 非法」提前短路成 UNKNOWN，本用例立刻变红——
+        // 那会丢掉一条独立的异常证据，等价性从 11 条退化为 10 条覆盖。
+        // 本用例锁的是**既有语义不变**，不是新增行为。
+        var result = service.recordFromInference(10L,
+                inference("1.0.0", "unknown", true, List.of()), 2026);
+
+        assertTrue(result.isPresent(), "异常信号不得因分类值非法而被吞掉");
+        assertEquals(RegulatoryFinding.SEVERITY_MEDIUM, result.get().getSeverity());
+        verify(findingRepository, times(1)).save(any(RegulatoryFinding.class));
+    }
 }

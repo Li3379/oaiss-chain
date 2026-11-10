@@ -427,4 +427,70 @@ class EnterpriseInferenceServiceTest {
         verify(mlServiceClient).inferEnterprise(captor.capture());
         assertEquals(0, captor.getValue().getComplianceFlags());
     }
+
+    // ==================== 唯一权威结论 verdict（G-12-3） ====================
+
+    /** 只关心 ML 返回字段，其余聚合输入给最小可用的桩 */
+    private EnterpriseInferenceResponse inferWith(EnterpriseInferenceResponse mlReturn) {
+        when(enterpriseRepository.findById(8L)).thenReturn(Optional.of(enterprise(8L, 80L)));
+        when(carbonReportRepository.findByEnterpriseIdAndStatusInAndDeletedFalse(8L, AUTHORITATIVE))
+                .thenReturn(List.of(report("100.0", 3, LocalDateTime.now())));
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(8L)).thenReturn(Optional.empty());
+        when(emissionRatingRepository.findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(8L))
+                .thenReturn(Collections.emptyList());
+        when(transactionRepository.countByUserIdRelated(80L)).thenReturn(0L);
+        when(mlServiceClient.inferEnterprise(any(EnterpriseInferenceRequest.class)))
+                .thenReturn(mlReturn);
+        return service.inferEnterprise(8L, regulator("THIRD_PARTY"));
+    }
+
+    @Test
+    @DisplayName("填充 verdict：compliant 但 isAnomaly=true → anomalous（UAT 实测形态不再自相矛盾）")
+    void inferEnterprise_fillsVerdict_anomalousWhenCompliantButAnomalous() {
+        EnterpriseInferenceResponse ml = EnterpriseInferenceResponse.builder()
+                .enterpriseId(8L)
+                .complianceStatus("compliant")
+                .confidence(0.9976)
+                .anomalyScore(-0.1744)
+                .isAnomaly(true)
+                .riskFactors(List.of("Anomalous emission pattern detected"))
+                .modelVersion("1.0.0")
+                .build();
+
+        EnterpriseInferenceResponse response = inferWith(ml);
+
+        assertEquals(com.oaiss.chain.util.InferenceVerdict.ANOMALOUS, response.getVerdict());
+        // 原始模型事实不得被改写：它们可追溯，verdict 是叠加结论
+        assertEquals("compliant", response.getComplianceStatus());
+        assertEquals(Boolean.TRUE, response.getIsAnomaly());
+    }
+
+    @Test
+    @DisplayName("填充 verdict：modelVersion=fallback 的降级响应 → unknown")
+    void inferEnterprise_fillsVerdict_unknownOnFallback() {
+        EnterpriseInferenceResponse ml = EnterpriseInferenceResponse.builder()
+                .enterpriseId(8L)
+                .complianceStatus("unknown")
+                .modelVersion("fallback")
+                .build();
+
+        EnterpriseInferenceResponse response = inferWith(ml);
+
+        assertEquals(com.oaiss.chain.util.InferenceVerdict.UNKNOWN, response.getVerdict());
+    }
+
+    @Test
+    @DisplayName("填充 verdict：complianceStatus=at_risk → at_risk")
+    void inferEnterprise_fillsVerdict_atRisk() {
+        EnterpriseInferenceResponse ml = EnterpriseInferenceResponse.builder()
+                .enterpriseId(8L)
+                .complianceStatus("at_risk")
+                .isAnomaly(false)
+                .modelVersion("1.0.0")
+                .build();
+
+        EnterpriseInferenceResponse response = inferWith(ml);
+
+        assertEquals(com.oaiss.chain.util.InferenceVerdict.AT_RISK, response.getVerdict());
+    }
 }

@@ -413,6 +413,27 @@ describe('EmissionData.vue', () => {
     wrapper.unmount()
   })
 
+  it('insufficientGapPlan_rendersNoSurplusConclusion', async () => {
+    // G-12-1 闭环钉：后端在可信度不足时降级为 insufficient_data，
+    // 前端必须只呈现原因，绝不渲染「配额盈余」这类采购结论。
+    // 复用既有 gapPlanInsufficient（不重新声明同名 const），仅在本用例内覆盖原因文案。
+    const insufficientReason = `基线年 ${Y} 仅 1 份已结算报告（最少需要 2 份），不足以支撑模型缺口结论`
+    vi.mocked(predictGapPlan).mockResolvedValue({
+      ...gapPlanInsufficient,
+      insufficientDataReason: insufficientReason,
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    await vmOf(wrapper).onPredict()
+    await flushPromises()
+
+    expect(wrapper.find('.gap-surplus').exists()).toBe(false)
+    expect(wrapper.text()).toContain(insufficientReason)
+    expect(wrapper.text()).not.toContain('盈余')
+    wrapper.unmount()
+  })
+
   it('guards prediction when the enterprise ID is invalid', async () => {
     const wrapper = mountComponent()
     await flushPromises()

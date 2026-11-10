@@ -6,6 +6,7 @@ import com.oaiss.chain.repository.CreditEventRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.RegulatoryFindingRepository;
 import com.oaiss.chain.repository.TradeAuditRepository;
+import com.oaiss.chain.util.InferenceVerdict;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -52,16 +53,6 @@ public class RegulatoryFindingService {
      * 完整形态为 {@code [AI_INFERENCE period=YYYY] ...}，企业表不新增列。</p>
      */
     static final String AI_INFERENCE_EVIDENCE_PREFIX = "[AI_INFERENCE period=";
-
-    /**
-     * 降级模型版本标记（小写比较）。
-     *
-     * <p>熔断/降级时 ML 服务返回 {@code modelVersion=fallback} 且
-     * {@code complianceStatus=unknown}。把这种响应当成风险会对所有企业弹按钮，
-     * 当成合规又会掩盖真实风险——唯一正确的处理是**不产生任何结论**。</p>
-     */
-    private static final java.util.Set<String> DEGRADED_MODEL_VERSIONS =
-            java.util.Set.of("fallback", "unknown", "n/a", "");
 
     private final RegulatoryFindingRepository findingRepository;
     private final TradeAuditRepository tradeAuditRepository;
@@ -216,6 +207,13 @@ public class RegulatoryFindingService {
      * <p><b>降级排除（T-12-10）：</b>modelVersion 属于 fallback / unknown / N/A / 空
      * 时一律返回空——把熔断响应当成风险或合规都会误导监管。</p>
      *
+     * <p><b>唯一判据（G-12-3）：</b>降级、是否风险、严重级三段全部来自
+     * {@link InferenceVerdict}，本方法不再自行推导。口径表：降级 → {@code unknown}
+     * （不产出）；{@code non_compliant} → CRITICAL；{@code at_risk} → HIGH；
+     * {@code anomalous}（分类合规或不可用但异常检测报警）→ MEDIUM；{@code compliant} → 不产出。
+     * 优先级 {@code unknown > non_compliant > at_risk > anomalous > compliant}，
+     * 降级压过一切，否则熔断时会把所有企业判成风险。</p>
+     *
      * @param enterpriseId {@code Enterprise} 表主键
      * @param inference    服务端刚取得的真实推断结果（绝不来自客户端）
      * @param periodYear   观察周期（当前合规年度）
@@ -233,39 +231,24 @@ public class RegulatoryFindingService {
                 .orElseThrow(() -> new com.oaiss.chain.exception.BusinessException(
                         4001, "企业不存在: " + enterpriseId));
 
-        // 2) 降级判定：模型版本异常时不产出任何结论
+        // 2) 唯一结论：降级、风险、严重级同源（G-12-3 / T-12-37）
         if (inference == null) {
             return java.util.Optional.empty();
         }
-        String modelVersion = inference.getModelVersion() == null
-                ? "" : inference.getModelVersion().trim();
-        String degradedKey = modelVersion.toLowerCase(java.util.Locale.ROOT);
-        if (DEGRADED_MODEL_VERSIONS.contains(degradedKey)) {
-            log.info("境况推断为降级响应，不生成监管线索: enterprise={}, modelVersion={}",
-                    enterpriseId, modelVersion);
+        String verdict = InferenceVerdict.of(inference);
+        if (InferenceVerdict.UNKNOWN.equals(verdict)) {
+            log.info("境况推断无有效结论（降级或无信号），不生成监管线索: enterprise={}, modelVersion={}",
+                    enterpriseId, inference.getModelVersion());
             return java.util.Optional.empty();
         }
 
         // 3) 风险判定
-        boolean anomaly = Boolean.TRUE.equals(inference.getIsAnomaly());
-        String status = inference.getComplianceStatus() == null
-                ? "" : inference.getComplianceStatus().trim().toLowerCase(java.util.Locale.ROOT);
-        boolean atRisk = "at_risk".equals(status);
-        boolean nonCompliant = "non_compliant".equals(status);
-        boolean risky = anomaly || atRisk || nonCompliant;
-        if (!risky) {
+        if (!InferenceVerdict.isRisk(verdict)) {
             return java.util.Optional.empty();
         }
 
-        // 4) 严重级：后端裁决，前端不参与
-        String severity;
-        if (nonCompliant) {
-            severity = RegulatoryFinding.SEVERITY_CRITICAL;
-        } else if (atRisk) {
-            severity = RegulatoryFinding.SEVERITY_HIGH;
-        } else {
-            severity = RegulatoryFinding.SEVERITY_MEDIUM;
-        }
+        // 4) 严重级：后端裁决，前端不参与；isRisk 为真时必然非 null
+        String severity = InferenceVerdict.severity(verdict);
 
         // 5) 周期去重：此读在持有企业行写锁之内，与 save 同属一个原子块
         String marker = AI_INFERENCE_EVIDENCE_PREFIX + periodYear + "]";
@@ -280,7 +263,14 @@ public class RegulatoryFindingService {
             }
         }
 
-        // 6) evidence：可解释优先，带实际数值，且前缀可被程序解析
+        // 6) evidence：可解释优先，带实际数值，且前缀可被程序解析。
+        //    刻意保留**原始字段**（而非 verdict）：evidence 是去重键的一部分，
+        //    且前端与既有断言依赖 complianceStatus= / isAnomaly= 两段文本。
+        String modelVersion = inference.getModelVersion() == null
+                ? "" : inference.getModelVersion().trim();
+        String status = inference.getComplianceStatus() == null
+                ? "" : inference.getComplianceStatus().trim().toLowerCase(java.util.Locale.ROOT);
+        boolean anomaly = Boolean.TRUE.equals(inference.getIsAnomaly());
         List<String> riskFactors = inference.getRiskFactors() == null
                 ? List.of() : inference.getRiskFactors();
         String evidence = marker

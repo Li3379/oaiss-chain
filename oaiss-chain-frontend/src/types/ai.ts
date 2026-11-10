@@ -32,6 +32,12 @@ export interface MarketForecastResponse {
 export interface EnterpriseInferenceResponse {
   enterpriseId: number
   complianceStatus: string
+  /**
+   * 后端唯一权威结论：compliant / anomalous / at_risk / non_compliant / unknown。
+   * `complianceStatus` 与 `isAnomaly` 是模型原始事实（可追溯），二者冲突时以本字段为准。
+   * 旧版本后端可能不返回——此时由界面回落到 `complianceStatus`。
+   */
+  verdict?: string
   confidence: number
   anomalyScore: number
   isAnomaly: boolean
