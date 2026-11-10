@@ -4,6 +4,8 @@ import { AuthMonitor } from './auth-monitor'
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173'
 const API_BASE = process.env.API_BASE_URL || 'http://localhost:8080/api/v1'
 const RATE_LIMIT_CODE = 1010
+/** ErrorCode.CAPTCHA_ERROR — 验证码缺失/错误/过期，后端在密码校验之前抛出 */
+const CAPTCHA_REQUIRED_CODE = 2006
 const TOKEN_EXPIRY_SKEW_MS = 30_000
 const LOGIN_RETRY_DELAY_MS = 2_500
 
@@ -132,6 +134,18 @@ async function requestLogin(page: Page, username: string, password: string) {
   })
   const body = await response.json()
 
+  // 验证码开启时，后端在字段缺失阶段就抛 CAPTCHA_ERROR(2006)，根本走不到密码校验。
+  // 这条分支单独识别，是为了让失败信息指向真正的原因：不是账号密码错，而是
+  // 「本机后端开着验证码、而 e2e 夹具不带验证码」。否则调用方只会看到
+  // 一句 Login failed + 一段 JSON，得自己去翻 AuthService 才能想明白。
+  if (body?.code === CAPTCHA_REQUIRED_CODE) {
+    throw new Error(
+      'E2E 登录被验证码拦截：本机后端 SECURITY_CAPTCHA_ENABLED=true，'
+        + '而 loginViaApi 不携带验证码。请以 SECURITY_CAPTCHA_ENABLED=false 启动后端后重跑'
+        + '（CI 即为此配置），或在本地改用带验证码的 UI 登录路径。',
+    )
+  }
+
   return { response, body }
 }
 
@@ -155,8 +169,14 @@ export async function loginViaToken(page: Page, role: string): Promise<void> {
     try {
       await loginViaApi(page, testUser.username, testUser.password)
       return
-    } catch {
-      // 后端不可用或登录被拒：退回 mock token，让纯前端断言仍可运行
+    } catch (error) {
+      // 验证码拦截不回退 mock token：mock token 一到真实后端就 401，
+      // 拦截器 clearTokens() 再跳登录页——于是用例全部表现为「页面停在 /login」，
+      // 真正的原因（后端开着验证码）被埋掉。这里让它直接失败并说明怎么修。
+      if (error instanceof Error && error.message.includes('验证码拦截')) {
+        throw error
+      }
+      // 其余失败（后端不可用等）：退回 mock token，让纯前端断言仍可运行
     }
   }
 
