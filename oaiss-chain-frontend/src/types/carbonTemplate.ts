@@ -1,7 +1,13 @@
 /** 模板类型：发电企业（25 参）/ 电网企业（9 参） */
 export type TemplateType = 'POWGEN_25' | 'POWERGRID_9'
 
-/** 模板下载与导入的独立大小上限（后端 ImportFileGuard / Spring multipart 同为 5MB） */
+/**
+ * 模板的大小上限，与后端 `ImportFileGuard.MAX_TEMPLATE_BYTES` 对齐（同为 5MB）。
+ *
+ * <p>注意 Spring multipart 那一层是 50MB（`application.yml` 的 `max-file-size`），
+ * 它只决定「请求能不能进 DispatcherServlet」，比这里宽得多。前端先拦在 5MB，
+ * 是为了省掉一次注定被 `ImportFileGuard` 拒收的上传，而不是复刻那一层的阈值。</p>
+ */
 export const TEMPLATE_MAX_FILE_SIZE = 5 * 1024 * 1024
 
 /**

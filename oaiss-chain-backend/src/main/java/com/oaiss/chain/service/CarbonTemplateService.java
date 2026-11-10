@@ -72,6 +72,21 @@ public class CarbonTemplateService {
     /** 导入路径的核算方法后缀，用于与表单路径区分来源。 */
     private static final String IMPORT_METHOD_SUFFIX = "（导入）";
 
+    /**
+     * 派生标题的长度上限，与 {@code CarbonReportRequest.title} 的
+     * {@code @Size(max = 200)} 保持同值。两处必须一起改——只改一边会让
+     * 「预览通过、落库 400」的裂缝重新出现。
+     */
+    private static final int TITLE_MAX_LENGTH = 200;
+
+    /**
+     * 日志里记录的文件名最大长度。
+     *
+     * <p>文件名来自客户端且无长度上限，直接记录会让一条超长名字把日志刷屏。
+     * 120 足够容纳正常模板名（含版本后缀与日期），超出部分截断。</p>
+     */
+    private static final int LOG_FILENAME_MAX_LENGTH = 120;
+
     private final PowerGenerationFormulaService powerGenerationFormulaService;
     private final PowerGridFormulaService powerGridFormulaService;
     private final UnitConversionService unitConversionService;
@@ -227,7 +242,8 @@ public class CarbonTemplateService {
         TemplateParseResult result = TemplateParser.parse(bytes, type, unitConversionService);
 
         log.info("Template import preview: file={}, type={}, rows={}, errors={}",
-                file.getOriginalFilename(), type.name(), result.rowCount(), result.totalErrors());
+                safeForLog(file.getOriginalFilename()), type.name(),
+                result.rowCount(), result.totalErrors());
 
         if (!result.valid()) {
             return invalidPreview(type, result);
@@ -327,8 +343,7 @@ public class CarbonTemplateService {
         boolean powerGeneration = type == TemplateType.POWGEN_25;
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("accountingPeriod", reportingYear + "-Q4");
-        meta.put("title", enterpriseName + " " + reportingYear + "年度"
-                + (powerGeneration ? "火力发电碳核算报告" : "电网输配电碳核算报告"));
+        meta.put("title", derivedTitle(enterpriseName, reportingYear, powerGeneration));
         meta.put("calculationMethod", powerGeneration
                 ? "GB/T 32150-2015 发电企业25参数国标公式" + IMPORT_METHOD_SUFFIX
                 : "GB/T 32150-2015 电网企业9参数国标公式" + IMPORT_METHOD_SUFFIX);
@@ -343,6 +358,56 @@ public class CarbonTemplateService {
             meta.put("netElectricityNegative", netElectricityNegative);
         }
         return meta;
+    }
+
+    /**
+     * 派生报告标题，并保证它能通过 {@code CarbonReportRequest} 的标题校验。
+     *
+     * <p>标题是<b>派生值</b>，不是用户输入：企业名称超长或带 {@code <>} 时，
+     * 让整个预览失败是错的交互——用户会以为模板填错了，实际错在派生规则。
+     * 落库 DTO 的约束是 {@code @Size(max = 200)} + {@code ^[^<>]*$}，
+     * 所以这里在源头就把派生结果裁到合法，使「预览 valid=true」与
+     * 「建报告 200」始终一致（WR-07 的 title 一侧）。</p>
+     *
+     * <p>截断只砍企业名部分，年份与报告类型后缀必须完整保留——它们是标题的语义主体。
+     * 企业名过长时以「…」收尾，提示此处被裁。</p>
+     */
+    private String derivedTitle(String enterpriseName, Integer reportingYear, boolean powerGeneration) {
+        String suffix = " " + reportingYear + "年度"
+                + (powerGeneration ? "火力发电碳核算报告" : "电网输配电碳核算报告");
+
+        // 与 DTO 同源：先把尖括号换成全角（视觉几乎不变、语义不失），再按剩余预算裁企业名。
+        String safeName = enterpriseName.replace('<', '＜').replace('>', '＞').trim();
+        int budget = TITLE_MAX_LENGTH - suffix.length();
+        if (safeName.length() > budget) {
+            // budget - 1 留一个字符给省略号，避免裁成只剩后缀的结果
+            safeName = budget > 1
+                    ? safeName.substring(0, budget - 1) + "…"
+                    : safeName.substring(0, Math.max(budget, 0));
+        }
+        return safeName + suffix;
+    }
+
+    /**
+     * 把客户端提供的文件名清洗成可安全写入日志的形式（CWE-117 日志注入）。
+     *
+     * <p>文件名是完全受控于上传方的输入：一个叫 {@code a%0d%0aFAKE LOG LINE.xlsx}
+     * 的文件会把 CR/LF 带进日志，伪造出独立的一行，污染审计与排障。
+     * 这里剥掉所有控制字符（含 CR/LF/TAB）与换行类分隔符，并把长度截到
+     * 与普通文件名相当，避免一条超长名字把日志刷屏。</p>
+     *
+     * <p>只影响日志，不影响业务：真正的文件名校验在 {@link com.oaiss.chain.excel.ImportFileGuard}
+     * 里做（其中 {@code DANGEROUS_SUBSTRINGS} 只挡脚本扩展名，不负责控制字符）。</p>
+     */
+    private static String safeForLog(String filename) {
+        if (filename == null) {
+            return "<null>";
+        }
+        // \p{Cntrl} 覆盖 0x00-0x1F 与 0x7F，正是换行注入所依赖的全部字符
+        String cleaned = filename.replaceAll("\\p{Cntrl}", "_");
+        return cleaned.length() <= LOG_FILENAME_MAX_LENGTH
+                ? cleaned
+                : cleaned.substring(0, LOG_FILENAME_MAX_LENGTH) + "…";
     }
 
     /**

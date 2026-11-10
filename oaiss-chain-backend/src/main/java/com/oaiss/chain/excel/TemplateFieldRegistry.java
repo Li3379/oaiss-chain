@@ -38,6 +38,18 @@ public final class TemplateFieldRegistry {
     private static final int DATA_START_ROW = 3;
 
     /**
+     * 核算年份的允许区间（闭区间）。
+     *
+     * <p>只用来挡明显荒谬的输入（如 9999、123），不承担「只能填最近 N 年」这种业务规则：
+     * 补报历史期与预填下一期都是正常操作。真正的约束来自数据库的
+     * 「同企业同周期唯一」，这里只是不让一个手滑值占掉一个永不再用的周期槽位。</p>
+     */
+    public static final BigDecimal YEAR_MIN = new BigDecimal("2000");
+
+    /** 核算年份上限，见 {@link #YEAR_MIN}。 */
+    public static final BigDecimal YEAR_MAX = new BigDecimal("2100");
+
+    /**
      * 发电模板字段表（28 列）。
      *
      * <p>列顺序：5 类燃料按 DTO 声明顺序各 4 项（FC / NCV / CC / OF）→ 脱硫 3 列 →
@@ -85,8 +97,11 @@ public final class TemplateFieldRegistry {
             numeric("electricityEmissionFactor", "区域电网排放因子 EF电", "tCO2/MWh", "0.5810"),
 
             // ==================== 元数据 ====================
+            // 年份是「同企业同周期唯一」键的组成部分，无限区间时一个手滑的 9999 会
+            // 占掉一个永不再用的周期槽位、并让该企业此后每一期都撞唯一约束。
+            // 2000~2100 只排除明显荒谬值，不限制正常的补报（历史期）与预填（下一期）。
             new TemplateField("reportingYear", "核算年份", "年",
-                    null, null, true, TemplateField.CellKind.INTEGER, "2024"),
+                    YEAR_MIN, YEAR_MAX, true, TemplateField.CellKind.INTEGER, "2024"),
             new TemplateField("enterpriseName", "企业名称", "",
                     null, null, true, TemplateField.CellKind.TEXT, "示例发电企业"),
 
@@ -119,7 +134,7 @@ public final class TemplateFieldRegistry {
             numeric("repCapacity", "检修设备 SF6 容量", "kg", "30"),
             numeric("repRecovery", "检修设备 SF6 回收量", "kg", "0"),
             new TemplateField("reportingYear", "报告年份", "年",
-                    null, null, true, TemplateField.CellKind.INTEGER, "2024"),
+                    YEAR_MIN, YEAR_MAX, true, TemplateField.CellKind.INTEGER, "2024"),
             new TemplateField("enterpriseName", "企业名称", "",
                     null, null, true, TemplateField.CellKind.TEXT, "示例电网企业"),
             new TemplateField("outputQuantity", "发电量（配额发放用）", "MWh",

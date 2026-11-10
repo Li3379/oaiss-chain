@@ -2,6 +2,7 @@ package com.oaiss.chain.controller;
 
 import com.oaiss.chain.annotation.AuditLog;
 import com.oaiss.chain.annotation.DataIsolation;
+import com.oaiss.chain.annotation.RateLimit;
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.BatchCertifyRequest;
 import com.oaiss.chain.dto.BatchCertifyResponse;
@@ -415,6 +416,11 @@ public class CarbonController {
      */
     @AuditLog(module = "碳核算管理", action = "IMPORT_CARBON_TEMPLATE",
             recordParams = false, description = "导入碳核算填报模板")
+    // 仓内唯一「解压 + POI 解析」端点：一个 5MB xlsx 展开后可达数百 MB，
+    // 不限流等于给单账号一个低成本的 CPU/内存放大器。10 次/分钟对上手工改表足够宽松
+    // （改一次表、传一次，正常节奏远低于此），对脚本刷则直接截断。
+    @RateLimit(key = "carbon:template:import", limit = 10, period = 60,
+            limitType = RateLimit.LimitType.USER)
     @PostMapping(value = "/reports/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(
             summary = "Import carbon template",

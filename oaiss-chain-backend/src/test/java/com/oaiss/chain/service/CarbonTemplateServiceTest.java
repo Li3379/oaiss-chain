@@ -265,6 +265,41 @@ class CarbonTemplateServiceTest {
         assertFalse(preview.getSuggestedMeta().containsKey("outputQuantity"));
     }
 
+    @Test
+    @DisplayName("outputQuantity=0 视同未填：不进 suggestedMeta，避免预览通过但建报告 400（WR-07）")
+    void importAndPreview_zeroOutputQuantity_treatedAsMissing() throws IOException {
+        Map<String, String> values = standardPowgenValues();
+        values.put("outputQuantity", "0");
+        byte[] xlsx = fillTemplate(TemplateType.POWGEN_25, values);
+
+        TemplatePreviewResponse preview = service.importAndPreview(xlsxFile(xlsx));
+
+        assertTrue(preview.isValid(), "0 是「未填」不是错误，预览仍应通过");
+        assertFalse(preview.getSuggestedMeta().containsKey("outputQuantity"),
+                "0 放进去必然在建报告时撞 @Positive —— 预览与落库必须一致");
+    }
+
+    @Test
+    @DisplayName("超长企业名 → 派生 title 裁到 200 内且尖括号转全角，预览与落库仍然一致（WR-07）")
+    void importAndPreview_oversizedEnterpriseName_yieldsValidTitle() throws IOException {
+        Map<String, String> values = standardPowgenValues();
+        // 250 个字的名称 + 尖括号：原实现会派生出一个 @Size/@Pattern 双违规的标题
+        values.put("enterpriseName", "<".repeat(5) + "超长企业".repeat(60) + ">".repeat(5));
+        byte[] xlsx = fillTemplate(TemplateType.POWGEN_25, values);
+
+        TemplatePreviewResponse preview = service.importAndPreview(xlsxFile(xlsx));
+
+        assertTrue(preview.isValid(), "标题是派生值，不该因派生失败否定用户的模板");
+        String title = (String) preview.getSuggestedMeta().get("title");
+        assertTrue(title.length() <= 200, "标题必须 <= 200，实际长度 " + title.length());
+        assertFalse(title.contains("<"), "尖括号必须已转全角，实际: " + title);
+        assertFalse(title.contains(">"), "尖括号必须已转全角，实际: " + title);
+        // 后缀是标题的语义主体，截断时不能被裁掉
+        assertTrue(title.endsWith("火力发电碳核算报告"),
+                "年份与报告类型后缀必须完整保留，实际: " + title);
+        assertTrue(title.contains("…"), "被截断时应以省略号收尾，实际: " + title);
+    }
+
     // ==================== 架构约束 ====================
 
     @Test

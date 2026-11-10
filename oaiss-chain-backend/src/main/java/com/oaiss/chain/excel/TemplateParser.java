@@ -301,10 +301,22 @@ public final class TemplateParser {
                 collector.add(excelRow, field.cnName(), cell, CODE_NOT_INTEGER, "整数（如 2024）");
                 return;
             }
+            // 整型列在下面统一的范围检查之前就 return 了，所以区间必须在这里独立判一次。
+            // 漏这一步的话，registry 上写的 min/max 对年份列完全不生效（WR-06 的坑）。
+            if (field.min() != null && value.compareTo(field.min()) < 0) {
+                collector.add(excelRow, field.cnName(), cell, CODE_BELOW_MIN, expected);
+                return;
+            }
+            if (field.max() != null && value.compareTo(field.max()) > 0) {
+                collector.add(excelRow, field.cnName(), cell, CODE_ABOVE_MAX, expected);
+                return;
+            }
             try {
                 assignInteger(request, field.key(), value);
             } catch (ArithmeticException e) {
-                collector.add(excelRow, field.cnName(), cell, CODE_NOT_INTEGER, "整数（如 2024）");
+                // intValueExact 在超出 int 范围时抛：这里统一按「不是整数」提示，
+                // 因为对填表人来说 9999999999 与 2024.5 是同一类错误——填错了格子。
+                collector.add(excelRow, field.cnName(), cell, CODE_NOT_INTEGER, expected);
             }
             return;
         }
@@ -332,7 +344,15 @@ public final class TemplateParser {
 
         if ("outputQuantity".equals(field.key())) {
             // 配额发放依据：不在任何 DTO 内，单独进 extraValues（09-04 写进预览体 suggestedMeta）
-            extraValues.put(field.key(), raw);
+            //
+            // 0 按「未填」处理，不进 extraValues：落库 DTO 对 outputQuantity 是
+            // @Positive，0 一定在建报告时 400。若这里放行 0，就会出现
+            // 「预览说 valid=true、点创建却报错」的裂缝（WR-07）。留空则
+            // suggestedMeta 不含该键，前端按既有设计要求企业补填 —— 不编造产量。
+            // 负数走上面的 belowMin（registry 的 min=0），不会被这条吞掉。
+            if (value.signum() != 0) {
+                extraValues.put(field.key(), raw);
+            }
             return;
         }
         validValues.put(field.key(), value);

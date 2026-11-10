@@ -15,6 +15,13 @@ import java.util.List;
  * <p>解析器绝不「遇到第一个错误就抛异常」——企业需要一次看到所有要改的单元格，
  * 否则就是「改一条、传一次、再改一条」的循环。</p>
  *
+ * <p><b>当前不可达，但刻意保留（IN-11 的处置结论）：</b>一份模板只承载一份报告
+ * （{@code MAX_REPORT_ROWS = 1}），发电模板单行最坏情况 = 28 列各报一条
+ * + 5 个燃料组各补 3 条条件必填 = <b>43 条</b>，达不到 50。真正会让截断生效的条件
+ * 有两个会变：{@code MAX_REPORT_ROWS} 若为支持批量而放宽，或 {@code MAX_ERRORS} 被调低。
+ * 删掉 {@code truncated()} 与前端横幅，那两种情况下的表现就是「错误被无声砍掉」，
+ * 用户以为只错了 50 条。留一条不动声色的安全网，比省 20 行代码值。</p>
+ *
  * @author OAISS Team
  */
 public final class ImportErrorCollector {

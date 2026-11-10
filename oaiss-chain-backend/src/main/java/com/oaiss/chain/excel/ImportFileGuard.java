@@ -151,11 +151,17 @@ public final class ImportFileGuard {
      * 显式重设 POI 的 zip-bomb 护栏。
      *
      * <p>这两个值是 JVM 全局静态设置：其他模块可能改过，因此每次安检都重设，
-     * 不依赖默认值。inflate ratio 0.01 表示「解压 100 字节最多产出 1 字节原始数据」，
-     * 正常 xlsx 的共享字符串压缩比远高于此；单条目 50MB 兜住极端构造。</p>
+     * 不依赖默认值。</p>
+     *
+     * <p><b>为什么是 0.1 而不是 POI 默认的 0.01（WR-02）：</b>该比值是
+     * 「解压后 ÷ 压缩前」的放大倍数倒数，0.01 意味着允许 <b>100:1</b> 的放大 ——
+     * 5MB 上传可膨胀到约 500MB，且 POI 是整本工作簿物化之后才轮到行数护栏，
+     * 等于给单请求一个廉价的内存放大器。0.1（10:1）对真实 xlsx 依然极宽松：
+     * 共享字符串表通常 3:1~8:1，模板这种小文件更接近 2:1~5:1。
+     * 抬高这一档只影响刻意构造的炸弹，不影响任何正常模板。</p>
      */
     private static void hardenZipLimits() {
-        ZipSecureFile.setMinInflateRatio(0.01);
+        ZipSecureFile.setMinInflateRatio(0.1);
         ZipSecureFile.setMaxEntrySize(MAX_ENTRY_BYTES);
     }
 }

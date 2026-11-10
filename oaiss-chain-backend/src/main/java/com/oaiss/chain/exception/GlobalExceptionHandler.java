@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -116,6 +117,26 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
                 .body(ApiResponse.error(ErrorCode.PARAM_ERROR, "参数校验失败", errors));
+    }
+
+    /**
+     * 处理缺少 multipart 部件异常。
+     *
+     * <p>与 {@link MissingServletRequestParameterException} 是两个不同的异常类：
+     * 前者管 query/form 参数，后者管 {@code @RequestPart}。只捕获后者时，
+     * 「上传模板但没带 {@code file} 部分」会掉进 Spring 的默认错误页 ——
+     * 返回 HTML 或非信封 JSON，前端拦截器拿不到 `code`，只能弹一句通用失败。
+     * 这里补上，让它与其它 4xx 走同一条信封路径。</p>
+     */
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingServletRequestPartException(
+            MissingServletRequestPartException ex, HttpServletRequest request) {
+        log.warn("缺少请求部件: {} - {}", request.getRequestURI(), ex.getRequestPartName());
+
+        return ResponseEntity
+                .status(HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.error(ErrorCode.PARAM_ERROR,
+                        "缺少必要的文件或参数: " + ex.getRequestPartName()));
     }
 
     /**

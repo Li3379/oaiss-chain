@@ -166,6 +166,62 @@ class TemplateParserTest {
     }
 
     @Test
+    @DisplayName("核算年份填 9999 → import.aboveMax，期望值里带出真实区间（WR-06）")
+    void parse_reportingYearAboveMax_reportsAboveMaxWithRange() {
+        Map<String, String> data = row("reportingYear", "9999", "enterpriseName", "测试发电企业");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = result.errors().get(0);
+        assertEquals("import.aboveMax", error.errorCode());
+        assertEquals("Z4", error.cell());
+        // 期望值必须写出区间，否则用户只知道"超了"不知道"多少算对"
+        assertEquals("年份（2000 ~ 2100）", error.expected());
+    }
+
+    @Test
+    @DisplayName("核算年份填 1999 → import.belowMin（区间下界同样生效）")
+    void parse_reportingYearBelowMin_reportsBelowMin() {
+        Map<String, String> data = row("reportingYear", "1999", "enterpriseName", "测试发电企业");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = result.errors().get(0);
+        assertEquals("import.belowMin", error.errorCode());
+        assertEquals("Z4", error.cell());
+        assertEquals("年份（2000 ~ 2100）", error.expected());
+    }
+
+    @Test
+    @DisplayName("核算年份填 2000 / 2100 → 边界值本身合法，不报错")
+    void parse_reportingYearAtBounds_isAccepted() {
+        for (String boundary : List.of("2000", "2100")) {
+            Map<String, String> data = validPowgenRow();
+            data.put("reportingYear", boundary);
+
+            TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+            assertTrue(result.valid(),
+                    "边界值 " + boundary + " 应被接受，实际错误: " + result.errors());
+        }
+    }
+
+    @Test
+    @DisplayName("核算年份超出 int 范围 → import.notInteger，不是溢出或 500")
+    void parse_reportingYearIntOverflow_reportsNotInteger() {
+        Map<String, String> data = row("reportingYear", "9999999999", "enterpriseName", "测试发电企业");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        // 先撞 aboveMax（9999999999 > 2100），不会走到 intValueExact。
+        // 这条用例锁定"优先报范围而不是溢出"的顺序语义。
+        assertEquals(1, result.errors().size(), "实际: " + result.errors());
+        assertEquals("import.aboveMax", result.errors().get(0).errorCode());
+    }
+
+    @Test
     @DisplayName("rawCoalOf = 1.5 → import.aboveMax，expected 为 0 ~ 1")
     void parse_carbonOxidationRateAboveMax_reportsAboveMax() {
         Map<String, String> data = validPowgenRow();
@@ -320,6 +376,26 @@ class TemplateParserTest {
         assertEquals(ErrorCode.DATA_FORMAT_ERROR, exception.getCode().intValue());
         assertTrue(exception.getMessage().contains("一份报告"),
                 "消息必须说明只支持一份报告，实际: " + exception.getMessage());
+        // 契约要求给「可定位的行号」：只说"有多余数据"而不说在第几行，
+        // 用户面对 12 列 × 多行的表格无从下手（IN-13）。
+        assertTrue(exception.getMessage().contains("第 5 行"),
+                "消息必须点名多出来的那一行（数据起始行 4 + 1），实际: " + exception.getMessage());
+    }
+
+    @Test
+    @DisplayName("三个非空数据行 → 仍报最先检出多余的那一行（第 5 行），不跳到第 6 行")
+    void parse_threeDataRows_reportsFirstExtraRow() {
+        List<Map<String, String>> rows = List.of(
+                validGridRow(), validGridRow(), validGridRow());
+        byte[] bytes = workbook(TemplateType.POWERGRID_9, rows);
+
+        CarbonException exception = assertThrows(CarbonException.class,
+                () -> parseGrid(bytes));
+
+        assertTrue(exception.getMessage().contains("第 5 行"),
+                "必须在检出第 2 个数据行时立即中止，实际: " + exception.getMessage());
+        assertFalse(exception.getMessage().contains("第 6 行"),
+                "解析已中止，不应继续数到第 3 行，实际: " + exception.getMessage());
     }
 
     @Test

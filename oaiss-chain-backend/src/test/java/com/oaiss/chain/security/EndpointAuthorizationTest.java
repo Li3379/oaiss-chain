@@ -340,6 +340,45 @@ class EndpointAuthorizationTest {
     }
 
     @Test
+    @DisplayName("导入模板-管理员角色同样被拒绝（最高权限也不等于企业业务写权）")
+    void importTemplate_adminRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("ADMIN");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.importTemplate(xlsxFile()),
+                    "模板导入是 hasRole('ENTERPRISE')，管理员不应越界代填");
+        }
+    }
+
+    @Test
+    @DisplayName("导入模板-第三方监管角色被拒绝（只读监督，不参与填报）")
+    void importTemplate_thirdPartyRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("THIRD_PARTY");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.importTemplate(xlsxFile()),
+                    "第三方监管为只读角色，不应能导入企业填报模板");
+        }
+    }
+
+    @Test
+    @DisplayName("下载模板-管理员角色同样被拒绝")
+    void downloadTemplate_adminRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("ADMIN");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.downloadTemplate("POWGEN_25"),
+                    "模板下载是 hasRole('ENTERPRISE')，管理员不应越界");
+        }
+    }
+
+    @Test
     @DisplayName("导入模板-企业角色放行")
     void importTemplate_enterpriseRole_isAllowed() {
         try (AnnotationConfigApplicationContext ctx = newContext()) {

@@ -115,7 +115,21 @@ class TemplateFieldRegistryTest {
         assertEquals("实测值（无国标推荐值）", fieldOf(POWGEN, "rawCoalNcv").rangeText());
         assertEquals(">= 0", fieldOf(POWGEN, "rawCoalFc").rangeText());
         assertEquals("文本", fieldOf(POWGEN, "enterpriseName").rangeText());
-        assertEquals("年份（如 2024）", fieldOf(POWGEN, "reportingYear").rangeText());
+        // WR-06：年份列有了显式区间后，期望值必须带出区间，
+        // 否则 aboveMax/belowMin 的报错只说"超了"不说"多少算对"。
+        assertEquals("年份（2000 ~ 2100）", fieldOf(POWGEN, "reportingYear").rangeText());
+    }
+
+    @Test
+    @DisplayName("两个模板的 reportingYear 都带同一区间，避免补报/预填被单侧拒收")
+    void reportingYear_hasSameBoundsInBothTemplates() {
+        TemplateField powgenYear = fieldOf(POWGEN, "reportingYear");
+        TemplateField gridYear = fieldOf(POWERGRID, "reportingYear");
+
+        assertNotNull(powgenYear.min(), "发电模板年份必须有下界");
+        assertNotNull(gridYear.min(), "电网模板年份必须有下界");
+        assertEquals(0, powgenYear.min().compareTo(gridYear.min()), "两侧下界必须一致");
+        assertEquals(0, powgenYear.max().compareTo(gridYear.max()), "两侧上界必须一致");
     }
 
     @Test

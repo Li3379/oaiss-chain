@@ -4,10 +4,6 @@ import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.dto.ImportErrorItem;
 import com.oaiss.chain.dto.TemplatePreviewResponse;
 import com.oaiss.chain.exception.BusinessException;
-import com.oaiss.chain.constant.ErrorCode;
-import com.oaiss.chain.dto.ImportErrorItem;
-import com.oaiss.chain.dto.TemplatePreviewResponse;
-import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.exception.CarbonException;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.service.CarbonService;
@@ -143,7 +139,9 @@ class CarbonTemplateControllerTest {
         TemplatePreviewResponse preview = TemplatePreviewResponse.builder()
                 .valid(true)
                 .templateType("POWGEN_25")
-                .rowCount(2)
+                // 生产侧 MAX_REPORT_ROWS = 1，一份模板只承载一份报告；
+                // mock 若写 2 会造出一个解析器永远无法产出的状态（IN-15）。
+                .rowCount(1)
                 .totalEmission(new BigDecimal("1234.5000"))
                 .errors(List.of())
                 .totalErrors(0)
@@ -204,6 +202,24 @@ class CarbonTemplateControllerTest {
         mockMvc.perform(multipart("/carbon/reports/import").file(xlsxFile()))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(1011));
+    }
+
+    /**
+     * IN-05：不发任何 part，模拟「用户点了导入但没选到文件」。
+     *
+     * <p>断言的是<b>响应体形态</b>而不是具体数字：缺 part 的原始异常是
+     * {@code MissingServletRequestPartException}，没有被全局处理器接管时，
+     * Spring 会走默认错误页 —— 状态码同样是 400，但响应体不是 {@code {code,message}}
+     * 信封，前端拦截器取不到 {@code code}，只能弹一句通用失败。
+     * 所以这里必须断言 {@code $.code} 存在且等于 PARAM_ERROR。</p>
+     */
+    @Test
+    @DisplayName("导入模板-缺少 file 部件返回信封体而非默认错误页")
+    void importTemplate_missingFilePart_returnsEnvelope() throws Exception {
+        mockMvc.perform(multipart("/carbon/reports/import"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.PARAM_ERROR))
+                .andExpect(jsonPath("$.message").exists());
     }
 
     private MockMultipartFile xlsxFile() {

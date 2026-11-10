@@ -50,7 +50,8 @@ public record TemplateField(
      *   <li>同时有 min 与 max → {@code 0 ~ 1}</li>
      *   <li>只有 min=0 → {@code >= 0}</li>
      *   <li>五类煤的 NCV / CC 共 10 列 → {@code 实测值（无国标推荐值）}（国标表 1 只有一行「燃煤」，两格为空）</li>
-     *   <li>文本列 → {@code 文本}；年份列 → {@code 年份（如 2024）}</li>
+     *   <li>文本列 → {@code 文本}；年份列 → {@code 年份（2000 ~ 2100）}，
+     *       未设区间时退回 {@code 年份（如 2024）}</li>
      * </ul>
      */
     public String rangeText() {
@@ -58,6 +59,11 @@ public record TemplateField(
             return "文本";
         }
         if (kind == CellKind.INTEGER) {
+            // 年份列一旦有显式区间，就必须把它写进「期望值」：belowMin/aboveMax 的报错
+            // 文案直接取这一段，只说「填错了」而不说「多少算对」等于没提示。
+            if (min != null && max != null) {
+                return "年份（" + plain(min) + " ~ " + plain(max) + "）";
+            }
             return "年份（如 2024）";
         }
         // 煤质参数（*Ncv / *Cc）在 GB/T 32150-2015 表 1 中没有逐煤种推荐值，
