@@ -35,10 +35,6 @@ export interface MenuItem {
   label: string
   path?: string
   children?: MenuItem[]
-  /** 所属顶栏一级页签（pen 壳层）。仅用于派生导航视图，不改变路由与权限。 */
-  tab?: string
-  /** 图标栏落位：true = 出现在 72px 图标栏；false/'rail' 缺省 = 仅通过页签内二级进入。 */
-  rail?: boolean
   /**
    * 分组覆盖的路由前缀（仅分组项使用）。
    *
@@ -81,9 +77,13 @@ export interface RailItem {
  *   分组数   = `children` 非空的顶层项数。
  * 当前 4 组 / 5 个顶层项 / 13 个叶子。
  *
- * 刻意不给企业端叶子写 `tab`：四个分组已经承担分组导航，再叠一层顶栏页签就是
- * 两套并行的一级导航（「无多余内容」要清掉的正是这个）。`layout` 的 `tabs`
- * 计算属性在企业端因此得到空数组、顶栏页签不渲染——**这是预期结果**。
+ * 四个分组已经承担分组导航，再叠一层顶栏页签就是两套并行的一级导航
+ * （「无多余内容」要清掉的正是这个）。**四个角色共用这一模型**：叶子上不再有
+ * `tab` 字段，顶栏只渲染「当前分组内的二级导航」（`.sub-nav`），不渲染一级页签。
+ *
+ * 历史：审核/监管/管理员三端曾给每个叶子声明 `tab`，于是顶栏渲染 6~7 个页签——
+ * 与左侧图标栏一一重复，且在 1280px 下溢出裁切（leftScroll 885 > client 835），
+ * 选中态出现「页签下划线 + 二级导航下划线」双高亮。三端于导航对齐时一并摘除。
  */
 export const MENU_BY_ROLE: Record<RoleType, MenuItem[]> = {
   [ROLE.ENTERPRISE]: [
@@ -137,46 +137,46 @@ export const MENU_BY_ROLE: Record<RoleType, MenuItem[]> = {
     {
       label: 'menu.auditMaterial',
       children: [
-        { label: 'menu.carbonEmissionData', path: '/auditor/audit/list', tab: 'audit', rail: true },
-        { label: 'menu.reviewHistory', path: '/auditor/review/history', tab: 'audit', rail: true },
+        { label: 'menu.carbonEmissionData', path: '/auditor/audit/list' },
+        { label: 'menu.reviewHistory', path: '/auditor/review/history' },
       ],
     },
-    { label: 'menu.projectReview', path: '/auditor/project/review', tab: 'project', rail: true },
-    { label: 'menu.tradeAudit', path: '/auditor/trade/audit', tab: 'trade', rail: true },
-    { label: 'menu.certificationManage', path: '/auditor/verify/list', tab: 'verify', rail: true },
-    { label: 'menu.aiAssistant', path: '/auditor/ai-assistant', tab: 'intel', rail: true },
-    { label: 'menu.searchCenter', path: '/search', tab: 'search', rail: true },
+    { label: 'menu.projectReview', path: '/auditor/project/review' },
+    { label: 'menu.tradeAudit', path: '/auditor/trade/audit' },
+    { label: 'menu.certificationManage', path: '/auditor/verify/list' },
+    { label: 'menu.aiAssistant', path: '/auditor/ai-assistant' },
+    { label: 'menu.searchCenter', path: '/search' },
   ],
   [ROLE.THIRD_PARTY]: [
-    { label: 'menu.monitoringCenter', path: '/third-party/monitor', tab: 'monitor', rail: true },
-    { label: 'menu.blockchain', path: '/enterprise/blockchain/browser', tab: 'monitor', rail: true },
-    { label: 'menu.aiAssistant', path: '/third-party/ai-assistant', tab: 'intel', rail: true },
-    { label: 'menu.searchCenter', path: '/search', tab: 'search', rail: true },
+    { label: 'menu.monitoringCenter', path: '/third-party/monitor' },
+    { label: 'menu.blockchain', path: '/enterprise/blockchain/browser' },
+    { label: 'menu.aiAssistant', path: '/third-party/ai-assistant' },
+    { label: 'menu.searchCenter', path: '/search' },
   ],
   [ROLE.ADMIN]: [
     {
       label: 'menu.systemManage',
       children: [
-        { label: 'menu.userManage', path: '/admin/system/users', tab: 'system', rail: true },
-        { label: 'menu.carbonManage', path: '/admin/system/carbon', tab: 'system', rail: true },
-        { label: 'menu.systemConfig', path: '/admin/system/config', tab: 'system', rail: true },
-        // 信誉管理：管理员侧唯一的加分/重评级入口，复用 system 页签以保持顶栏 7 个页签。
-        { label: 'menu.creditManage', path: '/admin/credit/manage', tab: 'system', rail: false },
+        { label: 'menu.userManage', path: '/admin/system/users' },
+        { label: 'menu.carbonManage', path: '/admin/system/carbon' },
+        { label: 'menu.systemConfig', path: '/admin/system/config' },
+        // 信誉管理：管理员侧唯一的加分/重评级入口，归入「系统管理」分组。
+        { label: 'menu.creditManage', path: '/admin/credit/manage' },
       ],
     },
-    { label: 'menu.dataManage', path: '/admin/data/statistics', tab: 'data', rail: true },
-    { label: 'menu.auctionMatching', path: '/admin/trading/matching', tab: 'trade', rail: true },
+    { label: 'menu.dataManage', path: '/admin/data/statistics' },
+    { label: 'menu.auctionMatching', path: '/admin/trading/matching' },
     // 成交审核的管理员兜底入口：审核员是主审，管理员只在卡单时补救。
     // 与审核员端指向同一组件，路由允许 REVIEWER|ADMIN（与后端授权一致）。
-    { label: 'menu.tradeAudit', path: '/auditor/trade/audit', tab: 'trade', rail: true },
-    { label: 'menu.chainOps', path: '/admin/blockchain', tab: 'chain', rail: true },
+    { label: 'menu.tradeAudit', path: '/auditor/trade/audit' },
+    { label: 'menu.chainOps', path: '/admin/blockchain' },
     // 区块浏览器（区块列表 / 块内交易 / MSP / 背书节点）——与「链上管理」是两个页面，
     // 因此沿用 menu.blockchain 而非 menu.chainOps，避免同一 label 在菜单里出现两次。
-    { label: 'menu.blockchain', path: '/enterprise/blockchain/browser', tab: 'chain', rail: true },
+    { label: 'menu.blockchain', path: '/enterprise/blockchain/browser' },
     // 上链补救统一由审核员端「上链补救」承担，管理员端不再保留功能重复的「认证列表」入口。
-    { label: 'menu.certificateManage', path: '/admin/certificates', tab: 'cert', rail: true },
-    { label: 'menu.aiAssistant', path: '/admin/ai-assistant', tab: 'intel', rail: true },
-    { label: 'menu.searchCenter', path: '/search', tab: 'search', rail: true },
+    { label: 'menu.certificateManage', path: '/admin/certificates' },
+    { label: 'menu.aiAssistant', path: '/admin/ai-assistant' },
+    { label: 'menu.searchCenter', path: '/search' },
   ],
 }
 
@@ -211,7 +211,7 @@ export function groupChildrenFor(role: RoleType, path: string): MenuItem[] {
 
 /**
  * 图标栏条目表：与 MENU_BY_ROLE 的叶子路由一一对应，但按 pen 稿收敛为图标入口。
- * 条目数（企业 6 / 审核 6 / 监管 4 / 管理 8）即设计稿的图标栏规模。
+ * 条目数（企业 6 / 审核 6 / 监管 4 / 管理 9）即设计稿的图标栏规模。
  * 企业端 6 项是 D-16-04 的决策：13 个叶子靠分组二级导航补足可达性，
  * 不要为了「少一次点击」把叶子塞回图标栏。
  */
@@ -244,6 +244,10 @@ export const RAIL_BY_ROLE: Record<RoleType, RailItem[]> = {
     { label: 'menu.systemManage', railLabel: 'menu.railSystem', path: '/admin/system/users', icon: 'Setting', match: ['/admin/system/users', '/admin/system/carbon', '/admin/system/config', '/admin/credit/manage'] },
     { label: 'menu.dataManage', railLabel: 'menu.railData', path: '/admin/data/statistics', icon: 'DataBoard', match: ['/admin/data/statistics'] },
     { label: 'menu.auctionMatching', railLabel: 'menu.railMatching', path: '/admin/trading/matching', icon: 'Histogram', match: ['/admin/trading/matching'] },
+    // 成交审核的管理员兜底入口（审核员是主审）。此前它只是菜单里的顶层叶子、
+    // 没有任何图标入口——顶栏页签只跳到「交易市场」首叶，到不了这里。
+    // 导航对齐删掉页签后，这里必须自带入口，否则页面只能靠 URL 直达。
+    { label: 'menu.tradeAudit', railLabel: 'menu.railTradeAudit', path: '/auditor/trade/audit', icon: 'Wallet', match: ['/auditor/trade/audit'] },
     { label: 'menu.chainOps', railLabel: 'menu.railChainOps', path: '/admin/blockchain', icon: 'Link', match: ['/admin/blockchain'] },
     { label: 'menu.blockchain', railLabel: 'menu.railChain', path: '/enterprise/blockchain/browser', icon: 'Link', match: ['/enterprise/blockchain/browser'] },
     { label: 'menu.certificateManage', railLabel: 'menu.railCertAdmin', path: '/admin/certificates', icon: 'Files', match: ['/admin/certificates'] },

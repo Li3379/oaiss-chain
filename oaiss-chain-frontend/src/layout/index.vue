@@ -129,56 +129,14 @@ const menuTree = computed<MenuItem[]>(() => MENU_BY_ROLE[appStore.role as keyof 
 
 const sectionIcon = (label: string): Component | undefined => SECTION_ICONS[label]
 
-/* ---------- pen 壳层：顶栏一级页签 + 72px 图标栏 ---------- */
-const TAB_LABEL: Record<string, string> = {
-  carbon: 'layout.tabCarbon',
-  trade: 'layout.tabTrade',
-  asset: 'layout.tabAsset',
-  intel: 'layout.tabIntel',
-  audit: 'layout.tabAudit',
-  project: 'layout.tabProject',
-  verify: 'layout.tabVerify',
-  monitor: 'layout.tabMonitor',
-  system: 'layout.tabSystem',
-  data: 'layout.tabData',
-  cert: 'layout.tabCert',
-  // 链上管理（管理员对账/死信）独立成一个顶栏页签。
-  // 漏登记时界面会直接渲染字面量 "chain" 且不报错，只有截图才看得出。
-  chain: 'layout.tabChain',
-  search: 'layout.tabSearch',
-}
-
-/** 拍平所有叶子节点（保留父级 label 以便图标与提示） */
-const flatLeaves = computed<MenuItem[]>(() => {
-  const out: MenuItem[] = []
-  for (const item of menuTree.value) {
-    if (item.children?.length) out.push(...item.children)
-    else if (item.path) out.push(item)
-  }
-  return out
-})
-
-/** 顶栏页签：按出现顺序去重 */
-const tabs = computed<{ key: string; label: string }[]>(() => {
-  const seen: string[] = []
-  for (const leaf of flatLeaves.value) {
-    if (leaf.tab && !seen.includes(leaf.tab)) seen.push(leaf.tab)
-  }
-  return seen.map((key) => ({ key, label: TAB_LABEL[key] || key }))
-})
-
-/** 当前路由所属页签：先精确匹配叶子，再按路径前缀兜底（覆盖 CarbonNeutralDetail 这类参数路由） */
-const activeTab = computed<string>(() => {
-  const exact = flatLeaves.value.find((l) => l.path === route.path)?.tab
-  if (exact) return exact
-  const prefix = flatLeaves.value.find((l) => l.path && route.path.startsWith(l.path + '/'))?.tab
-  return prefix || tabs.value[0]?.key || ''
-})
+/* ---------- pen 壳层：72px 图标栏 + 顶栏分组二级导航 ---------- */
 
 /**
- * 企业端刻意不设 `tab`（见 config/menu.ts 的 MENU_BY_ROLE 注释）：四个分组已经承担
- * 分组导航，页签是第二套并行的一级导航，属于「多余内容」。上面 `tabs` 因此得到空数组、
- * 顶栏页签不渲染——这是预期结果，不要为了「看起来一致」把 tab 加回企业端。
+ * 顶栏只有一套导航：当前分组内的二级导航（`.sub-nav`）。
+ *
+ * 四个角色共用这个模型。历史上审核/监管/管理员三端另有 `tab` 字段驱动的
+ * 一级页签，结果是：与图标栏一一重复、1280px 下溢出裁切、当前项两条下划线。
+ * 页签机制已随导航对齐一并删除，不要再把它加回来。
  */
 
 /** 图标栏条目：pen 稿的图标入口（企业 6 项，D-16-04） */
@@ -207,13 +165,6 @@ const activeRail = computed<RailItem | undefined>(() => {
 })
 
 const railIcon = (item: RailItem): Component | undefined => RAIL_ICONS[item.icon]
-
-/** 页签切换：跳到该页签下第一个叶子 */
-const onSelectTab = (key: string) => {
-  const first = flatLeaves.value.find((l) => l.tab === key && l.path)
-  if (first?.path && first.path !== route.path) router.push(first.path)
-}
-
 
 /* ---------- 新用户 3 步上手引导（仅首次访问，完成/跳过后不再弹出） ---------- */
 // 键按用户隔离：旧实现使用全局常量键，导致「A 用户看过 → B 用户也看不到」，
@@ -422,22 +373,7 @@ onMounted(() => {
             <div class="system-subtitle">{{ t('layout.systemDesc') }}</div>
           </div>
 
-          <!-- pen 壳层：顶栏一级页签 -->
-          <nav v-if="tabs.length > 1" class="top-tabs" :aria-label="t('layout.primaryNav')">
-            <button
-              v-for="tab in tabs"
-              :key="tab.key"
-              type="button"
-              class="top-tab"
-              :class="{ 'is-active': tab.key === activeTab }"
-              :aria-current="tab.key === activeTab ? 'page' : undefined"
-              @click="onSelectTab(tab.key)"
-            >
-              {{ t(tab.label) }}
-            </button>
-          </nav>
-
-          <!-- 分组二级导航：图标栏收敛到 6 项后，组内其余叶子只能从这里进入。
+          <!-- 分组二级导航：图标栏收敛为 6 项后，组内其余叶子只能从这里进入。
                折叠态与展开态都渲染（见 groupChildren 的注释），当前项加 2px 下划线。 -->
           <nav
             v-if="groupChildren.length"
@@ -811,59 +747,9 @@ onMounted(() => {
   margin-top: 2px;
 }
 
-/* ---------- pen 壳层：顶栏一级页签 ---------- */
-/* 设计稿 Tabs：文字 13px，当前项墨色 + 2px 蓝色下划线 */
-.top-tabs {
-  display: flex;
-  align-items: center;
-  gap: var(--space-5);
-  margin-left: var(--space-4);
-  flex-shrink: 0;
-}
-
-.top-tab {
-  appearance: none;
-  border: none;
-  background: transparent;
-  padding: 0;
-  height: 54px;
-  border-radius: 0;
-  font-family: inherit;
-  font-size: var(--fs-body);
-  color: var(--pen-faint);
-  cursor: pointer;
-  position: relative;
-  transition: color var(--motion-fast) var(--motion-ease);
-}
-
-.top-tab:hover {
-  color: var(--pen-ink);
-}
-
-.top-tab:focus-visible {
-  outline: 2px solid var(--pen-ink);
-  outline-offset: -2px;
-}
-
-.top-tab.is-active {
-  color: var(--pen-ink);
-  font-weight: 500;
-}
-
-.top-tab.is-active::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--pen-chart);
-}
-
-/* ---------- 分组二级导航（折叠态下 13 个叶子的唯一入口） ---------- */
-/* 视觉语言与 .top-tab 一致（13px、墨色、当前项 2px 下划线），但用独立类名：
-   管理员/审核员仍在用 .top-tab，smoke 断言按数量计，不能改到那套布局。 */
+/* ---------- 分组二级导航（组内其余叶子的唯一入口） ---------- */
+/* 顶栏唯一的导航层：文字 13px，当前项墨色 + 2px 蓝色下划线。
+   四角色共用；历史上三端另有一套 .top-tab 一级页签，已随导航对齐删除。 */
 .sub-nav {
   display: flex;
   align-items: center;

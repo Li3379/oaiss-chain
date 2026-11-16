@@ -1,14 +1,15 @@
 /**
- * 菜单 tab 映射完整性测试。
+ * 壳层导航结构的回归门禁。
  *
- * 背景：顶栏一级页签的文案由 TAB_LABEL 把 tab → i18n key 映射得到。
- * 若某个 tab 值没有对应映射，界面会直接显示原始 tab 名（如 "chain"），
- * 而且**不会报错**——用户看到的是一个英文小写单词，以为是样式问题。
+ * 背景（两次真实事故）：
+ *   1) 管理员新增「链上管理」菜单时用了 tab: 'chain'，但 TAB_LABEL 里没有 chain，
+ *      导航栏渲染出字面量 "chain"。类型检查发现不了（tab 是普通 string），
+ *      只有 E2E 截图才看得出。
+ *   2) 审核/监管/管理员三端每个叶子都声明 tab，顶栏因此渲染 6~7 个一级页签，
+ *      与左侧图标栏一一重复；1280px 下溢出裁切，选中态出现两条下划线。
  *
- * 这个缺陷真实发生过：管理员新增「链上管理」菜单时用了 tab: 'chain'，
- * 但 TAB_LABEL 里没有 chain，导航栏渲染出了字面量 "chain"。
- * 单元测试与类型检查都发现不了（tab 是普通 string），
- * 只有 E2E 截图才看得出。
+ * 现在四个角色共用「图标栏 + 当前分组二级导航」一个模型，页签机制整体删除。
+ * 这两个断言就守在这个模型上：有人把页签加回来，测试立刻红。
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -20,49 +21,22 @@ function readSource(rel: string): string {
   return readFileSync(join(root, rel), 'utf8')
 }
 
-/** 从 menu.ts 提取所有用到的 tab 值 */
-function collectMenuTabs(): Set<string> {
-  const src = readSource('src/config/menu.ts')
-  return new Set([...src.matchAll(/tab:\s*'([^']+)'/g)].map(m => m[1]))
-}
-
-/** 从 layout/index.vue 提取 TAB_LABEL 登记的 tab */
-function collectTabLabelKeys(): Set<string> {
-  const src = readSource('src/layout/index.vue')
-  const block = src.slice(src.indexOf('const TAB_LABEL'))
-  const body = block.slice(0, block.indexOf('\n}'))
-  return new Set([...body.matchAll(/^\s{2}(\w+):\s*'layout\./gm)].map(m => m[1]))
-}
-
-/** zh-CN locale 中实际存在的 layout.tab* 键 */
-function collectLocaleTabKeys(): Set<string> {
-  const src = readSource('src/i18n/locales/zh-CN.ts')
-  return new Set([...src.matchAll(/^\s{4}(tab\w+):/gm)].map(m => m[1]))
-}
-
-describe('菜单 tab 映射完整性', () => {
-  it('menu.ts 用到的每个 tab 都在 TAB_LABEL 中有映射', () => {
-    const menuTabs = collectMenuTabs()
-    const labelKeys = collectTabLabelKeys()
-    const missing = [...menuTabs].filter(t => !labelKeys.has(t))
+describe('壳层导航：只有一套导航模型', () => {
+  it('菜单数据不再携带 tab / rail 字段（页签机制已删除）', () => {
+    const src = readSource('src/config/menu.ts')
+    const offenders = [...src.matchAll(/^\s*(tab|rail):/gm)].map((m) => m[0].trim())
 
     expect(
-      missing,
-      `以下 tab 值缺少 TAB_LABEL 映射，界面会直接显示原始 tab 名：${missing.join(', ')}`,
+      offenders,
+      '菜单项声明 tab 会让顶栏冒出第二套一级导航；声明 rail 是已废弃的图标栏落位字段',
     ).toEqual([])
   })
 
-  it('TAB_LABEL 引用的每个 layout.tab* key 在 zh-CN 中真实存在', () => {
-    const localeKeys = collectLocaleTabKeys()
+  it('layout 不再渲染一级页签（.top-tab / TAB_LABEL 均已移除）', () => {
     const src = readSource('src/layout/index.vue')
-    const block = src.slice(src.indexOf('const TAB_LABEL'))
-    const body = block.slice(0, block.indexOf('\n}'))
-    const referenced = [...body.matchAll(/'layout\.(tab\w+)'/g)].map(m => m[1])
-    const missing = [...new Set(referenced)].filter(k => !localeKeys.has(k))
 
-    expect(
-      missing,
-      `TAB_LABEL 引用了不存在的 i18n key（界面会显示键名原文）：${missing.join(', ')}`,
-    ).toEqual([])
+    expect(src, '顶栏一级页签已随导航对齐删除，不要加回来').not.toContain('TAB_LABEL')
+    expect(src, '一级页签容器 .top-tabs 已删除').not.toContain('class="top-tabs"')
+    expect(src, '一级页签样式 .top-tab 已删除').not.toContain('.top-tab {')
   })
 })

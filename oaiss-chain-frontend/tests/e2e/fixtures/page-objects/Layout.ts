@@ -18,25 +18,29 @@ export class Layout {
   }
 
   /**
-   * 断言顶栏一级页签。
+   * 断言顶栏的分组二级导航（`.sub-nav`）。
    *
-   * 与 expectSidebar 的区别：侧栏只渲染 rail === false 的叶子，而顶栏页签
-   * 是**按 tab 去重**后的结果——多个菜单共用同一 tab 时（撮合控制台、成交审核
-   * 都是 tab: 'trade'），顶栏只出现一次「交易市场」。
-   * 所以不能拿菜单项名去断言顶栏，必须断言页签文案。
+   * 壳层只有这一套顶栏导航：图标栏收敛为 6~8 项后，当前分组内其余叶子
+   * 全部由这里进入。一级页签（`.top-tab` + `tab` 字段）已随导航对齐删除——
+   * 它与图标栏一一重复，且在 1280px 下溢出裁切。
    */
-  async expectTopTabs(expectedTabs: string[]): Promise<void> {
-    for (const tab of expectedTabs) {
-      await expect(this.page.locator('.top-tab', { hasText: tab }).first()).toBeVisible()
+  async expectSubNav(expectedItems: string[]): Promise<void> {
+    for (const item of expectedItems) {
+      await expect(this.page.locator('.sub-nav__item', { hasText: item }).first()).toBeVisible()
     }
   }
 
-  /** 顶栏页签总数（去重后的 tab 数） */
-  async expectTopTabCount(count: number): Promise<void> {
-    await expect(this.page.locator('.top-tab')).toHaveCount(count)
+  /** 顶栏二级导航条数（= 当前分组子项数） */
+  async expectSubNavCount(count: number): Promise<void> {
+    await expect(this.page.locator('.sub-nav__item')).toHaveCount(count)
   }
 
-  /** 图标栏条数（企业 11 / 审核 5 / 监管 3 / 管理 7，含「搜索查询」入口；Phase 8 区块浏览器移交监管/管理员） */
+  /** 一级页签必须不存在（防止页签机制被重新加回） */
+  async expectNoTopTabs(): Promise<void> {
+    await expect(this.page.locator('.top-tab')).toHaveCount(0)
+  }
+
+  /** 图标栏条数（企业 6 / 审核 6 / 监管 4 / 管理 9，含「搜索查询」入口；区块浏览器由监管/管理员共用） */
   async expectRailCount(count: number): Promise<void> {
     await expect(this.page.locator('.pen-rail__item')).toHaveCount(count)
   }

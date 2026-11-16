@@ -15,16 +15,13 @@ test.describe('Role: Admin - Smoke', () => {
     await page.waitForLoadState('networkidle')
     const layout = new Layout(page)
 
-    // 管理端所有叶子都是 rail: true，侧栏（rail === false 的二级项）本来就是空的，
+    // 管理端所有叶子都是图标入口，侧栏二级项本来就是空的，
     // 所以不能断言 role=menuitem——那样永远失败。真正可见的是两处：
-    //   1. 72px 图标栏（8 个入口：「链上管理」+「区块链」浏览器 + Phase 11 新增「智能助手」）
-    //   2. 顶栏一级页签（按 tab 去重：撮合控制台与成交审核共用 trade，只出现一次；
-    //      区块浏览器与链上管理共用 chain，不新增页签；Phase 11 新增 intel 页签）
-    await layout.expectRailCount(8)
-    await layout.expectTopTabCount(7)
-    // 「数据智能」（tab=intel）位于「搜索查询」之前：AI 菜单项在 menu.ts 中
-    // 声明于 menu.searchCenter 之前，页签按声明顺序去重。
-    await layout.expectTopTabs(['系统管理', '数据管理', '交易市场', '链上管理', '证书管理', '数据智能', '搜索查询'])
+    //   1. 72px 图标栏（9 个入口：「系统/数据/撮合/成交审核/链上管理/区块链浏览器/证书/智囊/搜索」）
+    //   2. 顶栏分组二级导航（当前在「系统管理」组，4 个子项）
+    await layout.expectRailCount(9)
+    await layout.expectNoTopTabs()
+    await layout.expectSubNavCount(4)
   })
 
   test('user info displayed', async ({ page }) => {

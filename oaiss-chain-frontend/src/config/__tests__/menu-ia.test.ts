@@ -144,9 +144,13 @@ describe('企业端菜单：4 组 + 首页叶子', () => {
     expect(leafPaths.length).toBeLessThanOrEqual(14)
   })
 
-  it('企业端叶子不再携带 tab 字段（顶栏页签是第二套一级导航，属于冗余）', () => {
-    const offenders = leafItems.filter((item) => item.tab !== undefined).map((i) => i.path)
-    expect(offenders, '企业端叶子不得声明 tab；页签与分组是两套并行的一级导航').toEqual([])
+  it('四角色菜单都不再声明 tab / rail 字段（顶栏页签是第二套一级导航，属于冗余）', () => {
+    // 字段本身已从 MenuItem 接口上删除，这里再对源码做一次文本门禁：
+    // 重新加回任何一端的 `tab:` 都会让顶栏冒出第二套一级导航，
+    // 而类型检查只在接口上拦得住——有人重新加字段就一起漂移了。
+    const src = readSource('src/config/menu.ts')
+    const offenders = [...src.matchAll(/^\s*(tab|rail):/gm)].map((m) => m[0].trim())
+    expect(offenders, '菜单项不得声明 tab / rail；页签与分组是两套并行的一级导航').toEqual([])
   })
 
   it('已退场的菜单项不再残留', () => {
@@ -308,10 +312,29 @@ describe('可达性：6 个图标下 13 个叶子全部可达', () => {
     expect(groupChildrenFor(ROLE.ENTERPRISE, '/nope/nowhere')).toEqual([])
   })
 
-  it('其他角色不受影响（T-16-08：本计划只动 ENTERPRISE 段）', () => {
-    // 审核员的分组是「审核材料」，其 children 两个页面都在 match[] 内。
+  it('其他角色的图标入口同样落在真实叶子上（导航对齐后不得有孤儿入口）', () => {
     expect(RAIL_BY_ROLE[ROLE.REVIEWER]).toHaveLength(6)
     expect(RAIL_BY_ROLE[ROLE.ADMIN].length).toBeGreaterThan(0)
+    for (const role of [ROLE.REVIEWER, ROLE.THIRD_PARTY, ROLE.ADMIN]) {
+      const paths = new Set(
+        MENU_BY_ROLE[role].flatMap((item) =>
+          item.children?.length ? item.children.map((c) => c.path) : item.path ? [item.path] : [],
+        ),
+      )
+      const strays = RAIL_BY_ROLE[role].filter((item) => !paths.has(item.path)).map((i) => i.path)
+      expect(strays, `${role} 的图标入口必须落在菜单叶子上`).toEqual([])
+    }
+  })
+
+  it('三端每个叶子都能在 groupChildrenFor 中找到二级导航（折叠态可达）', () => {
+    for (const role of [ROLE.REVIEWER, ROLE.THIRD_PARTY, ROLE.ADMIN]) {
+      const grouped = MENU_BY_ROLE[role].flatMap((item) => item.children ?? [])
+      // 顶层叶子由图标栏直达；只有分组叶子依赖二级导航。
+      for (const leaf of grouped) {
+        const siblings = groupChildrenFor(role, leaf.path as string)
+        expect(siblings.length, `${role} ${leaf.path} 的二级导航为空，折叠态下不可达`).toBeGreaterThan(0)
+      }
+    }
   })
 })
 
