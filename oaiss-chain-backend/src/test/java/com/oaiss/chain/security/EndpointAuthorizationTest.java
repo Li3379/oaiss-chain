@@ -311,44 +311,31 @@ class EndpointAuthorizationTest {
 
     @Test
     @DisplayName("下载模板-企业角色放行")
-    void downloadTemplate_enterpriseRole_isAllowed() {
+    void downloadTemplate_enterpriseRole_isDenied() {
         try (AnnotationConfigApplicationContext ctx = newContext()) {
-            CarbonTemplateService templateService = ctx.getBean(CarbonTemplateService.class);
-            byte[] bytes = {0x50, 0x4B, 0x03, 0x04};
-            when(templateService.generateTemplate("POWGEN_25")).thenReturn(bytes);
-
             CarbonController controller = ctx.getBean(CarbonController.class);
             authenticateAs("ENTERPRISE");
 
-            ResponseEntity<byte[]> response = controller.downloadTemplate("POWGEN_25");
-            assertNotNull(response, "企业调用应正常返回");
-            assertArrayEquals(bytes, response.getBody(), "模板字节流应原样返回");
+            // v3.0：企业主路径改为「两数填报」，模板下载退回管理员运维通道。
+            // 这是语义反转——原断言「企业可下载模板」对应的是 25 参填报时代。
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.downloadTemplate("POWGEN_25"),
+                    "企业不再填报模板，模板下载应仅限管理员");
         }
     }
 
     @Test
-    @DisplayName("导入模板-核查员角色被方法级安全拒绝")
-    void importTemplate_reviewerRole_isDenied() {
+    @DisplayName("导入模板-核查员仍被拒（审核员不应有企业业务写权）")
+    void importTemplate_reviewerRole_isDeniedByDesign() {
         try (AnnotationConfigApplicationContext ctx = newContext()) {
             CarbonController controller = ctx.getBean(CarbonController.class);
             authenticateAs("REVIEWER");
 
+            // v3.0 把该端点从 ENTERPRISE 改为 ADMIN。审核员依旧拒绝：
+            // 它会产出草稿数据，审核员不应能替企业写业务数据。
             assertThrows(AccessDeniedException.class,
                     () -> controller.importTemplate(xlsxFile()),
-                    "核查员不应能导入企业填报模板");
-        }
-    }
-
-    @Test
-    @DisplayName("导入模板-管理员角色同样被拒绝（最高权限也不等于企业业务写权）")
-    void importTemplate_adminRole_isDenied() {
-        try (AnnotationConfigApplicationContext ctx = newContext()) {
-            CarbonController controller = ctx.getBean(CarbonController.class);
-            authenticateAs("ADMIN");
-
-            assertThrows(AccessDeniedException.class,
-                    () -> controller.importTemplate(xlsxFile()),
-                    "模板导入是 hasRole('ENTERPRISE')，管理员不应越界代填");
+                    "审核员不应能导入模板写入企业草稿");
         }
     }
 
@@ -366,21 +353,25 @@ class EndpointAuthorizationTest {
     }
 
     @Test
-    @DisplayName("下载模板-管理员角色同样被拒绝")
-    void downloadTemplate_adminRole_isDenied() {
+    @DisplayName("下载模板-管理员放行（v3.0 起为管理员运维通道）")
+    void downloadTemplate_adminRole_isAllowed() {
         try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonTemplateService templateService = ctx.getBean(CarbonTemplateService.class);
+            byte[] bytes = {0x50, 0x4B, 0x03, 0x04};
+            when(templateService.generateTemplate("POWGEN_25")).thenReturn(bytes);
+
             CarbonController controller = ctx.getBean(CarbonController.class);
             authenticateAs("ADMIN");
 
-            assertThrows(AccessDeniedException.class,
-                    () -> controller.downloadTemplate("POWGEN_25"),
-                    "模板下载是 hasRole('ENTERPRISE')，管理员不应越界");
+            ResponseEntity<byte[]> response = controller.downloadTemplate("POWGEN_25");
+            assertNotNull(response, "管理员取模板应正常返回");
+            assertArrayEquals(bytes, response.getBody(), "模板字节流应原样返回");
         }
     }
 
     @Test
-    @DisplayName("导入模板-企业角色放行")
-    void importTemplate_enterpriseRole_isAllowed() {
+    @DisplayName("导入模板-管理员放行（v3.0 起为管理员运维通道）")
+    void importTemplate_adminRole_isAllowed() {
         try (AnnotationConfigApplicationContext ctx = newContext()) {
             CarbonTemplateService templateService = ctx.getBean(CarbonTemplateService.class);
             when(templateService.importAndPreview(any())).thenReturn(
@@ -391,11 +382,24 @@ class EndpointAuthorizationTest {
                             .build());
 
             CarbonController controller = ctx.getBean(CarbonController.class);
-            authenticateAs("ENTERPRISE");
+            authenticateAs("ADMIN");
 
             ApiResponse<TemplatePreviewResponse> response = controller.importTemplate(xlsxFile());
-            assertNotNull(response, "企业调用应正常返回");
+            assertNotNull(response, "管理员调用应正常返回");
             assertTrue(response.getData().isValid(), "预览应原样返回");
+        }
+    }
+
+    @Test
+    @DisplayName("导入模板-企业角色被拒（v3.0 起企业不再走模板填报）")
+    void importTemplate_enterpriseRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("ENTERPRISE");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.importTemplate(xlsxFile()),
+                    "企业主路径已改两数填报，模板导入应仅限管理员");
         }
     }
 

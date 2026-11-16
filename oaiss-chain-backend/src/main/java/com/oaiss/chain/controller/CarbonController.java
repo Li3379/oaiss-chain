@@ -353,7 +353,10 @@ public class CarbonController {
             description = "Run the GB/T 32150-2015 power-grid formula.",
             security = @SecurityRequirement(name = "Bearer Authentication")
     )
-    @PreAuthorize("hasRole('ENTERPRISE')")
+    // v3.0：企业主路径改为「两数填报」，本端点退回为**内部核算工具**。
+    // 纯计算无副作用，给审核员用于复算核对、管理员用于对账排查。
+    // 企业不再可调 → 旧 25 参路径对企业真正关闭（不只是 UI 隐藏）。
+    @PreAuthorize("hasAnyRole('ADMIN', 'REVIEWER')")
     @AuditLog(module = "碳核算管理", action = "CALCULATE_POWER_GRID_EMISSION")
     public ApiResponse<PowerGridCalculationResponse> calculatePowerGrid(
             @Valid @RequestBody PowerGridCalculationRequest request) {
@@ -374,7 +377,8 @@ public class CarbonController {
             description = "Run the GB/T 32150-2015 power-generation formula.",
             security = @SecurityRequirement(name = "Bearer Authentication")
     )
-    @PreAuthorize("hasRole('ENTERPRISE')")
+    // v3.0：同上，退回内部核算工具（纯计算，无副作用）。
+    @PreAuthorize("hasAnyRole('ADMIN', 'REVIEWER')")
     @AuditLog(module = "碳核算管理", action = "CALCULATE_POWER_GENERATION_EMISSION")
     public ApiResponse<PowerGenerationCalculationResponse> calculatePowerGeneration(
             @Valid @RequestBody PowerGenerationCalculationRequest request) {
@@ -393,7 +397,8 @@ public class CarbonController {
             description = "Calculate coal carbon oxidation rate (OF) based on slag and fly ash carbon content measurements (GB/T 32150-2015).",
             security = @SecurityRequirement(name = "Bearer Authentication")
     )
-    @PreAuthorize("hasRole('ENTERPRISE')")
+    // v3.0：灰渣反推碳氧化率同属纯计算工具，退回内部使用。
+    @PreAuthorize("hasAnyRole('ADMIN', 'REVIEWER')")
     @AuditLog(module = "碳核算管理", action = "CALCULATE_COAL_OXIDATION_RATE", description = "计算燃煤碳氧化率实测反推")
     public ApiResponse<java.math.BigDecimal> calculateCoalOxidationRate(
             @Valid @RequestBody CoalOxidationRateRequest request) {
@@ -439,7 +444,11 @@ public class CarbonController {
                     description = "File type or size rejected"
             )
     })
-    @PreAuthorize("hasRole('ENTERPRISE')")
+    // v3.0：企业主路径已改「两数填报」，模板导入退回为**管理员运维通道**
+    // （批量导入、历史数据回填、问题排查）。不是给审核员——它会产出草稿数据，
+    // 审核员不应有写企业业务数据的权能。@AuditLog 已记录每次调用，
+    // 管理员代填行为可追溯（见 action=IMPORT_CARBON_TEMPLATE）。
+    @PreAuthorize("hasRole('ADMIN')")
     public ApiResponse<TemplatePreviewResponse> importTemplate(
             @Parameter(description = "填报模板文件（.xlsx）", required = true)
             @RequestPart("file") MultipartFile file) {
@@ -477,7 +486,9 @@ public class CarbonController {
                     description = "Unsupported template type"
             )
     })
-    @PreAuthorize("hasRole('ENTERPRISE')")
+    // v3.0：模板下载是**运维取模板**用途（只读、无业务副作用），仅 ADMIN。
+    // 企业不再需要——它填两个数，不填模板。
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<byte[]> downloadTemplate(@PathVariable String type) {
         byte[] bytes = carbonTemplateService.generateTemplate(type);
         String encodedFilename = URLEncoder.encode(templateFilename(type), StandardCharsets.UTF_8);
