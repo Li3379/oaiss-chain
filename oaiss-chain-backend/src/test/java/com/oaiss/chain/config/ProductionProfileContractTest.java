@@ -24,8 +24,14 @@ class ProductionProfileContractTest {
 
         assertThat(properties.getProperty("spring.jpa.hibernate.ddl-auto")).isEqualTo("validate");
         assertThat(properties.getProperty("spring.flyway.enabled")).isEqualTo("true");
+        // validate-on-migrate 管漂移：prod 上 checksum 不符必须启动失败，而不是 up to date。
         assertThat(properties.getProperty("spring.flyway.validate-on-migrate")).isEqualTo("true");
-        assertThat(properties.getProperty("spring.flyway.repair-on-migrate")).isEqualTo("false");
+        // baseline-on-migrate=false 管真空库：非空库上 Flyway 必须硬失败，这是重建基线后的护栏。
+        assertThat(properties.getProperty("spring.flyway.baseline-on-migrate")).isEqualTo("false");
+        // repair-on-migrate 是幽灵键：Spring Boot 的 Flyway 配置元数据里不存在该属性，
+        // 绑定时被静默忽略，从未生效。断言它「为 null」才能证明它已被真正删除；
+        // 若改成 isEqualTo("false")，有人在配置里写回 false 时测试依然会绿，保护为零。
+        assertThat(properties.getProperty("spring.flyway.repair-on-migrate")).isNull();
     }
 
     @Test
