@@ -2,7 +2,7 @@ package com.oaiss.chain.controller;
 
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.ContactUpdateRequest;
-import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.dto.EnterpriseInfoResponse;
 import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.constant.ErrorCode;
@@ -90,9 +90,9 @@ public class EnterpriseController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "非企业用户")
     })
     @SecurityRequirement(name = "Bearer Authentication")
-    public ApiResponse<Enterprise> getEnterpriseInfo(
+    public ApiResponse<EnterpriseInfoResponse> getEnterpriseInfo(
             @AuthenticationPrincipal JwtUserDetails currentUser) {
-        Enterprise enterprise = enterpriseService.getEnterpriseInfo(currentUser.getUserId());
+        EnterpriseInfoResponse enterprise = enterpriseService.getEnterpriseInfo(currentUser.getUserId());
         return ApiResponse.success(enterprise);
     }
 
@@ -156,9 +156,9 @@ public class EnterpriseController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "企业不存在")
     })
     @SecurityRequirement(name = "Bearer Authentication")
-    public ApiResponse<Enterprise> getEnterpriseById(
+    public ApiResponse<EnterpriseInfoResponse> getEnterpriseById(
             @Parameter(description = "企业ID", required = true, example = "1") @PathVariable Long enterpriseId) {
-        Enterprise enterprise = enterpriseService.getEnterpriseById(enterpriseId);
+        EnterpriseInfoResponse enterprise = enterpriseService.getEnterpriseById(enterpriseId);
         return ApiResponse.success(enterprise);
     }
 

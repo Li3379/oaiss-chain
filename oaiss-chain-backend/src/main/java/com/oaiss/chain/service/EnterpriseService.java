@@ -1,10 +1,13 @@
 package com.oaiss.chain.service;
 
+import com.oaiss.chain.dto.EnterpriseInfoResponse;
 import com.oaiss.chain.dto.EnterpriseSearchResponse;
 import com.oaiss.chain.entity.CreditScore;
 import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.repository.CreditScoreRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.repository.QuotaAccountRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -31,6 +34,7 @@ public class EnterpriseService {
 
     private final EnterpriseRepository enterpriseRepository;
     private final CreditScoreRepository creditScoreRepository;
+    private final QuotaAccountRepository quotaAccountRepository;
 
     /** 搜索每页上限，防止 size 被用来拖库 */
     private static final int MAX_SEARCH_PAGE_SIZE = 100;
@@ -39,36 +43,52 @@ public class EnterpriseService {
     private static final int DEFAULT_CREDIT_SCORE = 100;
 
     /**
-     * 获取当前登录企业的信息
+     * 获取当前登录企业的信息。
+     *
+     * <p>返回 {@link EnterpriseInfoResponse} 而非实体：实体已不承载余额（Phase 17 从
+     * V1 删除了四列），三个 {@code carbon*} 字段由本方法从 {@code quota_account} 填充，
+     * 保住前端 {@code types/user.ts} 的契约（D-18-05）。
      */
     @Transactional(readOnly = true)
-    public Enterprise getEnterpriseInfo(Long userId) {
-        return enterpriseRepository.findByUserIdAndDeletedFalse(userId)
+    public EnterpriseInfoResponse getEnterpriseInfo(Long userId) {
+        Enterprise enterprise = enterpriseRepository.findByUserIdAndDeletedFalse(userId)
                 .orElseThrow(() -> new RuntimeException("企业信息不存在"));
+        return toInfoResponse(enterprise);
     }
 
     /**
-     * 获取企业碳配额信息
+     * 获取企业碳配额信息。
+     *
+     * <p>六个响应 key 与语义保持不变（前端 {@code EnterpriseQuotaResponse} 依赖），
+     * 唯一变化是数据来源从已删除的实体余额字段改为 {@code quota_account}。
      */
     @Transactional(readOnly = true)
     public Map<String, Object> getQuotaInfo(Long userId) {
         Enterprise enterprise = enterpriseRepository.findByUserIdAndDeletedFalse(userId)
                 .orElseThrow(() -> new RuntimeException("企业信息不存在"));
 
+        // 账户缺失等价于「从未开户」，三个余额均为 0——这是合法初始状态，不是错误
+        QuotaAccount account = quotaAccountRepository
+                .findByEnterpriseIdAndDeletedFalse(enterprise.getId())
+                .orElse(null);
+        BigDecimal totalQuota = nz(account == null ? null : account.getTotal());
+        BigDecimal usedQuota = nz(account == null ? null : account.getUsed());
+        BigDecimal tradableQuota = nz(account == null ? null : account.getTradable());
+
         Map<String, Object> quotaInfo = new HashMap<>();
-        quotaInfo.put("totalQuota", enterprise.getCarbonQuota());
-        quotaInfo.put("usedQuota", enterprise.getCarbonUsed());
-        quotaInfo.put("tradableQuota", enterprise.getCarbonTradable());
+        quotaInfo.put("totalQuota", totalQuota);
+        quotaInfo.put("usedQuota", usedQuota);
+        quotaInfo.put("tradableQuota", tradableQuota);
         quotaInfo.put("enterpriseName", enterprise.getEnterpriseName());
 
-        BigDecimal remaining = enterprise.getCarbonQuota().subtract(enterprise.getCarbonUsed());
+        BigDecimal remaining = totalQuota.subtract(usedQuota);
         quotaInfo.put("remainingQuota", remaining);
 
         BigDecimal usageRate = BigDecimal.ZERO;
-        if (enterprise.getCarbonQuota().compareTo(BigDecimal.ZERO) > 0) {
-            usageRate = enterprise.getCarbonUsed()
+        if (totalQuota.compareTo(BigDecimal.ZERO) > 0) {
+            usageRate = usedQuota
                     .multiply(new BigDecimal("100"))
-                    .divide(enterprise.getCarbonQuota(), 2, BigDecimal.ROUND_HALF_UP);
+                    .divide(totalQuota, 2, BigDecimal.ROUND_HALF_UP);
         }
         quotaInfo.put("usageRate", usageRate);
 
@@ -95,13 +115,53 @@ public class EnterpriseService {
     }
 
     /**
-     * 根据ID获取企业信息
+     * 根据ID获取企业信息。
+     *
+     * <p>与 {@link #getEnterpriseInfo} 共用 {@link #toInfoResponse}：两个端点的响应
+     * 字段集合必须一致，否则前端按 {@code EnterpriseResponse} 类型读取时会出现
+     * 「有的端点有 carbonTradable、有的没有」的漂移。
      */
     @Transactional(readOnly = true)
-    public Enterprise getEnterpriseById(Long enterpriseId) {
-        return enterpriseRepository.findById(enterpriseId)
+    public EnterpriseInfoResponse getEnterpriseById(Long enterpriseId) {
+        Enterprise enterprise = enterpriseRepository.findById(enterpriseId)
                 .filter(e -> !e.getDeleted())
                 .orElseThrow(() -> new RuntimeException("企业不存在"));
+        return toInfoResponse(enterprise);
+    }
+
+    /**
+     * 实体 + 余额账户 → 对外响应 DTO。
+     *
+     * <p>账户缺失（企业从未有过配额账户）时三个余额字段取 {@link BigDecimal#ZERO}，
+     * 不返回 {@code null}——理由见 {@link EnterpriseInfoResponse} 类注释第三点。
+     */
+    private EnterpriseInfoResponse toInfoResponse(Enterprise e) {
+        QuotaAccount account = quotaAccountRepository
+                .findByEnterpriseIdAndDeletedFalse(e.getId())
+                .orElse(null);
+        return EnterpriseInfoResponse.builder()
+                .id(e.getId())
+                .userId(e.getUserId())
+                .enterpriseName(e.getEnterpriseName())
+                .creditCode(e.getCreditCode())
+                .address(e.getAddress())
+                .contactPerson(e.getContactPerson())
+                .contactPhone(e.getContactPhone())
+                .industry(e.getIndustry())
+                .scale(e.getScale())
+                .carbonQuota(account == null ? BigDecimal.ZERO : nz(account.getTotal()))
+                .carbonUsed(account == null ? BigDecimal.ZERO : nz(account.getUsed()))
+                .carbonTradable(account == null ? BigDecimal.ZERO : nz(account.getTradable()))
+                .licenseUrl(e.getLicenseUrl())
+                .certStatus(e.getCertStatus())
+                .createdAt(e.getCreatedAt())
+                .updatedAt(e.getUpdatedAt())
+                .build();
+    }
+
+    /** null 安全的 BigDecimal 取值：{@code null} 视作零 */
+    private static BigDecimal nz(BigDecimal v) {
+        return v == null ? BigDecimal.ZERO : v;
     }
 
     /**

@@ -4,11 +4,13 @@ import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.IndustryBenchmark;
+import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.enums.AllocationStateEnum;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.IndustryBenchmarkRepository;
+import com.oaiss.chain.repository.QuotaAccountRepository;
 import com.oaiss.chain.repository.QuotaTransactionRepository;
 import lombok.Builder;
 import lombok.Getter;
@@ -34,6 +36,10 @@ import java.util.Optional;
  *   → 实排 &lt; 配额 → 盈余换算成碳币发放
  * </pre>
  *
+ * <p><b>配额只算不发，不进企业余额。</b>余额由 {@code quota_account} 承载，
+ * 唯一写入口是 {@code QuotaLedgerService}。本类对余额只有一处<b>读</b>：
+ * {@link #allocateForReport} 里的 {@code used} 快照（审计用）。
+ *
  * <p><b>三段式时序（关键）</b>：所有可能失败的校验必须发生在**上链之前**。
  * 因为上链是不可逆的外部写入，若校验在上链之后失败，事务回滚会把 DB 的 txHash
  * 清掉但链上记录仍在，之后重试会被链码 {@code report already exists} 硬拒，
@@ -58,13 +64,14 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class QuotaAllocationService {
 
-    /** 配额精度：与 carbon_quota 列精度一致 */
+    /** 配额精度：与 {@code quota_account.total/used/tradable/frozen} 的 DECIMAL(15,4) 一致 */
     private static final int QUOTA_SCALE = 4;
 
     private final CarbonReportRepository reportRepository;
     private final EnterpriseRepository enterpriseRepository;
     private final IndustryBenchmarkRepository benchmarkRepository;
     private final QuotaTransactionRepository quotaTransactionRepository;
+    private final QuotaAccountRepository quotaAccountRepository;
 
     /**
      * 盈余判定。
@@ -148,21 +155,26 @@ public class QuotaAllocationService {
         }
 
         // ---- 记录发放前的 used 快照（审计用：事后要能回答「发放那一刻用了多少」）----
-        Enterprise enterprise = enterpriseRepository.findById(report.getEnterpriseId())
+        // 企业存在性校验保留：报告关联不存在的企业属数据不一致，必须报错而非静默发放
+        enterpriseRepository.findById(report.getEnterpriseId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND,
                         "企业不存在: " + report.getEnterpriseId()));
-        BigDecimal usedSnapshot = enterprise.getCarbonUsed() == null
-                ? BigDecimal.ZERO : enterprise.getCarbonUsed();
+        // 余额读 quota_account（enterprise 的四个余额列已在 Phase 17 从 V1 删除）。
+        // account == null 表示该企业从未有过配额账户，等价于 used=0——合法初始状态。
+        QuotaAccount account = quotaAccountRepository
+                .findByEnterpriseIdAndDeletedFalse(report.getEnterpriseId())
+                .orElse(null);
+        BigDecimal usedSnapshot = account == null ? BigDecimal.ZERO : nz(account.getUsed());
 
         // ---- 配额只算不发 ----
         //
         // 2026-11-03 语义变更：配额从「企业资产」改为「计算基准」。
         // 原来这里调 quotaLedgerService.increaseForReport 把配额加进企业
-        // carbonTradable（可挂牌出售）；现在配额只写入报告的
+        // 的可交易余额；现在配额只写入报告的
         // quotaAllocatedAmount 供审计与盈余计算，**不进企业余额**。
         //
         // 原因：碳币已按盈余 1:1 发放（CarbonCoinService.issueForReport）。
-        // 若配额仍进 carbonTradable，同一吨盈余就会变成两份可花费资产。
+        // 若配额仍进可交易余额，同一吨盈余就会变成两份可花费资产。
         //
         // 保留 allocationState / allocationSeq：它们仍是「该报告是否已结算」
         // 的幂等真相源，冲正与重发都依赖。
@@ -247,6 +259,11 @@ public class QuotaAllocationService {
 
     private AllocationResult buildResult(CarbonReport report, BigDecimal quota, boolean skip) {
         return judge(quota, report.getScope1Emission(), report.getId(), skip);
+    }
+
+    /** null 安全的 BigDecimal 取值：{@code null} 视作零 */
+    private static BigDecimal nz(BigDecimal v) {
+        return v == null ? BigDecimal.ZERO : v;
     }
 
     /**

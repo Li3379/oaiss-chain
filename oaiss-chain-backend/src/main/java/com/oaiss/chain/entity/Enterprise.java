@@ -6,7 +6,19 @@ import lombok.*;
 /**
  * 企业表
  * 存储企业用户的详细信息
- * 
+ *
+ * <p><b>本实体不承载任何余额。</b>Phase 17 的 V1 基线已删除
+ * {@code carbon_quota / carbon_used / carbon_tradable / carbon_frozen} 四列，
+ * 余额的唯一继承者是 {@code quota_account}（{@link QuotaAccount} 实体）。
+ * 四个旧字段与 {@code quota_account} 的映射一一对应：
+ * {@code carbonQuota→total}、{@code carbonUsed→used}、
+ * {@code carbonTradable→tradable}、{@code carbonFrozen→frozen}。
+ *
+ * <p>API 层对外仍保留 {@code carbonQuota / carbonUsed / carbonTradable} 三个字段名
+ * （D-18-05 前端契约，{@code TradingMarket.vue} 读 {@code ent.carbonTradable}），
+ * 但它们是 {@code EnterpriseInfoResponse} 从 {@code quota_account} 填充的结果，
+ * <b>不是</b>本实体的字段。
+ *
  * @author OAISS Team
  */
 @Entity
@@ -67,34 +79,6 @@ public class Enterprise extends BaseEntity {
     private String scale;
 
     /**
-     * 碳配额余额（吨CO2当量）
-     */
-    @Column(name = "carbon_quota", nullable = false, precision = 15, scale = 4)
-    @Builder.Default
-    private java.math.BigDecimal carbonQuota = java.math.BigDecimal.ZERO;
-
-    /**
-     * 已使用碳配额
-     */
-    @Column(name = "carbon_used", nullable = false, precision = 15, scale = 4)
-    @Builder.Default
-    private java.math.BigDecimal carbonUsed = java.math.BigDecimal.ZERO;
-
-    /**
-     * 可交易碳配额
-     */
-    @Column(name = "carbon_tradable", nullable = false, precision = 15, scale = 4)
-    @Builder.Default
-    private java.math.BigDecimal carbonTradable = java.math.BigDecimal.ZERO;
-
-    /**
-     * 冻结碳配额（卖单挂单中）
-     */
-    @Column(name = "carbon_frozen", nullable = false, precision = 15, scale = 4)
-    @Builder.Default
-    private java.math.BigDecimal carbonFrozen = java.math.BigDecimal.ZERO;
-
-    /**
      * 企业营业执照URL
      */
     @Column(name = "license_url", length = 500)
@@ -106,6 +90,20 @@ public class Enterprise extends BaseEntity {
     @Column(name = "cert_status", nullable = false)
     @Builder.Default
     private Integer certStatus = 0;
+
+    /**
+     * 电网排放因子区域代码（GB/T 2260 省级区划）。
+     *
+     * <p>可空——存量企业无此值，回填在 Phase 19。
+     */
+    @Column(name = "region_code", length = 16)
+    private String regionCode;
+
+    /**
+     * 企业类别：{@code POWER_GEN}-发电 / {@code POWER_GRID}-电网。可空
+     */
+    @Column(name = "enterprise_category", length = 32)
+    private String enterpriseCategory;
 
     /**
      * 乐观锁版本号
