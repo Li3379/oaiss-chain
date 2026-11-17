@@ -68,12 +68,16 @@ spring:
   flyway:
     enabled: true
     baseline-on-migrate: true
+    # 承重行，不得删除、不得改为 1：Spring Boot 对 baseline-version 的默认值是 1，
+    # 而 V1 是唯一的完整基线迁移。写成 1 会让空库上的 V1 被静默跳过（executed=0），
+    # 结果是启动成功但一张业务表都没有。0 才能让 V1 在空库上真正执行。
     baseline-version: 0
     locations: classpath:db/migration
     table: flyway_schema_history
-    # V29_1 是为 V30 唯一索引补齐的数据前置修复，版本号低于已发布的 V30。
-    # 已在 V30 失败过的库 repair 后需要按 29.1 → 30 的顺序补跑，故允许乱序。
-    out-of-order: true
+    # 基线重写后只有 V1、V2 两条迁移，不存在「低版本号后到」的场景。
+    # 保留 out-of-order=true 只会把「忘记升版本号」从硬失败降级为静默乱序执行，
+    # 因此改为 false：版本乱序必须是启动失败，而不是悄悄跑过去。
+    out-of-order: false
 
 # JWT Configuration
 jwt:

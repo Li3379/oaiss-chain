@@ -1,8 +1,9 @@
 # Docker Profile配置
 spring:
   flyway:
-    repair-on-migrate: true
-    validate-on-migrate: false
+    # docker profile 是 `docker compose up` 的默认路径（SPRING_PROFILES_ACTIVE 默认 docker,fabric），
+    # 因此这里必须校验：否则「重写了 V1 但忘记重建库」会被降级成 `up to date`，静默漂移。
+    validate-on-migrate: true
   datasource:
     url: jdbc:mysql://${DB_HOST:mysql}:${DB_PORT:3306}/oaiss_chain?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: root

@@ -31,7 +31,8 @@ spring:
   flyway:
     enabled: true
     validate-on-migrate: true
-    repair-on-migrate: false
+    # 承重：prod 必须真空库。非空库上 Flyway 会硬失败，这是有意的——
+    # 重建基线后必须先清库，不允许 baseline 一个已有结构的库。
     baseline-on-migrate: false
 
   data:
