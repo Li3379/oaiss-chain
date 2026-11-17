@@ -50,8 +50,7 @@ class CarbonQuotaAllocationWiringTest {
 
         allocationService = new QuotaAllocationService(
                 reportRepository, enterpriseRepository, benchmarkRepository,
-                mock(com.oaiss.chain.repository.QuotaTransactionRepository.class),
-                mock(QuotaLedgerService.class));
+                mock(com.oaiss.chain.repository.QuotaTransactionRepository.class));
 
         report = new CarbonReport();
         report.setId(100L);
@@ -98,17 +97,17 @@ class CarbonQuotaAllocationWiringTest {
     }
 
     @Test
-    @DisplayName("校验失败时不得触碰账本（证明前置校验在写入之前）")
+    @DisplayName("校验失败时不得触碰上报库（证明前置校验在写入之前）")
     void prerequisitesArePureValidation() {
-        QuotaLedgerService ledger = mock(QuotaLedgerService.class);
         QuotaAllocationService svc = new QuotaAllocationService(
                 reportRepository, enterpriseRepository, benchmarkRepository,
-                mock(com.oaiss.chain.repository.QuotaTransactionRepository.class), ledger);
+                mock(com.oaiss.chain.repository.QuotaTransactionRepository.class));
 
         report.setOutputQuantity(null);
         assertThrows(Exception.class, () -> svc.allocateForReport(100L, 7L));
 
-        verifyNoInteractions(ledger);
+        // 校验失败必须在任何写入之前中止：报告不得被保存
+        verify(reportRepository, never()).save(any(CarbonReport.class));
     }
 
     @Test

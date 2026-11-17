@@ -30,8 +30,8 @@ import java.util.Optional;
  * 报告审核通过
  *   → 校验（基准值存在？产量 &gt; 0？机组类型已选？）
  *   → 配额 = 发电量 × 基准值
- *   → 写入企业 carbon_quota / carbon_tradable + 流水
- *   → 实排 &lt; 配额 → 盈余可卖
+ *   → 只写入报告的 quotaAllocatedAmount（不进企业余额，见下）
+ *   → 实排 &lt; 配额 → 盈余换算成碳币发放
  * </pre>
  *
  * <p><b>三段式时序（关键）</b>：所有可能失败的校验必须发生在**上链之前**。
@@ -42,6 +42,14 @@ import java.util.Optional;
  * <p><b>幂等三态</b>：不能只靠 {@code quotaAllocatedAmount} 非空判断——那样
  * 「冲正后重发」会被短路。必须用 {@link AllocationStateEnum} 区分
  * 已发放 / 已冲正 / 待重发。
+ *
+ * <p><b>本类只有一条活路径：{@link #allocateForReport}</b>。
+ * 2026-11-03「配额只算不发」之后，配额不再进入企业余额，因此「收回一批已发放的配额」
+ * 在物理上已无对象。原先的「配额冲正」方法在它不再有意义之后仍会无条件减
+ * {@code quota_account.tradable / total}——没加过的配额被减掉，是资产错账。
+ * 该冲正方法与其 {@code POST /admin/quota/{id}/…-retry} 端点已随 REQ-D4-04
+ * 在 Phase 18 整体删除；报告驳回时的回收对象是<b>碳币</b>，由
+ * {@code CarbonService.revokeQuotaQuietly → CarbonCoinService.clawbackForReport} 承担。
  *
  * @author OAISS Team
  */
@@ -57,7 +65,6 @@ public class QuotaAllocationService {
     private final EnterpriseRepository enterpriseRepository;
     private final IndustryBenchmarkRepository benchmarkRepository;
     private final QuotaTransactionRepository quotaTransactionRepository;
-    private final QuotaLedgerService quotaLedgerService;
 
     /**
      * 盈余判定。
@@ -140,7 +147,7 @@ public class QuotaAllocationService {
                     "计算出的配额必须为正数，实际: " + quota.toPlainString());
         }
 
-        // ---- 记录发放前的 used 快照（冲正保护的比较基线）----
+        // ---- 记录发放前的 used 快照（审计用：事后要能回答「发放那一刻用了多少」）----
         Enterprise enterprise = enterpriseRepository.findById(report.getEnterpriseId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND,
                         "企业不存在: " + report.getEnterpriseId()));
@@ -179,88 +186,6 @@ public class QuotaAllocationService {
         }
 
         return buildResult(report, quota, false);
-    }
-
-    /**
-     * 冲正已发放的配额。
-     *
-     * <p><b>冲正保护</b>：只允许冲正「未被动用」的配额。判据是
-     * {@code currentUsed > quotaUsedSnapshot}（已消耗）或 {@code frozen > 0}
-     * （已挂单待售）。
-     *
-     * <p>为什么不用「{@code tradable < 发放量}」：买入会增加 tradable，
-     * 「卖 100 再买 100」就能把余额补回阈值之上，判定失效。而 used 与 frozen
-     * 的增长是单向的。
-     *
-     * @param reportId  报告ID
-     * @param auditorId 触发人
-     *
-     * <p><b>为什么是 {@code REQUIRES_NEW} 而不是 {@code MANDATORY}</b>：
-     * 本方法被 {@code CarbonService} 的驳回路径「尽力而为」地调用——冲正失败
-     * （企业已动用配额 / 有冻结挂单）时**不得阻断驳回**。若与调用方共用同一个事务，
-     * 一旦这里抛出异常，即使调用方 catch 住，Spring 也已把外层事务标记为
-     * rollback-only，提交阶段会抛 {@code UnexpectedRollbackException}，
-     * 驳回变成 500，审核员彻底卡死。
-     *
-     * <p>独立事务还带来一个好处：冲正成功就落盘，与驳回的成败解耦——
-     * 不会出现「驳回因别的原因失败、冲正跟着白做」的耦合。
-     */
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void revokeForReport(Long reportId, Long auditorId) {
-        CarbonReport report = reportRepository.findByIdAndDeletedFalse(reportId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND,
-                        "碳报告不存在: " + reportId));
-
-        AllocationStateEnum state = AllocationStateEnum.fromCode(report.getAllocationState());
-        if (state == null || !state.isAllocated()) {
-            throw new BusinessException(ErrorCode.PARAM_ERROR,
-                    "该报告当前未发放配额（状态: " + report.getAllocationState() + "），无需冲正");
-        }
-
-        BigDecimal amount = report.getQuotaAllocatedAmount();
-        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new BusinessException(ErrorCode.PARAM_ERROR, "待冲正的配额数量无效");
-        }
-
-        Enterprise enterprise = enterpriseRepository.findById(report.getEnterpriseId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND,
-                        "企业不存在: " + report.getEnterpriseId()));
-
-        // ---- 冲正保护 ----
-        BigDecimal currentUsed = enterprise.getCarbonUsed() == null
-                ? BigDecimal.ZERO : enterprise.getCarbonUsed();
-        BigDecimal snapshot = report.getQuotaUsedSnapshot();
-        BigDecimal baseUsed = snapshot == null ? BigDecimal.ZERO : snapshot;
-
-        if (currentUsed.compareTo(baseUsed) > 0) {
-            throw new BusinessException(ErrorCode.PARAM_ERROR,
-                    String.format("该企业已动用配额（发放时已用 %s，当前已用 %s），不可冲正",
-                            baseUsed.toPlainString(), currentUsed.toPlainString()));
-        }
-
-        BigDecimal frozen = enterprise.getCarbonFrozen() == null
-                ? BigDecimal.ZERO : enterprise.getCarbonFrozen();
-        if (frozen.compareTo(BigDecimal.ZERO) > 0) {
-            throw new BusinessException(ErrorCode.PARAM_ERROR,
-                    String.format("该企业存在冻结配额 %s 吨（挂单待售中），不可冲正",
-                            frozen.toPlainString()));
-        }
-
-        // ---- 回退账本：quota 与 tradable 同减，used 不动 ----
-        quotaLedgerService.revokeAllocation(
-                report.getEnterpriseId(), amount,
-                "配额冲正：报告重新审核，收回上次发放",
-                auditorId, reportId);
-
-        // ---- 状态机：REVOKED，并清空金额让重发能通过幂等判定 ----
-        report.setAllocationState(AllocationStateEnum.REVOKED.getCode());
-        report.setQuotaAllocatedAmount(null);
-        report.setQuotaUsedSnapshot(null);
-        reportRepository.save(report);
-
-        if (log.isInfoEnabled()) {
-            log.info("[QUOTA] 报告 {} 冲正配额 {} 吨", reportId, amount.toPlainString());
-        }
     }
 
     /**

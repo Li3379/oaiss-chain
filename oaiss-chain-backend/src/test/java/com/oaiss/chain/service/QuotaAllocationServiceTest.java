@@ -28,10 +28,13 @@ import static org.mockito.Mockito.*;
  * <ol>
  *   <li><b>算得对</b>：配额 = 发电量 × 基准值，精度 4 位 HALF_UP</li>
  *   <li><b>只发一次</b>：同一报告重复触发不重复发放（幂等）</li>
- *   <li><b>冲正方向正确</b>：quota 与 tradable 同减、<b>used 绝不动</b></li>
- *   <li><b>冲正前先检查动用</b>：企业已用/已冻结的配额不能被冲走</li>
+ *   <li><b>只算不发</b>：配额只写入报告供审计与盈余计算，账本零写入</li>
  *   <li><b>缺数据就失败</b>：基准值/产量/机组类型缺失，一律抛错而非静默跳过</li>
  * </ol>
+ *
+ * <p><b>本类不再覆盖冲正</b>：{@code revokeForReport} 已随 REQ-D4-04 在 Phase 18 删除
+ * （配额不进企业余额 ⇒「收回」无对象；驳回时回收的是碳币）。它的 4 个 {@code revoke_*}
+ * 测试随之删除——保留它们只会测一个不存在的方法。
  *
  * <p>会漏掉的：与上链时序的耦合、真实 DB 的唯一键约束——那需要集成测试。
  */
@@ -41,7 +44,6 @@ class QuotaAllocationServiceTest {
     private EnterpriseRepository enterpriseRepository;
     private IndustryBenchmarkRepository benchmarkRepository;
     private QuotaTransactionRepository quotaTransactionRepository;
-    private QuotaLedgerService quotaLedgerService;
     private QuotaAllocationService allocationService;
 
     private CarbonReport report;
@@ -53,10 +55,9 @@ class QuotaAllocationServiceTest {
         enterpriseRepository = mock(EnterpriseRepository.class);
         benchmarkRepository = mock(IndustryBenchmarkRepository.class);
         quotaTransactionRepository = mock(QuotaTransactionRepository.class);
-        quotaLedgerService = mock(QuotaLedgerService.class);
 
         allocationService = new QuotaAllocationService(reportRepository, enterpriseRepository,
-                benchmarkRepository, quotaTransactionRepository, quotaLedgerService);
+                benchmarkRepository, quotaTransactionRepository);
 
         report = new CarbonReport();
         report.setId(100L);
@@ -139,11 +140,10 @@ class QuotaAllocationServiceTest {
 
         assertEquals(new BigDecimal("798.5000"), result.getQuotaAmount());
         assertTrue(result.isIdempotentSkip());
-        // 关键：不得再调账本
-        // increaseForReport 已随 D-18-01 删除；语义（配额只算不发）改由 6 参的 increase 断言承担。
-        // 匹配器个数必须与 increase 签名（6 参）对齐，否则 Mockito 抛 InvalidUseOfMatchersException
-        verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(),
-                anyLong(), anyString(), any());
+        // 幂等的证据：报告未被重写、金额未变（本类已无账本依赖可 verify——
+        // QuotaAllocationService 不再持有 quotaLedgerService，本身就是
+        // 「配额只算不发」在结构上的证明）。
+        verify(reportRepository, never()).save(any(CarbonReport.class));
     }
 
     @Test
@@ -160,79 +160,11 @@ class QuotaAllocationServiceTest {
         allocationService.allocateForReport(100L, 7L);
 
         // 2026-11-03 语义变更：配额只算不发。
-        // 原断言 verify(increaseForReport) 会把配额加进企业可交易余额；该发放方法已于
-        // Phase 18 删除（D-18-01），断言改挂 6 参的 increase，语义不变：账本零写入
-        // （配额仅写入报告供审计与盈余计算，碳币由 CarbonCoinService 发）。
-        verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(),
-                anyLong(), anyString(), any());
+        // 结构上的证明已经内建——QuotaAllocationService 不再持有账本依赖。
         // 序号仍应为 2（已发过 1 次）——它是「该报告是否已结算」的幂等真相源
         assertEquals(2, report.getAllocationSeq());
         // 配额值仍被算出并记录（盈余 = 配额 − 实排 依赖它）
         assertEquals(0, new BigDecimal("798.5000").compareTo(report.getQuotaAllocatedAmount()));
-    }
-
-    // ==================== 冲正 ====================
-
-    @Test
-    @DisplayName("冲正：quota 与 tradable 同减、used 不动")
-    void revoke_decreasesQuotaAndTradable_butNotUsed() {
-        report.setAllocationState(AllocationStateEnum.ALLOCATED.getCode());
-        report.setQuotaAllocatedAmount(new BigDecimal("798.5000"));
-        report.setQuotaUsedSnapshot(BigDecimal.ZERO);
-        // 当前状态：配额未被动用
-        enterprise.setCarbonQuota(new BigDecimal("5798.5000"));
-        enterprise.setCarbonTradable(new BigDecimal("5798.5000"));
-
-        allocationService.revokeForReport(100L, 7L);
-
-        verify(quotaLedgerService).revokeAllocation(eq(10L), eq(new BigDecimal("798.5000")),
-                anyString(), eq(7L), eq(100L));
-        assertEquals(AllocationStateEnum.REVOKED.getCode(), report.getAllocationState());
-        assertNull(report.getQuotaAllocatedAmount());
-        assertNull(report.getQuotaUsedSnapshot());
-    }
-
-    @Test
-    @DisplayName("冲正保护：used 较发放时增长 → 拒绝")
-    void revoke_rejectedWhenUsedIncreased() {
-        report.setAllocationState(AllocationStateEnum.ALLOCATED.getCode());
-        report.setQuotaAllocatedAmount(new BigDecimal("798.5000"));
-        report.setQuotaUsedSnapshot(BigDecimal.ZERO);
-        // 企业已用了 100 吨
-        enterprise.setCarbonUsed(new BigDecimal("100.0000"));
-
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> allocationService.revokeForReport(100L, 7L));
-
-        assertTrue(ex.getMessage().contains("已动用") || ex.getMessage().contains("不可冲正"),
-                "错误信息应说明配额已动用，实际: " + ex.getMessage());
-        verify(quotaLedgerService, never()).revokeAllocation(anyLong(), any(), anyString(),
-                anyLong(), anyLong());
-    }
-
-    @Test
-    @DisplayName("冲正保护：存在冻结（挂单待售）→ 拒绝")
-    void revoke_rejectedWhenFrozenPositive() {
-        report.setAllocationState(AllocationStateEnum.ALLOCATED.getCode());
-        report.setQuotaAllocatedAmount(new BigDecimal("798.5000"));
-        report.setQuotaUsedSnapshot(BigDecimal.ZERO);
-        // 企业挂了 50 吨卖单
-        enterprise.setCarbonFrozen(new BigDecimal("50.0000"));
-
-        assertThrows(BusinessException.class,
-                () -> allocationService.revokeForReport(100L, 7L));
-
-        verify(quotaLedgerService, never()).revokeAllocation(anyLong(), any(), anyString(),
-                anyLong(), anyLong());
-    }
-
-    @Test
-    @DisplayName("冲正保护：未发放过的报告不可冲正")
-    void revoke_rejectedWhenNeverAllocated() {
-        report.setAllocationState(AllocationStateEnum.NONE.getCode());
-
-        assertThrows(BusinessException.class,
-                () -> allocationService.revokeForReport(100L, 7L));
     }
 
     // ==================== 缺数据 ====================

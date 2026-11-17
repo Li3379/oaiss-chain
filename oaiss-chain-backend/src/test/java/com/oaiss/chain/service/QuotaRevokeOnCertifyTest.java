@@ -26,7 +26,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 
 /**
- * 配额冲正与 certify 驳回的接线测试（AC-16）。
+ * 配额回收与 certify 驳回的接线测试（AC-16）。
  *
  * <p><b>为什么必须单独立类</b>：2026-11-02 复核发现
  * {@code QuotaAllocationService.revokeForReport} 在全仓**零个生产调用方**，
@@ -41,11 +41,22 @@ import static org.mockito.Mockito.*;
  * <p>这不是「少做一步」，而是资产错账：一份已被否决的报告对应的配额，
  * 企业可以拿去卖。计划里的 AC-16（冲正重发全链路）在代码中根本不存在。
  *
+ * <p><b>2026-11-03 之后的处置（REQ-D4-04）</b>：配额不再进入企业余额
+ * （`allocateForReport` 只算不发），所以「收回配额」已无对象——继续调
+ * {@code revokeForReport} 反而会减掉企业从未收到的配额，把缺陷从
+ * 「该收没收」升级成「凭空扣减」。该缺陷此前被 {@code quotaAllocationEnabled=false}
+ * 开关掩盖：关闭时两条路径都不执行，看起来"一致"。
+ * <b>{@code revokeForReport} 及其端点已随 REQ-D4-04 在 Phase 18 删除</b>；
+ * 驳回时的回收对象是<b>碳币</b>，由
+ * {@link CarbonCoinService#clawbackForReport}（{@code REQUIRES_NEW}，失败置
+ * {@code REVOKE_FAILED} 可重试）承担。
+ *
  * <p>本类守住的断言：
  * <ol>
- *   <li>certify 驳回时**必须**触发冲正</li>
- *   <li>冲正失败**不得阻断驳回**（否则企业有在途挂单时审核员连驳回都做不了）</li>
- *   <li>开关关闭时行为与改造前一致（不冲正，也不报错）</li>
+ *   <li>certify 驳回时**必须**触发碳币回收</li>
+ *   <li>回收失败**不得阻断驳回**（否则企业有在途挂单时审核员连驳回都做不了）</li>
+ *   <li>开关关闭时行为与改造前一致（不回收，也不报错）</li>
+ *   <li>配额层零写入——本类不再断言 {@code revokeAllocation}，因为那个调用已随方法删除</li>
  * </ol>
  */
 class QuotaRevokeOnCertifyTest {

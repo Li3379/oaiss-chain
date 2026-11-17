@@ -678,9 +678,10 @@ public class CarbonService {
     /**
      * 驳回时回收已发的碳币，失败不阻断驳回。
      *
-     * <p><b>2026-11-03 语义变更</b>：原实现调 {@code revokeForReport} 冲正配额
+     * <p><b>2026-11-03 语义变更</b>：原实现调配额冲正方法把企业余额减回去
      * （{@code carbonTradable -= amount}）。现在配额只算不发，企业账上根本没有配额，
      * 冲正对象变成了碳币——{@link CarbonCoinService#clawbackForReport}。
+     * 那个配额冲正方法及其 HTTP 端点已随 REQ-D4-04 在 Phase 18 删除。
      *
      * <p><b>为什么是「尽力而为」而非强校验</b>：回收可能失败——企业已把币花掉
      * （买了配额或转给别人）、或余额不足。若让这个失败回滚整个驳回事务，
