@@ -60,7 +60,8 @@ class CarbonSignaturePayloadTest {
                 org.mockito.Mockito.mock(QuotaAllocationService.class),
                 org.mockito.Mockito.mock(com.oaiss.chain.repository.IndustryBenchmarkRepository.class),
                 new UnitConversionService(),
-                org.mockito.Mockito.mock(CarbonCoinService.class));
+                org.mockito.Mockito.mock(CarbonCoinService.class),
+                org.mockito.Mockito.mock(com.oaiss.chain.repository.ReportChainRecordRepository.class));
     }
 
     @Test

@@ -5,9 +5,11 @@ import com.oaiss.chain.annotation.DistributedLock;
 import com.oaiss.chain.dto.CarbonReportSnapshot;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.OutboxMessage;
+import com.oaiss.chain.entity.ReportChainRecord;
 import com.oaiss.chain.enums.ReportStatusEnum;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.OutboxMessageRepository;
+import com.oaiss.chain.repository.ReportChainRecordRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.util.EmissionDataValidator;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +52,8 @@ public class OutboxService {
     private final TransactionRepository transactionRepository;
     /** v2 快照需要从 emissionData 原文明细里取出过程排放三项 */
     private final ObjectMapper objectMapper;
+    /** 链上存证记录：补救上链路径同样必须双写（REQ-D4-04） */
+    private final ReportChainRecordRepository reportChainRecordRepository;
 
     /**
      * 在业务本地事务中保存待上链发件箱消息
@@ -200,11 +204,43 @@ public class OutboxService {
         String txHash = blockchainService.commitReportSnapshot(snapshot);
         report.setBlockchainTxHash(txHash);
         report.setOnChainAt(LocalDateTime.now());
+        // 与 CarbonService#applyApprovedReportSideEffects 的主路径同一步骤、同一语义：
+        // 哈希赋值后立刻 upsert 存证记录，两者同生。本方法在 processMessage 的
+        // @Transactional 内执行，故与 carbonReportRepository.save 天然同事务。
+        upsertChainRecord(report.getId(), txHash);
         if (Objects.equals(report.getStatus(), ReportStatusEnum.APPROVED.getCode())) {
             report.setStatus(ReportStatusEnum.ON_CHAIN.getCode());
         }
         carbonReportRepository.save(report);
         return txHash;
+    }
+
+    /**
+     * 按 {@code uk_entity(entity_type, entity_id)} upsert 一条链上存证记录（补救路径）。
+     *
+     * <p><b>必须与 {@code CarbonService#upsertChainRecord} 保持同一语义</b>：
+     * 两者都按 {@code uk_entity} 「先查后改」，任何一处改成裸
+     * {@code save(ReportChainRecord.builder()...)} 都会在重复上链时撞唯一键。
+     *
+     * <p>刻意不写 {@code chainMark} / {@code chainMarkReason} / {@code blockNumber}：
+     * 那三个字段归 {@code ChainReconciliationService} 的对账任务，正常上链不知道块高。
+     *
+     * @param reportId 碳报告主键
+     * @param txHash   链上交易哈希
+     */
+    private void upsertChainRecord(Long reportId, String txHash) {
+        ReportChainRecord record = reportChainRecordRepository
+                .findByEntityTypeAndEntityIdAndDeletedFalse(ReportChainRecord.ENTITY_TYPE_REPORT, reportId)
+                .orElseGet(() -> ReportChainRecord.builder()
+                        .entityType(ReportChainRecord.ENTITY_TYPE_REPORT)
+                        .entityId(reportId)
+                        .build());
+        record.setTxHash(txHash);
+        record.setMarkedAt(LocalDateTime.now());
+        // markedBy 留 null：发件箱重试由定时任务驱动，没有操作人上下文。
+        // marked_by 在 V1 中可空且外键为 ON DELETE SET NULL，null 合法。
+        record.setMarkedBy(null);
+        reportChainRecordRepository.save(record);
     }
 
     private static String stringify(BigDecimal value) {

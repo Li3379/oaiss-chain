@@ -12,6 +12,7 @@ import com.oaiss.chain.dto.ReviewRequest;
 import com.oaiss.chain.dto.PriorPeriodParamsResponse;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.entity.ReportChainRecord;
 import com.oaiss.chain.excel.MagnitudeValidator;
 import com.oaiss.chain.excel.TemplateType;
 import com.oaiss.chain.entity.User;
@@ -24,6 +25,7 @@ import com.oaiss.chain.exception.AuthorizationException;
 import com.oaiss.chain.exception.CarbonException;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.repository.ReportChainRecordRepository;
 import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.util.CommonUtils;
@@ -81,6 +83,13 @@ public class CarbonService {
     private final UnitConversionService unitConversionService;
     /** 2026-11-03 起，审核通过的资产产出改为碳币（不再是配额） */
     private final CarbonCoinService carbonCoinService;
+    /**
+     * 链上存证记录（{@code report_chain_record}）的唯一生产写入口。
+     *
+     * <p>放在构造参数**末尾**是刻意的：既有测试的 {@code new CarbonService(...)} 都会
+     * 编译失败一次，逼着每一处构造同步——比运行时 NPE 更早暴露。
+     */
+    private final ReportChainRecordRepository reportChainRecordRepository;
 
     /**
      * 配额发放总开关。
@@ -567,10 +576,77 @@ public class CarbonService {
         } catch (Exception e) {
             log.error("Auto on-chain failed for report {}, queued for manual remediation: {}",
                     report.getReportNo(), e.getMessage(), e);
+            // 本 catch 负责**两侧同时归零**（T-18-21）。
+            //
+            // 只清 blockchainTxHash / onChainAt 而不动 report_chain_record 会留下
+            // 单边状态：「链上存证表有行、主表哈希为 null」。触发路径不止一种——
+            // upsertChainRecord 之后的信用分加分或年度评级重算抛异常时，
+            // chain_record 已经进入持久化上下文，异常冒泡到这里只是清空了主表快照字段。
+            //
+            // 清理本身也必须包在独立的 try/catch 里：清理失败不得掩盖原始的上链失败原因。
+            clearChainRecordQuietly(report.getId());
             report.setBlockchainTxHash(null);
             report.setOnChainAt(null);
             return false;
         }
+    }
+
+    /**
+     * 删除本报告的 {@code report_chain_record}，失败只记日志。
+     *
+     * <p>供 {@link #autoCommitToChain} 的失败分支调用，保证「主表快照为空」时
+     * 「存证表也为空」。清理失败时保留原始异常语义——调用方正在处理上链失败的
+     * 主因，不能因为清理没做成而把它吞掉。
+     *
+     * <p>这里用**物理删除**而不是软删：这条记录是本次失败事务里刚写入的中间产物，
+     * 从未成功过，不属于「历史存证」。软删会让 {@code uk_entity} 与
+     * {@code findByEntityTypeAndEntityIdAndDeletedFalse} 的语义出现「一行已删的
+     * 占位记录」，下一次成功上链要么更新它（等于复活一条已删记录）要么撞唯一键。
+     */
+    private void clearChainRecordQuietly(Long reportId) {
+        if (reportId == null) {
+            return;
+        }
+        try {
+            reportChainRecordRepository
+                    .findByEntityTypeAndEntityIdAndDeletedFalse(ReportChainRecord.ENTITY_TYPE_REPORT, reportId)
+                    .ifPresent(record -> reportChainRecordRepository.delete(record));
+        } catch (Exception cleanupError) {
+            log.warn("Failed to delete report_chain_record for report {} during rollback: {}",
+                    reportId, cleanupError.getMessage());
+        }
+    }
+
+    /**
+     * 按 {@code uk_entity(entity_type, entity_id)} upsert 一条链上存证记录。
+     *
+     * <p><b>本方法是 {@code report_chain_record} 在正常上链路径上的唯一写入口。</b>
+     * 用 upsert 而不是 insert 是硬约束：同一份报告可能经历「自动上链失败 →
+     * {@code /carbon/certify} 补救重试」多次，裸 insert 会撞 {@code uk_entity}，
+     * 让补救路径永久失败——而补救路径存在的全部意义就是应对这种重复提交。
+     *
+     * <p><b>刻意不写 {@code chainMark} / {@code chainMarkReason} / {@code blockNumber}</b>：
+     * 这三个字段归 {@code ChainReconciliationService} 的对账任务（{@code HISTORICAL_MOCK}
+     * 标记与链上块高）。正常上链只知道 {@code txHash}——
+     * {@code blockchainService.commitReportSnapshot} 只回传哈希，不回传块高。
+     * 留 null 是正确语义，不是遗漏；给 {@code blockNumber} 填 0 更糟，
+     * 0 表示「第 0 块」，与「未知」完全不同。
+     *
+     * @param reportId   碳报告主键（{@code entity_id}）
+     * @param txHash     链上交易哈希
+     * @param operatorId 操作人用户ID；{@code marked_by} 可空，外键为 {@code ON DELETE SET NULL}
+     */
+    private void upsertChainRecord(Long reportId, String txHash, Long operatorId) {
+        ReportChainRecord record = reportChainRecordRepository
+                .findByEntityTypeAndEntityIdAndDeletedFalse(ReportChainRecord.ENTITY_TYPE_REPORT, reportId)
+                .orElseGet(() -> ReportChainRecord.builder()
+                        .entityType(ReportChainRecord.ENTITY_TYPE_REPORT)
+                        .entityId(reportId)
+                        .build());
+        record.setTxHash(txHash);
+        record.setMarkedAt(LocalDateTime.now());
+        record.setMarkedBy(operatorId);
+        reportChainRecordRepository.save(record);
     }
 
     private void applyRejectedReportSideEffects(CarbonReport report, Long operatorUserId, Boolean signatureValid) {
@@ -1269,6 +1345,19 @@ public class CarbonService {
         }
         report.setBlockchainTxHash(txHash);
         report.setOnChainAt(LocalDateTime.now());
+
+        // 第一步半：写链上存证记录（REQ-D4-04 / T-18-21）。
+        //
+        // ⚠ **顺序约束，不得移动**：本调用必须紧跟在哈希赋值之后、且在任何可能抛异常的
+        // 副作用（信用分、年度评级）之前。
+        //   · 放在最靠前 → 「有 chain_record」⟺「主表哈希已赋值」，两者同生；
+        //     若本方法写失败，异常冒泡到 autoCommitToChain 的 catch，
+        //     哈希被清空、本行随事务回滚，两边同时为空。
+        //   · 挪到末尾（例如"整理代码"时合并到评级之后）→ 评级抛异常时
+        //     chain_record 已落库而主表哈希被 catch 清空，产生单边状态。
+        // autoCommitToChain 的 catch 另有对称清理（clearChainRecordQuietly）兜住
+        // 「本行已写、后续副作用失败」这一半。
+        upsertChainRecord(report.getId(), txHash, operatorUserId);
 
         // 第二步：上链确认后才加信用分
         creditScoreService.addBonusPoints(
