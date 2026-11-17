@@ -27,6 +27,22 @@
 #   1 存在失败项（数量即汇总里的 failures）
 #   2 未找到客户端 / 连接失败 / 透传查询失败
 #   4 --sql 传入了非只读语句
+#
+# ── 索引断言口径（组 3）──────────────────────────────────────────────────
+#   禁用索引 19 条（§9.1 权威口径：A 组 13 前缀覆盖 + B 组 2 列完全相同 + C 组 4 零查询入口）
+#   前缀冗余 2 条（本计划口径：idx_cs_enterprise_deleted、idx_notif_user_read_del，
+#                  不计入 19，但同样断言缺席）
+#   => 实际清理 21 条，一条都不建
+#   必需索引 N 条（按列前缀判，不按名字判，避免改名误报）
+#   另含 5 对「删除项缺席 ↔ 覆盖者在场」成对断言（Blocker 1/2 的长期守护）
+#
+# ── 幂等性负向确认（人工确认一次，不写成断言）────────────────────────────
+#   V1__init_schema.sql 不含任何存在性守卫子句（如 IF NOT EXISTS）——
+#   这一点无法用 information_schema 断言（它依赖 SQL 文本，不是库状态），
+#   但可以用行为确认：对已灌过 V1 的库再灌一次，必须报
+#   `ERROR 1050 (42S01) ... Table 'user' already exists`。
+#   若加了 IF NOT EXISTS，重复执行会静默成功，「重建漏了一步」将永远不报错，
+#   这是同类静默失败的典型形态。17-02 执行时已人工确认该行为。
 # ============================================================================
 set -uo pipefail
 
@@ -130,6 +146,46 @@ fi
 FAILURES=0
 CHECKS=0
 
+# ── 索引清单（一行一个元素，便于 grep -c 直接计数）─────────────────────────
+#
+# 禁用索引名清单（19 条，§9.1 权威口径）：
+#   A 组 13 条 —— 被同表复合索引最左前缀完全覆盖
+#   B 组  2 条 —— 与唯一键/同名索引列完全相同
+#   C 组  4 条 —— 全仓零查询入口
+# 合计 13 + 2 + 4 = 19。不得混入 uk_credit_score_enterprise_id、
+# idx_matching_result_buy_order_id、idx_matching_result_sell_order_id（这三条必须保留）。
+FORBIDDEN_INDEXES=(
+    idx_auction_order_user_id
+    idx_carbon_coin_transaction_user_id
+    idx_coin_report
+    idx_carbon_neutral_project_owner_id
+    idx_carbon_neutral_project_verifier_id
+    idx_carbon_report_enterprise_id
+    idx_carbon_report_reviewer_id
+    idx_credit_event_enterprise_id
+    idx_credit_event_triggered_by
+    idx_matching_result_buyer_id
+    idx_matching_result_seller_id
+    idx_transaction_buyer_id
+    idx_transaction_seller_id
+    idx_auction_direction_status
+    idx_tx_trade_no
+    idx_carbon_coin_transaction_counterpart_id
+    idx_emission_rating_rated_by
+    idx_notif_type
+    idx_carbon_neutral_project_reviewer_id
+)
+
+# 前缀冗余遗漏项（2 条，本计划口径，不计入上面的 19）：
+# 按同一最左前缀原则属冗余，但不在 §9.1 的 19 条枚举内。
+# 混进 19 会让「19」这个数字与 ROADMAP 判据 3 对不上；不单独守护则「不建」这件事无人看管。
+PREFIX_COVERED_OMISSIONS=(
+    idx_cs_enterprise_deleted
+    idx_notif_user_read_del
+)
+
+# 实际清理条数 = 禁用 19 + 前缀冗余 2 = 21
+
 check_eq() {
     local desc="$1" expected="$2" actual="$3" criterion="$4"
     CHECKS=$((CHECKS + 1))
@@ -184,6 +240,22 @@ check_table_absent() {
 check_table_present() {
     local table="$1" desc="$2" criterion="$3" actual
     actual=$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_name='$table'")
+    check_eq "$desc" "1" "$actual" "$criterion"
+}
+
+# check_index_absent <index_name> <desc> <criterion>
+# 按索引**名**判定缺席。判据必须查 information_schema，不能 grep V1 文件——
+# 否则改名即可绕过（文件里的 `INDEX \`x\`` 与库里实际名字是两件事）。
+check_index_absent() {
+    local name="$1" desc="$2" criterion="$3" actual
+    actual=$(q "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='$DB_NAME' AND index_name='$name'")
+    check_eq "$desc" "0" "$actual" "$criterion"
+}
+
+# check_index_present_by_name <index_name> <desc> <criterion>
+check_index_present_by_name() {
+    local name="$1" desc="$2" criterion="$3" actual
+    actual=$(q "SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics WHERE table_schema='$DB_NAME' AND index_name='$name'")
     check_eq "$desc" "1" "$actual" "$criterion"
 }
 
@@ -359,6 +431,108 @@ check_index_prefix "credit_event" "enterprise_id,event_type" \
     "credit_event(enterprise_id,event_type)" "判据 3（按企业+事件类型统计）"
 
 printf '  - [KNOWN-LIMIT] EnterpriseRepository.searchForCounterparty / TransactionRepository.search* 的 LOWER(col) LIKE '"'"'%%kw%%'"'"' 无法走索引（左通配 + 函数包裹双重失效），本轮不建索引、不断言。\n'
+
+echo "  -- 3.4 冗余索引缺席（19 条 §9.1 口径 + 2 条前缀冗余 = 实际清理 21 条）--"
+for idx in "${FORBIDDEN_INDEXES[@]}"; do
+    check_index_absent "$idx" "禁用索引缺席: $idx（该索引应已随冗余清理消失）" "判据 3（19 条冗余逐条不存在）"
+done
+for idx in "${PREFIX_COVERED_OMISSIONS[@]}"; do
+    check_index_absent "$idx" "前缀冗余缺席: $idx（不在 19 条口径内，但同样不建）" "判据 3（前缀冗余 2 条不建）"
+done
+
+echo "  -- 3.5 成对断言：删除项缺席 且 覆盖者在场（Blocker 1/2 的长期守护）--"
+# 每对必须同时判两件事：被删的名字不在了，替代它的名字/列前缀确实存在。
+# 只判「删除项缺席」会让「删了但覆盖者也一起消失」静默通过——
+# 那正是「有索引」退回「全表扫」且无断言变红的路径。
+
+# 对 1：transaction 的 (status,is_deleted) —— 无删除项，纯新增守护（V11 归档后必须重建）
+check_index_present_by_name "idx_tx_status_del" \
+    "对 1a: transaction.idx_tx_status_del 在场（V11:3 唯一来源，归档后必须重建）" "判据 3（Blocker 1）"
+check_index_prefix "transaction" "status,is_deleted" \
+    "对 1b: transaction 上存在 (status,is_deleted) 前导索引" "判据 3（Blocker 1）"
+
+# 对 2：transaction 的 (trade_type,is_deleted) —— 同上
+check_index_present_by_name "idx_tx_trade_type_del" \
+    "对 2a: transaction.idx_tx_trade_type_del 在场（V11:11 唯一来源，归档后必须重建）" "判据 3（Blocker 1）"
+check_index_prefix "transaction" "trade_type,is_deleted" \
+    "对 2b: transaction 上存在 (trade_type,is_deleted) 前导索引" "判据 3（Blocker 1）"
+
+# 对 3：auction_order.idx_auction_direction_status 缺席 且 (direction,status,is_deleted) 前缀在场
+check_index_absent "idx_auction_direction_status" \
+    "对 3a: auction_order.idx_auction_direction_status 缺席（B 组第 14 条重复项）" "判据 3（Blocker 2）"
+check_index_present_by_name "idx_ao_direction_status" \
+    "对 3b: auction_order.idx_ao_direction_status 在场（8 个 direction+status 查询的唯一支撑）" "判据 3（Blocker 2）"
+check_index_prefix "auction_order" "direction,status,is_deleted" \
+    "对 3c: auction_order 上存在 (direction,status,is_deleted) 前导索引" "判据 3（Blocker 2）"
+
+# 对 4：credit_event.idx_credit_event_enterprise_id 缺席 且 (enterprise_id,event_type) 在场
+check_index_absent "idx_credit_event_enterprise_id" \
+    "对 4a: credit_event.idx_credit_event_enterprise_id 缺席（A 组第 8 条）" "判据 3（A 组第 8 条）"
+check_index_prefix "credit_event" "enterprise_id,event_type" \
+    "对 4b: credit_event 上存在 (enterprise_id,event_type) 前导索引（覆盖者）" "判据 3（A 组第 8 条）"
+
+# 对 5：auction_order.idx_auction_order_user_id 缺席 且 (user_id,is_deleted) 在场
+check_index_absent "idx_auction_order_user_id" \
+    "对 5a: auction_order.idx_auction_order_user_id 缺席（A 组第 1 条）" "判据 3（A 组第 1 条）"
+check_index_prefix "auction_order" "user_id,is_deleted" \
+    "对 5b: auction_order 上存在 (user_id,is_deleted) 前导索引（覆盖者）" "判据 3（A 组第 1 条）"
+
+echo "  -- 3.6 必需索引与列数（静默丢失面）--"
+# 按列前缀判（不按名字），避免改名误报
+check_index_prefix "matching_result" "buy_order_id" \
+    "matching_result 有以 buy_order_id 打头的索引（外键 21 列索引）" "判据 3（T-17-10）"
+check_index_prefix "matching_result" "sell_order_id" \
+    "matching_result 有以 sell_order_id 打头的索引（外键 22 列索引）" "判据 3（T-17-10）"
+check_index_prefix "carbon_report" "status,is_deleted" \
+    "carbon_report 有 (status,is_deleted) 前导索引（设计稿原缺，本轮补齐）" "判据 3（REQ-D1-05）"
+check_index_prefix "carbon_report" "reviewer_id,status,is_deleted" \
+    "carbon_report 有 (reviewer_id,status,is_deleted) 前导索引（设计稿原缺）" "判据 3（REQ-D1-05）"
+check_index_prefix "carbon_report" "blockchain_tx_hash" \
+    "carbon_report 有 (blockchain_tx_hash) 索引（REQ-D1-05 / R-17-01）" "判据 3（REQ-D1-05）"
+check_index_prefix "quota_transaction" "enterprise_id,created_at" \
+    "quota_transaction 有 (enterprise_id,created_at) 前导索引" "判据 3（REQ-D1-05）"
+check_index_prefix "operation_log" "user_id" \
+    "operation_log 有 (user_id) 索引（V1 内联索引，静默丢失面）" "判据 3（operation_log 三条）"
+check_index_prefix "operation_log" "module" \
+    "operation_log 有 (module) 索引（V1 内联索引）" "判据 3（operation_log 三条）"
+check_index_prefix "operation_log" "created_at" \
+    "operation_log 有 (created_at) 索引（V1 内联索引）" "判据 3（operation_log 三条）"
+
+check_eq "carbon_report 列数" "38" \
+    "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='$DB_NAME' AND table_name='carbon_report'")" \
+    "判据 3（38 列 = 24 + V20 四 + V25 九 + V29 一）"
+check_eq "operation_log 列数" "19" \
+    "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='$DB_NAME' AND table_name='operation_log'")" \
+    "判据 3（19 列，含 execution_time/user_agent）"
+check_eq "quota_transaction 列数" "21" \
+    "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='$DB_NAME' AND table_name='quota_transaction'")" \
+    "判据 3（21 列 = V16 十六 + V25 五）"
+check_unique_key "carbon_neutral_project" "cert_no" \
+    "carbon_neutral_project 有 UNIQUE(cert_no)（uk_cnp_cert_no）" "判据 3（ROADMAP scope note）"
+
+check_eq "不存在 MySQL 自动补的外键索引（名字含 ibfk）" "0" \
+    "$(q "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='$DB_NAME' AND index_name LIKE '%ibfk%'")" \
+    "判据 3（T-17-19：外键列索引必须显式建）"
+
+echo "  -- 3.7 四条曾被漏掉的显式命名单列索引（FK4/FK9/FK10/FK14）--"
+# 这四条列上 MySQL 会自动补索引，所以「外键建成」不等于「索引按设计存在」。
+# 必须按名字断言，否则自动索引会让不变量假性成立。
+check_index_present_by_name "idx_rsa_key_pair_user_id" \
+    "rsa_key_pair.idx_rsa_key_pair_user_id 显式存在（FK4）" "判据 3（T-17-19）"
+check_index_present_by_name "idx_emission_rating_enterprise_id" \
+    "emission_rating.idx_emission_rating_enterprise_id 显式存在（FK13）" "判据 3（T-17-19）"
+check_index_present_by_name "idx_finding_enterprise" \
+    "regulatory_finding.idx_finding_enterprise 显式存在（FK14）" "判据 3（T-17-19）"
+check_index_present_by_name "idx_reviewer_qualification_reviewer_id" \
+    "reviewer_qualification.idx_reviewer_qualification_reviewer_id 显式存在（FK6）" "判据 3（T-17-19）"
+check_index_present_by_name "idx_enterprise_qualification_enterprise_id" \
+    "enterprise_qualification.idx_enterprise_qualification_enterprise_id 显式存在（FK5）" "判据 3（T-17-19）"
+check_index_present_by_name "idx_report_chain_record_marked_by" \
+    "report_chain_record.idx_report_chain_record_marked_by 显式存在（FK25）" "判据 3（T-17-19）"
+check_index_present_by_name "idx_transaction_report_id" \
+    "transaction.idx_transaction_report_id 显式存在（FK19）" "判据 3（T-17-19）"
+check_index_present_by_name "idx_trade_audit_trade" \
+    "trade_audit.idx_trade_audit_trade 显式存在（FK20）" "判据 3（T-17-19）"
 
 # ══════════════════════════════════════════════════════════════════════════
 echo
