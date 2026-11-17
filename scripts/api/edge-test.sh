@@ -229,8 +229,8 @@ echo ""
 echo "[EDGE-03] Financial integrity..."
 
 # Get before carbon tradable (P2P settlement transfers carbonTradable, not coin balance)
-CT_E1_BEFORE=$(run_mysql "SELECT carbon_tradable FROM enterprise WHERE user_id=$E1_UID" | cut -d. -f1)
-CT_E2_BEFORE=$(run_mysql "SELECT carbon_tradable FROM enterprise WHERE user_id=$E2_UID" | cut -d. -f1)
+CT_E1_BEFORE=$(run_mysql "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=$E1_UID" | cut -d. -f1)
+CT_E2_BEFORE=$(run_mysql "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=$E2_UID" | cut -d. -f1)
 echo "  Before: E1_tradable=$CT_E1_BEFORE, E2_tradable=$CT_E2_BEFORE, sum=$((CT_E1_BEFORE + CT_E2_BEFORE))"
 
 # Create a P2P trade and confirm it
@@ -248,8 +248,8 @@ if [ -n "$TRADE3_ID" ] && [ "$TRADE3_ID" != "null" ]; then
 
     # Get after carbon tradable
     sleep 1
-    CT_E1_AFTER=$(run_mysql "SELECT carbon_tradable FROM enterprise WHERE user_id=$E1_UID" | cut -d. -f1)
-    CT_E2_AFTER=$(run_mysql "SELECT carbon_tradable FROM enterprise WHERE user_id=$E2_UID" | cut -d. -f1)
+    CT_E1_AFTER=$(run_mysql "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=$E1_UID" | cut -d. -f1)
+    CT_E2_AFTER=$(run_mysql "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=$E2_UID" | cut -d. -f1)
     echo "  After:  E1_tradable=$CT_E1_AFTER, E2_tradable=$CT_E2_AFTER, sum=$((CT_E1_AFTER + CT_E2_AFTER))"
 
     SUM_BEFORE=$((CT_E1_BEFORE + CT_E2_BEFORE))

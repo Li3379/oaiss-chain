@@ -15,8 +15,8 @@ echo ""
 # --- Reset ---
 info "Resetting auction test data..."
 exec_mysql_query "DELETE FROM matching_result; DELETE FROM auction_order;" 2>/dev/null || true
-exec_mysql_query "UPDATE enterprise SET carbon_tradable=38000, carbon_quota=50000, carbon_used=12000 WHERE user_id=2;" 2>/dev/null || true
-exec_mysql_query "UPDATE enterprise SET carbon_tradable=55000, carbon_quota=55000, carbon_used=0 WHERE user_id=3;" 2>/dev/null || true
+exec_mysql_query "UPDATE quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id SET qa.tradable=38000, qa.total=50000, qa.used=12000 WHERE e.user_id=2;" 2>/dev/null || true
+exec_mysql_query "UPDATE quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id SET qa.tradable=55000, qa.total=55000, qa.used=0 WHERE e.user_id=3;" 2>/dev/null || true
 # 买入挂单会全额冻结意向金（qty × price），余额不足会以 4001 拒绝。
 # 这里显式把碳币余额重置到充足水位，避免依赖历史充值状态导致用例随机失败。
 exec_mysql_query "UPDATE carbon_coin_account SET balance=100000, frozen_balance=0, total_recharged=100000, total_spent=0 WHERE user_id IN (2,3);" 2>/dev/null || true
@@ -64,9 +64,9 @@ info "  Reference price: $REF_PRICE → buy=$BUY_PRICE sell=$SELL_PRICE"
 ok "Preconditions ready"
 
 # Record pre-trade quotas
-E1_TRADABLE_BEFORE=$(run_mysql_query "SELECT carbon_tradable FROM enterprise WHERE user_id=2" | tr -d '[:space:]' | cut -d. -f1)
-E1_QUOTA_BEFORE=$(run_mysql_query "SELECT carbon_quota FROM enterprise WHERE user_id=2" | tr -d '[:space:]' | cut -d. -f1)
-E2_TRADABLE_BEFORE=$(run_mysql_query "SELECT carbon_tradable FROM enterprise WHERE user_id=3" | tr -d '[:space:]' | cut -d. -f1)
+E1_TRADABLE_BEFORE=$(run_mysql_query "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=2" | tr -d '[:space:]' | cut -d. -f1)
+E1_QUOTA_BEFORE=$(run_mysql_query "SELECT qa.total FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=2" | tr -d '[:space:]' | cut -d. -f1)
+E2_TRADABLE_BEFORE=$(run_mysql_query "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=3" | tr -d '[:space:]' | cut -d. -f1)
 
 # --- TRADE-01: Place buy order ---
 echo ""
@@ -115,9 +115,9 @@ assert_contains "TRADE-04: Match has results" "$MATCH_RESP" '"data":'
 #   直通 → 断言买卖双方额度各变动 matchQty
 echo ""
 echo "[TRADE-05] Verify settlement..."
-E1_TRADABLE_AFTER=$(run_mysql_query "SELECT carbon_tradable FROM enterprise WHERE user_id=2" | tr -d '[:space:]' | cut -d. -f1)
-E1_QUOTA_AFTER=$(run_mysql_query "SELECT carbon_quota FROM enterprise WHERE user_id=2" | tr -d '[:space:]' | cut -d. -f1)
-E2_TRADABLE_AFTER=$(run_mysql_query "SELECT carbon_tradable FROM enterprise WHERE user_id=3" | tr -d '[:space:]' | cut -d. -f1)
+E1_TRADABLE_AFTER=$(run_mysql_query "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=2" | tr -d '[:space:]' | cut -d. -f1)
+E1_QUOTA_AFTER=$(run_mysql_query "SELECT qa.total FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=2" | tr -d '[:space:]' | cut -d. -f1)
+E2_TRADABLE_AFTER=$(run_mysql_query "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=3" | tr -d '[:space:]' | cut -d. -f1)
 
 LAST_AUCTION_TX_STATE=$(run_mysql_query "SELECT CONCAT(status,'/',IFNULL(audit_status,0)) FROM transaction WHERE trade_type=1 ORDER BY id DESC LIMIT 1" | tr -d '[:space:]')
 

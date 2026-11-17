@@ -2,6 +2,9 @@
 # ============================================================================
 # W1 前置：修正企业 1 的冻结配额账实不符
 #
+# 【Phase 18 起失效】enterprise 的四个余额列已删除，余额在 quota_account；
+# 本脚本为历史一次性记录，请勿重跑（下方 SQL 仅为保留现场口径）。
+#
 # 依据（2026-11-02 实测取证）：
 #   carbon_frozen = 155.0000
 #   可归因：
@@ -30,17 +33,17 @@ echo "=========================================="
 echo " W1 冻结配额修正（mode=$MODE）"
 echo "=========================================="
 
-CURRENT=$(run_sql "SELECT carbon_frozen FROM enterprise WHERE id=1" | tr -d '[:space:]')
-QUOTA=$(run_sql "SELECT carbon_quota FROM enterprise WHERE id=1" | tr -d '[:space:]')
-TRADABLE=$(run_sql "SELECT carbon_tradable FROM enterprise WHERE id=1" | tr -d '[:space:]')
+CURRENT=$(run_sql "SELECT frozen FROM quota_account WHERE enterprise_id=1" | tr -d '[:space:]')
+QUOTA=$(run_sql "SELECT total FROM quota_account WHERE enterprise_id=1" | tr -d '[:space:]')
+TRADABLE=$(run_sql "SELECT tradable FROM quota_account WHERE enterprise_id=1" | tr -d '[:space:]')
 
 # 可归因的冻结：status=0 的拍卖挂单
 PENDING=$(run_sql "SELECT COALESCE(SUM(quantity),0) FROM transaction WHERE trade_type=1 AND status=0 AND seller_id=2" | tr -d '[:space:]')
 
 echo "当前值："
-echo "  carbon_quota    = $QUOTA"
-echo "  carbon_tradable = $TRADABLE"
-echo "  carbon_frozen   = $CURRENT"
+echo "  total    = $QUOTA"
+echo "  tradable = $TRADABLE"
+echo "  frozen   = $CURRENT"
 echo "  真实挂单冻结     = $PENDING"
 echo
 
@@ -53,7 +56,7 @@ print("拟修正：")
 print(f"  frozen   : {cur} -> {pend}        (减少 {delta})")
 print(f"  tradable : {trad} -> {trad + delta}  (增加 {delta}，冻结释放回可交易)")
 print()
-print("说明：carbon_quota 总额不变——冻结与可交易是同一批配额的两个状态位，")
+print("说明：quota_account.total 总额不变——冻结与可交易是同一批配额的两个状态位，")
 print("      释放只是把它们从 frozen 移到 tradable，不改变企业持有的总量。")
 print(f"      修正后 frozen+tradable = {pend + trad + delta}，应与修正前 {cur + trad} 相等。")
 assert pend + trad + delta == cur + trad, "内部校验失败：总量不守恒"
@@ -75,9 +78,9 @@ echo ">>> 执行修正..."
 # 顺序不可颠倒，且都不依赖同语句内被改列的新值。
 run_sql "
 SET @pend = (SELECT COALESCE(SUM(quantity),0) FROM transaction WHERE trade_type=1 AND status=0 AND seller_id=2);
-SET @delta = (SELECT carbon_frozen FROM enterprise WHERE id=1) - @pend;
-UPDATE enterprise SET carbon_tradable = carbon_tradable + @delta WHERE id=1;
-UPDATE enterprise SET carbon_frozen = @pend WHERE id=1;
+SET @delta = (SELECT frozen FROM quota_account WHERE enterprise_id=1) - @pend;
+UPDATE quota_account SET tradable = tradable + @delta WHERE enterprise_id=1;
+UPDATE quota_account SET frozen = @pend WHERE enterprise_id=1;
 "
 echo ">>> 修正后："
-run_sql "SELECT CONCAT('quota=',carbon_quota,' tradable=',carbon_tradable,' frozen=',carbon_frozen) FROM enterprise WHERE id=1"
+run_sql "SELECT CONCAT('total=',total,' tradable=',tradable,' frozen=',frozen) FROM quota_account WHERE enterprise_id=1"

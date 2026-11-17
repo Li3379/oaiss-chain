@@ -49,14 +49,14 @@ ok "Enterprise admission certificates ready"
 # --- Reset state ---
 info "Resetting P2P trade state..."
 exec_mysql_query "DELETE FROM transaction WHERE trade_type=2" 2>/dev/null || true
-exec_mysql_query "UPDATE enterprise SET carbon_tradable=38000, carbon_quota=50000, carbon_used=12000 WHERE user_id=2" 2>/dev/null || true
-exec_mysql_query "UPDATE enterprise SET carbon_tradable=55000, carbon_quota=55000, carbon_used=0 WHERE user_id=3" 2>/dev/null || true
+exec_mysql_query "UPDATE quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id SET qa.tradable=38000, qa.total=50000, qa.used=12000 WHERE e.user_id=2" 2>/dev/null || true
+exec_mysql_query "UPDATE quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id SET qa.tradable=55000, qa.total=55000, qa.used=0 WHERE e.user_id=3" 2>/dev/null || true
 ok "P2P trade state reset"
 
 # Record pre-trade quotas
-SELLER_Q_BEFORE=$(run_mysql_query "SELECT carbon_tradable FROM enterprise WHERE user_id=2" | tr -d '[:space:]' | cut -d. -f1)
-BUYER_T_BEFORE=$(run_mysql_query "SELECT carbon_tradable FROM enterprise WHERE user_id=3" | tr -d '[:space:]' | cut -d. -f1)
-BUYER_Q_BEFORE=$(run_mysql_query "SELECT carbon_quota FROM enterprise WHERE user_id=3" | tr -d '[:space:]' | cut -d. -f1)
+SELLER_Q_BEFORE=$(run_mysql_query "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=2" | tr -d '[:space:]' | cut -d. -f1)
+BUYER_T_BEFORE=$(run_mysql_query "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=3" | tr -d '[:space:]' | cut -d. -f1)
+BUYER_Q_BEFORE=$(run_mysql_query "SELECT qa.total FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=3" | tr -d '[:space:]' | cut -d. -f1)
 info "Before: seller=$SELLER_Q_BEFORE, buyer_t=$BUYER_T_BEFORE, buyer_q=$BUYER_Q_BEFORE"
 
 # --- TRADE-07: Create P2P trade ---
@@ -83,9 +83,9 @@ assert_contains "TRADE-08: Status COMPLETED" "$TRADE08_RESP" '"status":2'
 # --- TRADE-10: Verify settlement ---
 echo ""
 echo "[TRADE-10] Verify settlement after confirmation..."
-SELLER_Q_AFTER=$(run_mysql_query "SELECT carbon_tradable FROM enterprise WHERE user_id=2" | tr -d '[:space:]' | cut -d. -f1)
-BUYER_T_AFTER=$(run_mysql_query "SELECT carbon_tradable FROM enterprise WHERE user_id=3" | tr -d '[:space:]' | cut -d. -f1)
-BUYER_Q_AFTER=$(run_mysql_query "SELECT carbon_quota FROM enterprise WHERE user_id=3" | tr -d '[:space:]' | cut -d. -f1)
+SELLER_Q_AFTER=$(run_mysql_query "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=2" | tr -d '[:space:]' | cut -d. -f1)
+BUYER_T_AFTER=$(run_mysql_query "SELECT qa.tradable FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=3" | tr -d '[:space:]' | cut -d. -f1)
+BUYER_Q_AFTER=$(run_mysql_query "SELECT qa.total FROM quota_account qa JOIN enterprise e ON qa.enterprise_id=e.id WHERE e.user_id=3" | tr -d '[:space:]' | cut -d. -f1)
 info "After: seller=$SELLER_Q_AFTER, buyer_t=$BUYER_T_AFTER, buyer_q=$BUYER_Q_AFTER"
 
 EXPECTED_S=$((SELLER_Q_BEFORE - 50))
