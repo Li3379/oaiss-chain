@@ -129,9 +129,6 @@ class DoubleAuctionServiceTest {
 
         testEnterprise = Enterprise.builder()
                 .userId(1L)
-                .carbonQuota(new BigDecimal("1000.00"))
-                .carbonTradable(new BigDecimal("500.00"))
-                .carbonUsed(new BigDecimal("500.00"))
                 .build();
         testEnterprise.setId(1L);
 
@@ -392,17 +389,11 @@ class DoubleAuctionServiceTest {
 
         Enterprise buyerEnterprise = Enterprise.builder()
                 .userId(1L)
-                .carbonQuota(new BigDecimal("1000.00"))
-                .carbonTradable(new BigDecimal("500.00"))
-                .carbonUsed(new BigDecimal("500.00"))
                 .build();
         buyerEnterprise.setId(1L);
 
         Enterprise sellerEnterprise = Enterprise.builder()
                 .userId(2L)
-                .carbonQuota(new BigDecimal("1000.00"))
-                .carbonTradable(new BigDecimal("500.00"))
-                .carbonUsed(new BigDecimal("500.00"))
                 .build();
         sellerEnterprise.setId(2L);
 
@@ -743,11 +734,9 @@ class DoubleAuctionServiceTest {
         sellOrder.setId(2L);
 
         Enterprise buyerEnterprise = Enterprise.builder().userId(1L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500"))
                 .build();
         buyerEnterprise.setId(1L);
         Enterprise sellerEnterprise = Enterprise.builder().userId(2L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500"))
                 .build();
         sellerEnterprise.setId(2L);
 
@@ -818,11 +807,9 @@ class DoubleAuctionServiceTest {
         sellOrder.setId(2L);
 
         Enterprise buyerEnterprise = Enterprise.builder().userId(1L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500"))
                 .build();
         buyerEnterprise.setId(1L);
         Enterprise sellerEnterprise = Enterprise.builder().userId(2L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500"))
                 .build();
         sellerEnterprise.setId(2L);
 
@@ -876,11 +863,9 @@ class DoubleAuctionServiceTest {
         sellOrder.setId(2L);
 
         Enterprise buyerEnterprise = Enterprise.builder().userId(1L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500"))
                 .build();
         buyerEnterprise.setId(1L);
         Enterprise sellerEnterprise = Enterprise.builder().userId(2L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500"))
                 .build();
         sellerEnterprise.setId(2L);
 
@@ -946,16 +931,16 @@ class DoubleAuctionServiceTest {
         sellOrder2.setId(4L);
 
         Enterprise enterprise1 = Enterprise.builder().userId(1L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500")).build();
+                .build();
         enterprise1.setId(1L);
         Enterprise enterprise2 = Enterprise.builder().userId(2L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500")).build();
+                .build();
         enterprise2.setId(2L);
         Enterprise enterprise3 = Enterprise.builder().userId(3L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500")).build();
+                .build();
         enterprise3.setId(3L);
         Enterprise enterprise4 = Enterprise.builder().userId(4L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500")).build();
+                .build();
         enterprise4.setId(4L);
 
         User user1 = User.builder().realName("User1").build(); user1.setId(1L);
@@ -1039,11 +1024,9 @@ class DoubleAuctionServiceTest {
         sellOrder.setId(2L);
 
         Enterprise buyerEnterprise = Enterprise.builder().userId(1L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500"))
                 .build();
         buyerEnterprise.setId(1L);
         Enterprise sellerEnterprise = Enterprise.builder().userId(2L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500"))
                 .build();
         sellerEnterprise.setId(2L);
 
@@ -1192,11 +1175,9 @@ class DoubleAuctionServiceTest {
         sellOrder.setId(2L);
 
         Enterprise buyerEnterprise = Enterprise.builder().userId(1L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500"))
                 .build();
         buyerEnterprise.setId(1L);
         Enterprise sellerEnterprise = Enterprise.builder().userId(2L)
-                .carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500")).carbonUsed(new BigDecimal("500"))
                 .build();
         sellerEnterprise.setId(2L);
 
@@ -1263,9 +1244,6 @@ class DoubleAuctionServiceTest {
 
         Enterprise enterprise = Enterprise.builder()
                 .userId(1L)
-                .carbonQuota(new BigDecimal("1000.00"))
-                .carbonTradable(new BigDecimal("400.00"))
-                .carbonFrozen(new BigDecimal("100.00"))
                 .build();
         enterprise.setId(1L);
 
@@ -1514,9 +1492,8 @@ class DoubleAuctionServiceTest {
 
         assertEquals(ErrorCode.CREDIT_TRADE_RESTRICTED, ex.getCode());
         verify(auctionOrderRepository, never()).save(any());
-        // 闸门必须在冻结配额之前拦截
+        // 闸门必须在冻结配额之前拦截：余额在 quota_account，本路径不得写任何实体
         verify(enterpriseRepository, never()).save(any());
-        assertEquals(new BigDecimal("500.00"), testEnterprise.getCarbonTradable());
     }
 
     // ==================== 同价时信誉优先 ====================
@@ -1929,9 +1906,6 @@ class DoubleAuctionServiceTest {
     private Enterprise enterpriseWithId(Long id) {
         Enterprise e = Enterprise.builder()
                 .userId(id)
-                .carbonQuota(new BigDecimal("1000"))
-                .carbonTradable(new BigDecimal("500"))
-                .carbonUsed(new BigDecimal("500"))
                 .build();
         e.setId(id);
         return e;

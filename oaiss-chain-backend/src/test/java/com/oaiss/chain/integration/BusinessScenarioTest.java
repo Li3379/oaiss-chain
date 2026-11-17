@@ -24,6 +24,7 @@ class BusinessScenarioTest extends H2IntegrationTest {
 
     @Autowired private UserRepository userRepository;
     @Autowired private EnterpriseRepository enterpriseRepository;
+    @Autowired private QuotaAccountRepository quotaAccountRepository;
     @Autowired private CarbonReportRepository carbonReportRepository;
     @Autowired private TransactionRepository transactionRepository;
     @Autowired private CarbonCoinAccountRepository carbonCoinAccountRepository;
@@ -599,12 +600,19 @@ class BusinessScenarioTest extends H2IntegrationTest {
                 .contactPerson("Test Contact")
                 .contactPhone("13800138000")
                 .industry("Power")
-                .carbonQuota(quota)
-                .carbonUsed(used)
-                .carbonTradable(tradable)
                 .certStatus(1)
                 .build();
-        return enterpriseRepository.save(ent);
+        Enterprise saved = enterpriseRepository.save(ent);
+        // 余额的唯一真相源是 quota_account（enterprise 的四个余额列已在 Phase 17 删除）。
+        // 恒等式 total = used + tradable + frozen：此处 frozen 取零。
+        quotaAccountRepository.save(QuotaAccount.builder()
+                .enterpriseId(saved.getId())
+                .total(quota)
+                .used(used)
+                .tradable(tradable)
+                .frozen(BigDecimal.ZERO)
+                .build());
+        return saved;
     }
 
     private JwtUserDetails createJwtDetails(User user, String role) {

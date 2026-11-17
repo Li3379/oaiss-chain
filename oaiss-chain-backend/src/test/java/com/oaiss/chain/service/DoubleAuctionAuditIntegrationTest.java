@@ -94,12 +94,10 @@ class DoubleAuctionAuditIntegrationTest {
         sellOrder.setId(2L);
 
         Enterprise buyerEnt = Enterprise.builder()
-                .userId(1L).carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500"))
-                .carbonUsed(new BigDecimal("500")).build();
+                .userId(1L).build();
         buyerEnt.setId(1L);
         Enterprise sellerEnt = Enterprise.builder()
-                .userId(2L).carbonQuota(new BigDecimal("1000")).carbonTradable(new BigDecimal("500"))
-                .carbonUsed(new BigDecimal("500")).build();
+                .userId(2L).build();
         sellerEnt.setId(2L);
 
         lenient().when(creditScoreService.checkTradePermission(anyLong())).thenReturn(true);

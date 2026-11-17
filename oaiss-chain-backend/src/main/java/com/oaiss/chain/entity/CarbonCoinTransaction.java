@@ -9,6 +9,12 @@ import java.math.BigDecimal;
  * 碳币交易流水表
  * 记录所有碳币相关的充值、消费流水（4-历史转账遗留值，功能已下线）
  *
+ * <p><b>显式不映射清单：</b>{@code counterpart_id}（V1:585，{@code BIGINT NULL}）
+ * 刻意<b>不</b>映射到本实体。它是 {@code tx_type=4}（历史转账，功能已下线）
+ * 的遗留列，当前全仓零读写（{@code grep -rn 'counterpart' src/main} 无命中）。
+ * 若未来确有需要读它，必须先确认「转账」这个业务是否复活，
+ * 不能只顺手补一个字段——那等于把一个已下线的功能带回代码面。
+ *
  * @author OAISS Team
  */
 @Entity

@@ -1,7 +1,10 @@
 package com.oaiss.chain.service;
 
+import com.oaiss.chain.dto.EnterpriseInfoResponse;
 import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.repository.QuotaAccountRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,6 +19,8 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -25,10 +30,14 @@ class EnterpriseServiceTest {
     @Mock
     private EnterpriseRepository enterpriseRepository;
 
+    @Mock
+    private QuotaAccountRepository quotaAccountRepository;
+
     @InjectMocks
     private EnterpriseService enterpriseService;
 
     private Enterprise enterprise;
+    private QuotaAccount account;
 
     @BeforeEach
     void setUp() {
@@ -38,12 +47,22 @@ class EnterpriseServiceTest {
                 .creditCode("123456789012345678")
                 .contactPerson("Old Contact")
                 .contactPhone("010-0000")
-                .carbonQuota(new BigDecimal("100.00"))
-                .carbonUsed(new BigDecimal("25.50"))
-                .carbonTradable(new BigDecimal("74.50"))
                 .build();
         enterprise.setId(8L);
         enterprise.setDeleted(false);
+
+        // 余额的唯一真相源是 quota_account
+        account = QuotaAccount.builder()
+                .enterpriseId(8L)
+                .total(new BigDecimal("100.00"))
+                .used(new BigDecimal("25.50"))
+                .tradable(new BigDecimal("74.50"))
+                .frozen(BigDecimal.ZERO)
+                .build();
+
+        // lenient：多数测试用不到账户（如 updateContact / 缺失路径），避免不必要的 stubbing 报错
+        lenient().when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(anyLong()))
+                .thenReturn(Optional.of(account));
     }
 
     @Test
@@ -51,9 +70,22 @@ class EnterpriseServiceTest {
     void getEnterpriseInfo_returnsEnterprise() {
         when(enterpriseRepository.findByUserIdAndDeletedFalse(20L)).thenReturn(Optional.of(enterprise));
 
-        Enterprise result = enterpriseService.getEnterpriseInfo(20L);
+        EnterpriseInfoResponse result = enterpriseService.getEnterpriseInfo(20L);
 
-        assertEquals("Carbon Zero Ltd", result.getEnterpriseName());
+        // 整对象比对：一次锁定「实体字段投影 + 三个余额从 quota_account 填充」的完整契约
+        EnterpriseInfoResponse expected = EnterpriseInfoResponse.builder()
+                .id(8L)
+                .userId(20L)
+                .enterpriseName("Carbon Zero Ltd")
+                .creditCode("123456789012345678")
+                .contactPerson("Old Contact")
+                .contactPhone("010-0000")
+                .carbonQuota(new BigDecimal("100.00"))
+                .carbonUsed(new BigDecimal("25.50"))
+                .carbonTradable(new BigDecimal("74.50"))
+                .certStatus(0)
+                .build();
+        assertEquals(expected, result);
     }
 
     @Test
@@ -82,8 +114,8 @@ class EnterpriseServiceTest {
     @Test
     @DisplayName("getQuotaInfo keeps usage rate at zero when quota is zero")
     void getQuotaInfo_whenQuotaZero_returnsZeroUsageRate() {
-        enterprise.setCarbonQuota(BigDecimal.ZERO);
-        enterprise.setCarbonUsed(new BigDecimal("5.00"));
+        account.setTotal(BigDecimal.ZERO);
+        account.setUsed(new BigDecimal("5.00"));
         when(enterpriseRepository.findByUserIdAndDeletedFalse(20L)).thenReturn(Optional.of(enterprise));
 
         Map<String, Object> result = enterpriseService.getQuotaInfo(20L);

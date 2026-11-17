@@ -1,6 +1,6 @@
 package com.oaiss.chain.controller;
 
-import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.dto.EnterpriseInfoResponse;
 import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
@@ -98,13 +98,17 @@ class EnterpriseControllerTest {
     @DisplayName("GET /enterprise/info should return current enterprise info")
     void getEnterpriseInfo_shouldReturnEnterpriseInfo() throws Exception {
         setAuthentication();
-        Enterprise enterprise = Enterprise.builder().enterpriseName("测试企业").build();
+        EnterpriseInfoResponse enterprise = EnterpriseInfoResponse.builder()
+                .enterpriseName("测试企业")
+                .carbonTradable(new java.math.BigDecimal("74.50"))
+                .build();
         when(enterpriseService.getEnterpriseInfo(1L)).thenReturn(enterprise);
 
         mockMvc.perform(get("/enterprise/info")
                         .principal(() -> "enterprise"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.enterpriseName").value("测试企业"));
+                .andExpect(jsonPath("$.data.enterpriseName").value("测试企业"))
+                .andExpect(jsonPath("$.data.carbonTradable").value(74.50));
     }
 
     @Test
@@ -137,7 +141,9 @@ class EnterpriseControllerTest {
     @Test
     @DisplayName("GET /enterprise/{id} should return public enterprise info")
     void getEnterpriseById_shouldReturnEnterprise() throws Exception {
-        Enterprise enterprise = Enterprise.builder().enterpriseName("公开企业").build();
+        EnterpriseInfoResponse enterprise = EnterpriseInfoResponse.builder()
+                .enterpriseName("公开企业")
+                .build();
         when(enterpriseService.getEnterpriseById(5L)).thenReturn(enterprise);
 
         mockMvc.perform(get("/enterprise/5"))

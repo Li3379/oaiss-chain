@@ -105,17 +105,11 @@ class TradeServiceTest {
 
         sellerEnterprise = Enterprise.builder()
                 .userId(1L)
-                .carbonQuota(new BigDecimal("1000.00"))
-                .carbonTradable(new BigDecimal("500.00"))
-                .carbonUsed(new BigDecimal("500.00"))
                 .build();
         sellerEnterprise.setId(1L);
 
         buyerEnterprise = Enterprise.builder()
                 .userId(2L)
-                .carbonQuota(new BigDecimal("500.00"))
-                .carbonTradable(new BigDecimal("300.00"))
-                .carbonUsed(new BigDecimal("200.00"))
                 .build();
         buyerEnterprise.setId(2L);
 
@@ -979,8 +973,8 @@ class TradeServiceTest {
         assertEquals(com.oaiss.chain.constant.ErrorCode.CREDIT_TRADE_RESTRICTED, ex.getCode());
         assertTrue(ex.getMessage().contains("信誉分过低"));
         verify(transactionRepository, never()).save(any());
-        // 闸门必须在冻结配额之前拦截
-        assertEquals(new BigDecimal("500.00"), sellerEnterprise.getCarbonTradable());
+        // 闸门必须在冻结配额之前拦截：余额在 quota_account，本路径不得写任何实体
+        verify(enterpriseRepository, never()).save(any(Enterprise.class));
     }
 
     @Test
@@ -1008,19 +1002,14 @@ class TradeServiceTest {
                 .thenReturn(new TradeRiskAssessor.Decision(
                         true, java.util.List.of(TradeRiskAssessor.REASON_LARGE_AMOUNT)));
 
-        BigDecimal sellerTradableBefore = sellerEnterprise.getCarbonTradable();
-        BigDecimal sellerUsedBefore = sellerEnterprise.getCarbonUsed();
-        BigDecimal buyerQuotaBefore = buyerEnterprise.getCarbonQuota();
-
         TradeResponse response = tradeService.confirmTrade(1L, 1L);
 
         // 1) 工单已建
         verify(tradeAuditService, times(1)).createPendingAudit(eq(1L), any());
 
-        // 2) 资产未动 —— 这是「待审」的实质：审核通过才发生首次移动
-        assertEquals(sellerTradableBefore, sellerEnterprise.getCarbonTradable());
-        assertEquals(sellerUsedBefore, sellerEnterprise.getCarbonUsed());
-        assertEquals(buyerQuotaBefore, buyerEnterprise.getCarbonQuota());
+        // 2) 资产未动 —— 这是「待审」的实质：审核通过才发生首次移动。
+        //    余额的唯一真相源是 quota_account（enterprise 的四个余额列已在 Phase 17 删除），
+        //    故此处以「两个余额实体都未被写」+「碳币账本零调用」表达同一断言。
         verify(enterpriseRepository, never()).save(any(Enterprise.class));
         verify(carbonCoinService, never()).buyQuota(any(), any(), any(), any());
         verify(carbonCoinService, never()).sellQuota(any(), any(), any(), any());

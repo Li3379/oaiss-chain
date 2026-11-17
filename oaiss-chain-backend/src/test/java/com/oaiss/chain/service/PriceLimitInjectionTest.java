@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * <ol>
  *   <li>反射断言 4 个 Service 方法存在（防止方法被重命名后断言失效）</li>
  *   <li>源码文本断言这些方法的**方法体内**出现 {@code priceLimitService.validate(}
- *       且位于 {@code CarbonTradable} / {@code carbonFrozen} 写入之前</li>
+ *       且位于配额余额（{@code quota_account}）写入之前</li>
  * </ol>
  *
  * <p>第 2 项是关键：限价若排在冻结之后，用户会先被冻结资产再被拒绝。这是计划

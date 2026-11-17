@@ -97,9 +97,9 @@ class EntityCoverageTest {
         Enterprise ent = new Enterprise();
         ent.setId(1L);
         ent.setEnterpriseName("Corp");
-        ent.setCarbonQuota(new BigDecimal("10000"));
+        ent.setRegionCode("110000");
         assertEquals("Corp", ent.getEnterpriseName());
-        assertEquals(new BigDecimal("10000"), ent.getCarbonQuota());
+        assertEquals("110000", ent.getRegionCode());
     }
 
     @Test

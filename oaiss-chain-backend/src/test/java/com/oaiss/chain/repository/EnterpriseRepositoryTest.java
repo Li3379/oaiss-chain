@@ -12,7 +12,6 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.test.context.ActiveProfiles;
 
-import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -55,9 +54,6 @@ class EnterpriseRepositoryTest {
                 .contactPhone("13800138001")
                 .industry("制造业")
                 .scale("大型")
-                .carbonQuota(new BigDecimal("10000.0000"))
-                .carbonUsed(new BigDecimal("2000.0000"))
-                .carbonTradable(new BigDecimal("3000.0000"))
                 .licenseUrl("https://example.com/license1.pdf")
                 .certStatus(0)
                 .build();
@@ -75,9 +71,6 @@ class EnterpriseRepositoryTest {
                 .contactPhone("13800138002")
                 .industry("环保")
                 .scale("中型")
-                .carbonQuota(new BigDecimal("5000.0000"))
-                .carbonUsed(new BigDecimal("1000.0000"))
-                .carbonTradable(new BigDecimal("1500.0000"))
                 .licenseUrl("https://example.com/license2.pdf")
                 .certStatus(2)
                 .build();
@@ -95,9 +88,6 @@ class EnterpriseRepositoryTest {
                 .contactPhone("13800138003")
                 .industry("服务业")
                 .scale("小型")
-                .carbonQuota(new BigDecimal("2000.0000"))
-                .carbonUsed(new BigDecimal("500.0000"))
-                .carbonTradable(new BigDecimal("800.0000"))
                 .certStatus(1)
                 .build();
         deletedEnterprise.setDeleted(true);
@@ -362,33 +352,9 @@ class EnterpriseRepositoryTest {
 
     // ==================== 数据完整性测试 ====================
 
-    @Test
-    @DisplayName("数据完整性 - 碳配额字段精度验证")
-    void dataIntegrity_CarbonQuotaPrecision_ShouldBePreserved() {
-        // Given
-        LocalDateTime now = LocalDateTime.now();
-        Enterprise enterprise = Enterprise.builder()
-                .userId(3001L)
-                .enterpriseName("配额精度测试企业")
-                .creditCode("91110108MA01UVWX12")
-                .carbonQuota(new BigDecimal("12345.6789"))
-                .carbonUsed(new BigDecimal("2345.6789"))
-                .carbonTradable(new BigDecimal("3456.7890"))
-                .certStatus(0)
-                .build();
-        enterprise.setDeleted(false);
-        enterprise.setCreatedAt(now);
-        enterprise.setUpdatedAt(now);
-
-        // When
-        Enterprise saved = entityManager.persistAndFlush(enterprise);
-        Enterprise found = enterpriseRepository.findById(saved.getId()).orElseThrow();
-
-        // Then
-        assertThat(found.getCarbonQuota()).isEqualByComparingTo(new BigDecimal("12345.6789"));
-        assertThat(found.getCarbonUsed()).isEqualByComparingTo(new BigDecimal("2345.6789"));
-        assertThat(found.getCarbonTradable()).isEqualByComparingTo(new BigDecimal("3456.7890"));
-    }
+    // 说明：原 dataIntegrity_CarbonQuotaPrecision_ShouldBePreserved 已删除。
+    // 所测的 four carbon_* 列已在 Phase 17 从 V1 的 enterprise 表移除（D-18-01），
+    // 余额精度由 QuotaAccountRepositoryTest.save_thenFindByEnterpriseId_roundTripsAllFourBalances 承担。
 
     @Test
     @DisplayName("数据完整性 - 默认值验证")
@@ -409,9 +375,7 @@ class EnterpriseRepositoryTest {
 
         // Then
         assertThat(saved.getCertStatus()).isEqualTo(0);
-        assertThat(saved.getCarbonQuota()).isEqualByComparingTo(BigDecimal.ZERO);
-        assertThat(saved.getCarbonUsed()).isEqualByComparingTo(BigDecimal.ZERO);
-        assertThat(saved.getCarbonTradable()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(saved.getRegionCode()).isNull();
     }
 
     @Test

@@ -1,0 +1,193 @@
+package com.oaiss.chain.config;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.Table;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/**
+ * 「V1 表集合 ↔ 实体 {@code @Table} 集合」双向守卫（D-18-06 验收要求）。
+ *
+ * <p><b>为什么需要这个测试：</b>{@code ddl-auto: validate} 只校验
+ * 「实体 → 表」方向——实体里有字段但表里没列会启动失败；反过来
+ * 「表存在但没有任何实体映射」则是<b>完全静默</b>的：启动通过、单测通过，
+ * 但那张表永远没人能读写。Phase 17 删掉 4 列、加 3 张表，Phase 18 删掉
+ * {@code Certificate}、重命名 {@code EnterpriseAdmission} 之后，
+ * 这条静默缺口是最容易复发的地方。
+ *
+ * <p><b>为什么不连数据库：</b>测试 profile 的 {@code ddl-auto} 是
+ * {@code create-drop}，跑的是 H2 自建 schema 而非 V1，连上去也测不到真实基线。
+ * 故本类改为「解析 V1 的 SQL 文本 + 反射读实体注解」，纯 JUnit、无 Spring 上下文。
+ *
+ * <p><b>为什么用显式类名清单而不是 classpath 扫描：</b>本项目 pom 没有
+ * {@code org.reflections} 依赖；{@code ClassPathScanningCandidateComponentProvider}
+ * 在纯 JUnit 里对 {@code target/classes} 与 {@code target/test-classes} 双路径敏感。
+ * 显式清单的失败模式恰好就是想要的信号——漏写一个类 → 表集合比实体集合多一张
+ * → 断言红，失败消息里打印两个差集便于定位。
+ *
+ * <p><b>唯一例外：</b>{@code flyway_schema_history} 由 Flyway 自建，不属于 V1，
+ * 也不该有 {@code @Entity}。这是本节唯一被显式承认的例外，写在测试里而非靠记忆。
+ *
+ * @author OAISS Team
+ */
+class EntityTableMappingGuardTest {
+
+    private static final String ENTITY_PACKAGE = "com.oaiss.chain.entity.";
+
+    private static final String V1_RESOURCE = "db/migration/V1__init_schema.sql";
+
+    /**
+     * V1 声明的 30 张业务表。顺序保持与 V1 的文件顺序一致，便于人工核对。
+     *
+     * <p>清单即断言：漏写一张 → 表集合比实体集合多一张 → 红灯。
+     */
+    private static final List<String> ENTITY_CLASS_NAMES = List.of(
+            "AccountPermissionList",
+            "AuctionOrder",
+            "CarbonCoinAccount",
+            "CarbonCoinTransaction",
+            "CarbonNeutralProject",
+            "CarbonReport",
+            "CreditEvent",
+            "CreditScore",
+            "EmissionRating",
+            "Enterprise",
+            "EnterpriseQualification",
+            "EntryPermission",
+            "IndustryBenchmark",
+            "MatchingResult",
+            "Notification",
+            "OperationLog",
+            "OutboxMessage",
+            "QuotaAccount",
+            "QuotaTransaction",
+            "RegulatoryFinding",
+            "ReportChainRecord",
+            "ReportReviewHistory",
+            "Reviewer",
+            "ReviewerQualification",
+            "RsaKeyPair",
+            "ThirdPartyOrg",
+            "TradeAudit",
+            "Transaction",
+            "User",
+            "UserTypeList");
+
+    private static final int EXPECTED_TABLE_COUNT = 30;
+
+    /** 只匹配 {@code CREATE TABLE `name`}——V1 用反引号包裹表名 */
+    private static final Pattern CREATE_TABLE = Pattern.compile("CREATE TABLE `([^`]+)`");
+
+    @Test
+    void v1DeclaresThirtyBusinessTables() throws IOException {
+        Set<String> tables = tableNamesFromV1();
+
+        assertThat(tables)
+                .as("V1 应声明 %d 张业务表，实际 %d 张：%s", EXPECTED_TABLE_COUNT, tables.size(), tables)
+                .hasSize(EXPECTED_TABLE_COUNT);
+    }
+
+    @Test
+    void entityTableNamesEqualV1TableNames() throws IOException {
+        Set<String> v1Tables = tableNamesFromV1();
+        Set<String> entityTables = entityTableNames();
+
+        // 失败消息里带上两个差集：只知道「不相等」无法定位漏了哪张表
+        Set<String> missingEntities = new TreeSet<>(v1Tables);
+        missingEntities.removeAll(entityTables);
+        Set<String> orphanEntities = new TreeSet<>(entityTables);
+        orphanEntities.removeAll(v1Tables);
+
+        assertThat(entityTables)
+                .as("实体 @Table 集合必须与 V1 表集合相等。表无实体=%s，实体无表=%s",
+                        missingEntities, orphanEntities)
+                .isEqualTo(v1Tables);
+    }
+
+    @Test
+    void flywayHistoryIsTheOnlyTableWithoutEntity() throws IOException {
+        Set<String> v1Tables = tableNamesFromV1();
+        Set<String> entityTables = entityTableNames();
+
+        // flyway_schema_history 由 Flyway 自建、不在 V1 —— 把它写成显式断言而不是注释
+        assertThat(v1Tables).doesNotContain("flyway_schema_history");
+        assertThat(entityTables).doesNotContain("flyway_schema_history");
+        assertThat(entityTables)
+                .as("30 张业务表对应 30 个实体，没有额外实体")
+                .hasSize(EXPECTED_TABLE_COUNT);
+    }
+
+    @Test
+    void deadEntitiesAndTablesAreGone() throws Exception {
+        Set<String> v1Tables = tableNamesFromV1();
+
+        // Phase 18 删掉的表与实体：Certificate（D-18-03）、
+        // EnterpriseAdmission（改名为 EnterpriseQualification，D-18-02）
+        assertThat(v1Tables)
+                .as("certificate 与 enterprise_admission 两张表应已删除")
+                .doesNotContain("certificate", "enterprise_admission");
+
+        assertThrows(ClassNotFoundException.class,
+                () -> Class.forName(ENTITY_PACKAGE + "Certificate"),
+                "Certificate 实体应已删除（D-18-03）");
+        assertThrows(ClassNotFoundException.class,
+                () -> Class.forName(ENTITY_PACKAGE + "EnterpriseAdmission"),
+                "EnterpriseAdmission 应已改名为 EnterpriseQualification（D-18-02）");
+
+        // 改名后的实体必须存在
+        assertThat(Class.forName(ENTITY_PACKAGE + "EnterpriseQualification")).isNotNull();
+    }
+
+    // ==================== 内部方法 ====================
+
+    /** 从 V1 的 SQL 文本提取 {@code CREATE TABLE} 的表名集合 */
+    private Set<String> tableNamesFromV1() throws IOException {
+        String sql = new ClassPathResource(V1_RESOURCE)
+                .getContentAsString(StandardCharsets.UTF_8);
+        Set<String> tables = new LinkedHashSet<>();
+        Matcher matcher = CREATE_TABLE.matcher(sql);
+        while (matcher.find()) {
+            tables.add(matcher.group(1));
+        }
+        return tables;
+    }
+
+    /**
+     * 反射读取 30 个实体类的 {@code @Table(name)}，组成表名集合。
+     *
+     * <p>{@code User} 的注解写作 {@code @Table(name = "`user`")}，取 {@code name()}
+     * 后必须剥离反引号，否则集合永不相等——这是本类最容易被忽略的一处。
+     */
+    private Set<String> entityTableNames() {
+        Set<String> tables = new LinkedHashSet<>();
+        for (String simpleName : ENTITY_CLASS_NAMES) {
+            Class<?> clazz;
+            try {
+                clazz = Class.forName(ENTITY_PACKAGE + simpleName);
+            } catch (ClassNotFoundException e) {
+                throw new AssertionError("实体类不存在：" + ENTITY_PACKAGE + simpleName, e);
+            }
+            assertThat(clazz.isAnnotationPresent(Entity.class))
+                    .as("%s 必须标注 @Entity", simpleName)
+                    .isTrue();
+            Table table = clazz.getAnnotation(Table.class);
+            assertThat(table)
+                    .as("%s 必须标注 @Table", simpleName)
+                    .isNotNull();
+            tables.add(table.name().replace("`", ""));
+        }
+        return tables;
+    }
+}

@@ -76,18 +76,10 @@ class TradeAuditServiceTest {
         buyer = new Enterprise();
         buyer.setId(20L);
         buyer.setUserId(2L);
-        buyer.setCarbonQuota(new BigDecimal("5000"));
-        buyer.setCarbonTradable(new BigDecimal("5000"));
-        buyer.setCarbonUsed(BigDecimal.ZERO);
-        buyer.setCarbonFrozen(BigDecimal.ZERO);
 
         seller = new Enterprise();
         seller.setId(10L);
         seller.setUserId(1L);
-        seller.setCarbonQuota(new BigDecimal("5000"));
-        seller.setCarbonTradable(new BigDecimal("5000"));
-        seller.setCarbonUsed(BigDecimal.ZERO);
-        seller.setCarbonFrozen(BigDecimal.ZERO);
 
         trade = new Transaction();
         trade.setId(100L);
