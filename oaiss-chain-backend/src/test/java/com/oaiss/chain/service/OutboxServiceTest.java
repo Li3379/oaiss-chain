@@ -6,6 +6,7 @@ import com.oaiss.chain.entity.OutboxMessage;
 import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.OutboxMessageRepository;
+import com.oaiss.chain.repository.ReportChainRecordRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -49,6 +50,17 @@ class OutboxServiceTest {
 
     @Mock
     private TransactionRepository transactionRepository;
+
+    /**
+     * 链上双写依赖（REQ-D4-04）。
+     *
+     * <p><b>必须存在：</b>{@code @InjectMocks} 少一个依赖就是 null，报告分支会在
+     * {@code upsertChainRecord} 处 NPE，被 {@code processMessage} 的 catch 吞掉后
+     * 状态变 FAILED——表现为「上链成功」的用例静默变成失败，且错误信息指向
+     * 一个与被测逻辑无关的字段。
+     */
+    @Mock
+    private ReportChainRecordRepository reportChainRecordRepository;
 
     /** 真实 mapper：快照构建要从 emissionData 原文里取过程排放三项 */
     @Spy
