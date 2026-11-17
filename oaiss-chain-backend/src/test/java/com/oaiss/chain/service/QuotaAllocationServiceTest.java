@@ -140,8 +140,10 @@ class QuotaAllocationServiceTest {
         assertEquals(new BigDecimal("798.5000"), result.getQuotaAmount());
         assertTrue(result.isIdempotentSkip());
         // 关键：不得再调账本
-        verify(quotaLedgerService, never()).increaseForReport(anyLong(), any(), anyString(),
-                anyLong(), anyLong(), anyInt());
+        // increaseForReport 已随 D-18-01 删除；语义（配额只算不发）改由 6 参的 increase 断言承担。
+        // 匹配器个数必须与 increase 签名（6 参）对齐，否则 Mockito 抛 InvalidUseOfMatchersException
+        verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(),
+                anyLong(), anyString(), any());
     }
 
     @Test
@@ -158,10 +160,11 @@ class QuotaAllocationServiceTest {
         allocationService.allocateForReport(100L, 7L);
 
         // 2026-11-03 语义变更：配额只算不发。
-        // 原断言 verify(increaseForReport) 会把配额加进企业 carbonTradable；
-        // 现在配额仅写入报告供审计与盈余计算，账本零写入（碳币由 CarbonCoinService 发）。
-        verify(quotaLedgerService, never()).increaseForReport(anyLong(), any(), anyString(),
-                anyLong(), anyLong(), anyInt());
+        // 原断言 verify(increaseForReport) 会把配额加进企业可交易余额；该发放方法已于
+        // Phase 18 删除（D-18-01），断言改挂 6 参的 increase，语义不变：账本零写入
+        // （配额仅写入报告供审计与盈余计算，碳币由 CarbonCoinService 发）。
+        verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(),
+                anyLong(), anyString(), any());
         // 序号仍应为 2（已发过 1 次）——它是「该报告是否已结算」的幂等真相源
         assertEquals(2, report.getAllocationSeq());
         // 配额值仍被算出并记录（盈余 = 配额 − 实排 依赖它）
