@@ -1,10 +1,11 @@
 package com.oaiss.chain.service;
 
 import com.oaiss.chain.constant.ErrorCode;
-import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.entity.QuotaTransaction;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.repository.QuotaAccountRepository;
 import com.oaiss.chain.repository.QuotaTransactionRepository;
 import com.oaiss.chain.util.CommonUtils;
 import lombok.RequiredArgsConstructor;
@@ -19,7 +20,7 @@ import java.math.BigDecimal;
  * 配额账户写入口。
  *
  * <p><b>一、本服务是配额账户的唯一写入口。</b>
- * 账户余额落在 {@code quota_account}（{@link com.oaiss.chain.entity.QuotaAccount}），
+ * 账户余额落在 {@code quota_account}（{@link QuotaAccount}），
  * {@code enterprise} 不再承载任何余额列——Phase 17 的 V1 基线已删除
  * {@code carbon_quota / carbon_used / carbon_tradable / carbon_frozen} 四列（D-18-01）。
  *
@@ -59,6 +60,7 @@ public class QuotaLedgerService {
     public static final String TYPE_ALLOCATION_REVOKE = "ALLOCATION_REVOKE";
 
     private final EnterpriseRepository enterpriseRepository;
+    private final QuotaAccountRepository quotaAccountRepository;
     private final QuotaTransactionRepository quotaTransactionRepository;
 
     /**
@@ -68,18 +70,22 @@ public class QuotaLedgerService {
     public QuotaTransaction increase(Long enterpriseId, BigDecimal amount, String remark,
                                      Long operatorId, String source, Long relatedTradeId) {
         requirePositive(amount, "买入增加");
-        Enterprise enterprise = loadEnterprise(enterpriseId);
+        QuotaAccount account = loadOrCreateAccount(enterpriseId);
 
-        BigDecimal tradableBefore = nz(enterprise.getCarbonTradable());
-        BigDecimal frozenBefore = nz(enterprise.getCarbonFrozen());
+        BigDecimal tradableBefore = nz(account.getTradable());
+        BigDecimal frozenBefore = nz(account.getFrozen());
+        BigDecimal used = nz(account.getUsed());
 
         BigDecimal tradableAfter = tradableBefore.add(amount);
-        enterprise.setCarbonTradable(tradableAfter);
-        enterprise.setCarbonQuota(nz(enterprise.getCarbonQuota()).add(amount));
-        enterpriseRepository.save(enterprise);
+        account.setTradable(tradableAfter);
+        account.setTotal(nz(account.getTotal()).add(amount));
+        quotaAccountRepository.save(account);
 
-        return writeLedger(enterprise, TYPE_INCREASE, amount, tradableBefore, tradableAfter,
-                frozenBefore, frozenBefore, source, relatedTradeId, operatorId, remark);
+        // 入账不改 used，故 usedBefore 与 usedAfter 相等
+        return writeLedgerWithReport(account.getEnterpriseId(), TYPE_INCREASE, amount,
+                tradableBefore, tradableAfter, frozenBefore, frozenBefore,
+                used, used,
+                source, null, operatorId, remark, null, null);
     }
 
     /**
@@ -101,11 +107,11 @@ public class QuotaLedgerService {
     public QuotaTransaction revokeAllocation(Long enterpriseId, BigDecimal amount, String remark,
                                              Long operatorId, Long relatedReportId) {
         requirePositive(amount, "配额冲正");
-        Enterprise enterprise = loadEnterprise(enterpriseId);
+        QuotaAccount account = loadOrCreateAccount(enterpriseId);
 
-        BigDecimal tradableBefore = nz(enterprise.getCarbonTradable());
-        BigDecimal frozenBefore = nz(enterprise.getCarbonFrozen());
-        BigDecimal usedBefore = nz(enterprise.getCarbonUsed());
+        BigDecimal tradableBefore = nz(account.getTradable());
+        BigDecimal frozenBefore = nz(account.getFrozen());
+        BigDecimal used = nz(account.getUsed());
 
         if (tradableBefore.compareTo(amount) < 0) {
             // 走到这里说明调用方的"未动用"判据有漏（例如内联余额被绕过账本改动）。
@@ -116,32 +122,56 @@ public class QuotaLedgerService {
         }
 
         BigDecimal tradableAfter = tradableBefore.subtract(amount);
-        BigDecimal quotaBefore = nz(enterprise.getCarbonQuota());
-        BigDecimal quotaAfter = quotaBefore.subtract(amount);
+        BigDecimal totalBefore = nz(account.getTotal());
+        BigDecimal totalAfter = totalBefore.subtract(amount);
 
-        enterprise.setCarbonTradable(tradableAfter);
-        enterprise.setCarbonQuota(quotaAfter);
-        // carbon_used 不动：发放时就没动它，冲正也不该动
-        enterpriseRepository.save(enterprise);
+        account.setTradable(tradableAfter);
+        account.setTotal(totalAfter);
+        // used 不动：发放时就没动它，冲正也不该动
+        quotaAccountRepository.save(account);
 
-        log.info("配额冲正: enterprise={}, report={}, amount={}, quota {} -> {}, tradable {} -> {}",
+        log.info("配额冲正: enterprise={}, report={}, amount={}, total {} -> {}, tradable {} -> {}",
                 enterpriseId, relatedReportId, amount,
-                quotaBefore, quotaAfter, tradableBefore, tradableAfter);
+                totalBefore, totalAfter, tradableBefore, tradableAfter);
 
         // 冲正行 allocation_key 留 NULL：MySQL 唯一索引不约束 NULL，
         // 若填 reportId 会与重发的新序号冲突（同一 key 只能发一次，但冲正可以多次）
-        return writeLedgerWithReport(enterprise, TYPE_ALLOCATION_REVOKE, amount,
+        return writeLedgerWithReport(account.getEnterpriseId(), TYPE_ALLOCATION_REVOKE, amount,
                 tradableBefore, tradableAfter, frozenBefore, frozenBefore,
-                usedBefore, usedBefore,
+                used, used,
                 SOURCE_AUDIT, relatedReportId, operatorId, remark, null, null);
     }
 
     // ==================== 内部方法 ====================
 
-    private Enterprise loadEnterprise(Long enterpriseId) {
-        return enterpriseRepository.findById(enterpriseId)
+    /**
+     * 取企业配额账户，不存在则建一条零余额行。
+     *
+     * <p><b>先校验企业存在</b>：懒创建若跳过这一步，会为拼错的 enterpriseId 建出孤儿账户，
+     * 而孤儿账户的余额永远无人对账。
+     *
+     * <p><b>为什么允许创建而不是直接报错</b>：种子数据只给 3 个企业插了账户行，
+     * 真实环境新增企业时账户必须能懒创建；否则 {@code POST /carbon-coin/redeem-quota}
+     * 会对所有非种子企业永久失败。
+     *
+     * <p>创建是隐性写路径，必须留日志——否则事后无法归因「这个账户是哪次请求建出来的」。
+     */
+    private QuotaAccount loadOrCreateAccount(Long enterpriseId) {
+        enterpriseRepository.findById(enterpriseId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND,
                         "企业不存在: " + enterpriseId));
+
+        return quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId)
+                .orElseGet(() -> {
+                    log.info("为 enterpriseId={} 创建零余额配额账户", enterpriseId);
+                    return quotaAccountRepository.save(QuotaAccount.builder()
+                            .enterpriseId(enterpriseId)
+                            .total(BigDecimal.ZERO)
+                            .used(BigDecimal.ZERO)
+                            .tradable(BigDecimal.ZERO)
+                            .frozen(BigDecimal.ZERO)
+                            .build());
+                });
     }
 
     private void requirePositive(BigDecimal amount, String action) {
@@ -154,37 +184,18 @@ public class QuotaLedgerService {
         return value == null ? BigDecimal.ZERO : value;
     }
 
-    private QuotaTransaction writeLedger(Enterprise enterprise, String changeType, BigDecimal amount,
-                                         BigDecimal tradableBefore, BigDecimal tradableAfter,
-                                         BigDecimal frozenBefore, BigDecimal frozenAfter,
-                                         String source, Long relatedTradeId, Long operatorId,
-                                         String remark) {
-        QuotaTransaction record = QuotaTransaction.builder()
-                .txNo(CommonUtils.generateTradeId())
-                .enterpriseId(enterprise.getId())
-                .changeType(changeType)
-                .amount(amount)
-                .tradableBefore(tradableBefore)
-                .tradableAfter(tradableAfter)
-                .frozenBefore(frozenBefore)
-                .frozenAfter(frozenAfter)
-                .source(source)
-                .relatedTradeId(relatedTradeId)
-                .operatorId(operatorId)
-                .remark(remark)
-                .build();
-        return quotaTransactionRepository.save(record);
-    }
-
     /**
-     * 配额发放/冲正专用流水写入（带报告维度与幂等键）。
+     * 配额变动流水写入（带报告维度与发放幂等键）。
      *
+     * @param enterpriseId   企业ID。必须取账户的 {@code enterpriseId} 而非账户主键
+     *                       {@code account.getId()}——两者在种子数据里恰好都是 1/2/3，
+     *                       只有新企业才暴露，写错会让流水按错误企业归因
      * @param usedBefore     变动前已用快照
-     * @param usedAfter      变动后已用快照（冲正不改 used，故两者相等）
+     * @param usedAfter      变动后已用快照（入账与冲正都不改 used，故两者相等）
      * @param allocationKey  发放幂等键 {@code reportId#seq}；冲正传 null
      * @param allocationSeq  发放序号；冲正传 null
      */
-    private QuotaTransaction writeLedgerWithReport(Enterprise enterprise, String changeType,
+    private QuotaTransaction writeLedgerWithReport(Long enterpriseId, String changeType,
                                                    BigDecimal amount,
                                                    BigDecimal tradableBefore, BigDecimal tradableAfter,
                                                    BigDecimal frozenBefore, BigDecimal frozenAfter,
@@ -194,7 +205,7 @@ public class QuotaLedgerService {
                                                    String allocationKey, Integer allocationSeq) {
         QuotaTransaction record = QuotaTransaction.builder()
                 .txNo(CommonUtils.generateTradeId())
-                .enterpriseId(enterprise.getId())
+                .enterpriseId(enterpriseId)
                 .changeType(changeType)
                 .amount(amount)
                 .tradableBefore(tradableBefore)

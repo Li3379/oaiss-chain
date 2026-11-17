@@ -74,7 +74,8 @@ class CarbonCoinRedeemTest {
 
         enterprise = Enterprise.builder().userId(USER_ID).enterpriseName("测试企业").build();
         enterprise.setId(ENTERPRISE_ID);
-        enterprise.setCarbonTradable(new BigDecimal("500.0000"));
+        // Phase 18：配额余额真相源已迁到 quota_account，企业实体不再承载可交易额度。
+        // 本测试里 quotaLedgerService 是 mock，余额不是断言对象，故不构造余额夹具。
 
         when(accountRepository.findByUserIdAndDeletedFalse(USER_ID)).thenReturn(Optional.of(account));
         when(accountRepository.save(any(CarbonCoinAccount.class))).thenAnswer(i -> i.getArgument(0));
