@@ -50,7 +50,8 @@ class CarbonQuotaAllocationWiringTest {
 
         allocationService = new QuotaAllocationService(
                 reportRepository, enterpriseRepository, benchmarkRepository,
-                mock(com.oaiss.chain.repository.QuotaTransactionRepository.class));
+                mock(com.oaiss.chain.repository.QuotaTransactionRepository.class),
+                mock(com.oaiss.chain.repository.QuotaAccountRepository.class));
 
         report = new CarbonReport();
         report.setId(100L);
@@ -101,7 +102,8 @@ class CarbonQuotaAllocationWiringTest {
     void prerequisitesArePureValidation() {
         QuotaAllocationService svc = new QuotaAllocationService(
                 reportRepository, enterpriseRepository, benchmarkRepository,
-                mock(com.oaiss.chain.repository.QuotaTransactionRepository.class));
+                mock(com.oaiss.chain.repository.QuotaTransactionRepository.class),
+                mock(com.oaiss.chain.repository.QuotaAccountRepository.class));
 
         report.setOutputQuantity(null);
         assertThrows(Exception.class, () -> svc.allocateForReport(100L, 7L));

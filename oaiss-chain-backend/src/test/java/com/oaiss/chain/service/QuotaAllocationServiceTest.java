@@ -3,11 +3,13 @@ package com.oaiss.chain.service;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.IndustryBenchmark;
+import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.enums.AllocationStateEnum;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.IndustryBenchmarkRepository;
+import com.oaiss.chain.repository.QuotaAccountRepository;
 import com.oaiss.chain.repository.QuotaTransactionRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -44,10 +46,12 @@ class QuotaAllocationServiceTest {
     private EnterpriseRepository enterpriseRepository;
     private IndustryBenchmarkRepository benchmarkRepository;
     private QuotaTransactionRepository quotaTransactionRepository;
+    private QuotaAccountRepository quotaAccountRepository;
     private QuotaAllocationService allocationService;
 
     private CarbonReport report;
     private Enterprise enterprise;
+    private QuotaAccount account;
 
     @BeforeEach
     void setUp() {
@@ -55,9 +59,10 @@ class QuotaAllocationServiceTest {
         enterpriseRepository = mock(EnterpriseRepository.class);
         benchmarkRepository = mock(IndustryBenchmarkRepository.class);
         quotaTransactionRepository = mock(QuotaTransactionRepository.class);
+        quotaAccountRepository = mock(QuotaAccountRepository.class);
 
         allocationService = new QuotaAllocationService(reportRepository, enterpriseRepository,
-                benchmarkRepository, quotaTransactionRepository);
+                benchmarkRepository, quotaTransactionRepository, quotaAccountRepository);
 
         report = new CarbonReport();
         report.setId(100L);
@@ -71,13 +76,20 @@ class QuotaAllocationServiceTest {
 
         enterprise = new Enterprise();
         enterprise.setId(10L);
-        enterprise.setCarbonQuota(new BigDecimal("5000.0000"));
-        enterprise.setCarbonTradable(new BigDecimal("5000.0000"));
-        enterprise.setCarbonUsed(BigDecimal.ZERO);
-        enterprise.setCarbonFrozen(BigDecimal.ZERO);
+
+        // 余额的唯一真相源是 quota_account（enterprise 的四个余额列已在 Phase 17 删除）
+        account = QuotaAccount.builder()
+                .enterpriseId(10L)
+                .total(new BigDecimal("5000.0000"))
+                .used(BigDecimal.ZERO)
+                .tradable(new BigDecimal("5000.0000"))
+                .frozen(BigDecimal.ZERO)
+                .build();
 
         when(reportRepository.findByIdAndDeletedFalse(100L)).thenReturn(Optional.of(report));
         when(enterpriseRepository.findById(10L)).thenReturn(Optional.of(enterprise));
+        when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(10L))
+                .thenReturn(Optional.of(account));
         when(reportRepository.save(any(CarbonReport.class))).thenAnswer(i -> i.getArgument(0));
     }
 
