@@ -324,3 +324,8 @@ gui-test-screenshots/
 # 两者都是本地产物，入库会污染门禁扫描并制造无意义合并冲突。
 .gsd/
 .tmp-l1/
+
+# ----- 基线重建的库结构备份（运行时产物，不入库）-----
+# rebuild-baseline.sh 在 DROP 前把 mysqldump --no-data 的结果写到这里；
+# 它是本地恢复手段，不是源码。
+/backups/

@@ -278,17 +278,20 @@ check_eq "业务表数量（排除 flyway_schema_history）" "30" \
 HISTORY_EXISTS=$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_name='flyway_schema_history'")
 
 if [ "$HISTORY_EXISTS" = "1" ]; then
+    # 必须带库名限定：docker 容器内的 mysql 客户端不带默认库，
+    # 未限定的表名会直接报 "No database selected"，q() 吞掉 stderr 后
+    # 得到空串——四条断言会全部以「实际值: <空>」失败，看起来像库有问题。
     check_eq "flyway_schema_history 行数" "2" \
-        "$(q "SELECT COUNT(*) FROM flyway_schema_history")" \
+        "$(q "SELECT COUNT(*) FROM \`$DB_NAME\`.flyway_schema_history")" \
         "判据 1（只跑 V1、V2）"
     check_eq "flyway_schema_history 的 version 集合" "1,2" \
-        "$(q "SELECT GROUP_CONCAT(version ORDER BY CAST(version AS DECIMAL(10,2))) FROM flyway_schema_history")" \
+        "$(q "SELECT GROUP_CONCAT(version ORDER BY CAST(version AS DECIMAL(10,2))) FROM \`$DB_NAME\`.flyway_schema_history")" \
         "判据 1（版本集合恰为 {1,2}）"
     check_eq "无 BASELINE 行（version IS NULL）" "0" \
-        "$(q "SELECT COUNT(*) FROM flyway_schema_history WHERE version IS NULL")" \
+        "$(q "SELECT COUNT(*) FROM \`$DB_NAME\`.flyway_schema_history WHERE version IS NULL")" \
         "判据 1（不得出现 BASELINE 行）"
     check_eq "无失败迁移（success=0）" "0" \
-        "$(q "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0")" \
+        "$(q "SELECT COUNT(*) FROM \`$DB_NAME\`.flyway_schema_history WHERE success = 0")" \
         "判据 1（迁移必须全部成功）"
 else
     if [ "$REQUIRE_FLYWAY_HISTORY" = true ]; then
