@@ -66,9 +66,8 @@ class AdminControllerAdmissionTest {
     @MockBean
     private com.oaiss.chain.service.IndustryBenchmarkService industryBenchmarkService;
 
-    // W4b：构造器新增 QuotaAllocationService（冲正重试端点）。
-    @MockBean
-    private com.oaiss.chain.service.QuotaAllocationService quotaAllocationService;
+    // W4b 曾为冲正重试端点在此 @MockBean 一个 QuotaAllocationService；
+    // 该端点与依赖已于 Phase 18 删除（REQ-D4-04），故这里不留 mock。
 
     private EnterpriseQualification testAdmission;
     private ReviewerQualification testQualification;

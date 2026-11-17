@@ -97,6 +97,17 @@ class CarbonServiceTest {
     private com.oaiss.chain.repository.IndustryBenchmarkRepository industryBenchmarkRepository;
 
     /**
+     * 链上双写依赖（REQ-D4-04）。
+     *
+     * <p><b>不能漏这个 mock：</b>{@code @InjectMocks} 少一个依赖就是 null，
+     * 上链成功时会 NPE，被 {@code autoCommitToChain} 的 catch 吞掉后报告停在
+     * APPROVED——表现为「上链成功」的用例集体变成「上链失败」，而错误信息指向
+     * 一个与被测逻辑无关的字段。
+     */
+    @Mock
+    private com.oaiss.chain.repository.ReportChainRecordRepository reportChainRecordRepository;
+
+    /**
      * 量级校验依赖的换算服务。
      *
      * <p><b>不能留空 mock：</b>{@code kjPerKgToGjPerT} 返回 null 会让量级判定静默放行
