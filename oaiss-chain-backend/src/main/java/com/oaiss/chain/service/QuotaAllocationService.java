@@ -161,9 +161,8 @@ public class QuotaAllocationService {
                         "企业不存在: " + report.getEnterpriseId()));
         // 余额读 quota_account（enterprise 的四个余额列已在 Phase 17 从 V1 删除）。
         // account == null 表示该企业从未有过配额账户，等价于 used=0——合法初始状态。
-        QuotaAccount account = quotaAccountRepository
-                .findByEnterpriseIdAndDeletedFalse(report.getEnterpriseId())
-                .orElse(null);
+        QuotaAccount account = quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(
+                report.getEnterpriseId()).orElse(null);
         BigDecimal usedSnapshot = account == null ? BigDecimal.ZERO : nz(account.getUsed());
 
         // ---- 配额只算不发 ----
