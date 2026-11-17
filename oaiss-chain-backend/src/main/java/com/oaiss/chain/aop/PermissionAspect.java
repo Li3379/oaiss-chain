@@ -123,11 +123,14 @@ public class PermissionAspect {
 
             if (permissionOpt.isPresent()) {
                 EntryPermission permission = permissionOpt.get();
-                
-                if (!permission.getAllowed()) {
-                    log.warn("API access denied for path: {}, user: {}", requestPath, userDetails.getUsername());
-                    throw new BusinessException(ErrorCode.PERMISSION_DENIED, errorMessage);
-                }
+
+                // 注意：这里曾是 `if (!permission.getAllowed()) throw ...`。
+                // V1 已删除 entry_permission.is_allowed 列（D-18-07），因此不再有该判断。
+                // 现行语义：**该 user_type 对 api_path+http_method 存在入口记录，即表示允许**；
+                // 拒绝通过「不建记录」表达，而不再是「列上开关」。
+                // 权限收紧能力并未丢失——下方 getUserType() 比对仍会拒绝类型不匹配的访问，
+                // 那才是横向越权的主要防线。若将来需要「记录存在但禁止」，必须同时
+                // 加 Flyway 迁移与实体字段，不能只加实体字段（否则 validate 再次失败）。
 
                 // 检查用户类型是否匹配
                 if (permission.getUserType() != null && permission.getUserType() != 0) {

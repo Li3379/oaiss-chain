@@ -69,11 +69,9 @@ public class User extends BaseEntity {
     @Column(name = "allowed_ips", columnDefinition = "TEXT")
     private String allowedIps;
 
-    /**
-     * 最后登录时间
-     */
-    @Column(name = "last_login_time")
-    private java.time.LocalDateTime lastLoginAt;
+    // 注意：last_login_time 列已在 Phase 17 的 V1 中删除（D-18-07 推翻了当年
+    // 「零写入」的结论——AuthService 仍在 setLastLoginAt）。登录时间由 operation_log 承载，
+    // 不在 user 表加回该列。last_login_ip 保留，登录审计仍有 IP 维度。
 
     /**
      * 最后登录IP

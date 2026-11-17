@@ -31,9 +31,9 @@ class EntryPermissionRepositoryTest {
 
     @BeforeEach
     void setUp() {
-        perm1 = createPermission(1, "/api/v1/carbon/**", "GET", true);
-        perm2 = createPermission(1, "/api/v1/carbon/**", "POST", true);
-        deletedPerm = createPermission(2, "/api/v1/admin/**", "GET", true);
+        perm1 = createPermission(1, "/api/v1/carbon/**", "GET");
+        perm2 = createPermission(1, "/api/v1/carbon/**", "POST");
+        deletedPerm = createPermission(2, "/api/v1/admin/**", "GET");
         deletedPerm.setDeleted(true);
 
         entityManager.persist(perm1);
@@ -43,12 +43,11 @@ class EntryPermissionRepositoryTest {
     }
 
     private EntryPermission createPermission(Integer userType, String apiPath,
-                                              String httpMethod, Boolean allowed) {
+                                              String httpMethod) {
         EntryPermission perm = EntryPermission.builder()
                 .userType(userType)
                 .apiPath(apiPath)
                 .httpMethod(httpMethod)
-                .allowed(allowed)
                 .build();
         perm.setCreatedAt(LocalDateTime.now());
         perm.setUpdatedAt(LocalDateTime.now());

@@ -131,21 +131,6 @@ class PermissionAspectTest {
     }
 
     @Test
-    @DisplayName("权限校验 - API路径权限配置拒绝时抛出异常")
-    void checkPermission_ApiDenied_ShouldThrow() {
-        setupMethod("defaultMethod");
-        setUser(1, 1);
-        setHttpRequest("POST", "/api/v1/admin/users");
-
-        EntryPermission perm = EntryPermission.builder().userType(1).apiPath("/api/v1/admin/users")
-                .httpMethod("POST").allowed(false).build();
-        when(entryPermissionRepository.findByApiPathAndHttpMethodAndDeletedFalse(anyString(), anyString()))
-                .thenReturn(Optional.of(perm));
-
-        assertThrows(BusinessException.class, () -> permissionAspect.checkPermission(joinPoint));
-    }
-
-    @Test
     @DisplayName("权限校验 - API路径用户类型不匹配时抛出异常")
     void checkPermission_UserTypeMismatch_ShouldThrow() {
         setupMethod("defaultMethod");
@@ -153,7 +138,7 @@ class PermissionAspectTest {
         setHttpRequest("GET", "/api/v1/reviewer/data");
 
         EntryPermission perm = EntryPermission.builder().userType(2).apiPath("/api/v1/reviewer/data")
-                .httpMethod("GET").allowed(true).build();
+                .httpMethod("GET").build();
         when(entryPermissionRepository.findByApiPathAndHttpMethodAndDeletedFalse(anyString(), anyString()))
                 .thenReturn(Optional.of(perm));
 
@@ -168,7 +153,7 @@ class PermissionAspectTest {
         setHttpRequest("GET", "/api/v1/reviewer/data");
 
         EntryPermission perm = EntryPermission.builder().userType(2).apiPath("/api/v1/reviewer/data")
-                .httpMethod("GET").allowed(true).build();
+                .httpMethod("GET").build();
         when(entryPermissionRepository.findByApiPathAndHttpMethodAndDeletedFalse(anyString(), anyString()))
                 .thenReturn(Optional.of(perm));
         when(joinPoint.proceed()).thenReturn("admin_bypass");
@@ -210,7 +195,7 @@ class PermissionAspectTest {
         setHttpRequest("GET", "/api/v1/public/data");
 
         EntryPermission perm = EntryPermission.builder().userType(null).apiPath("/api/v1/public/data")
-                .httpMethod("GET").allowed(true).build();
+                .httpMethod("GET").build();
         when(entryPermissionRepository.findByApiPathAndHttpMethodAndDeletedFalse(anyString(), anyString()))
                 .thenReturn(Optional.of(perm));
         when(joinPoint.proceed()).thenReturn("public_ok");
@@ -317,7 +302,7 @@ class PermissionAspectTest {
 
         // After stripping context path, the lookup path should be /api/v1/data
         EntryPermission perm = EntryPermission.builder().userType(null).apiPath("/api/v1/data")
-                .httpMethod("GET").allowed(true).build();
+                .httpMethod("GET").build();
         when(entryPermissionRepository.findByApiPathAndHttpMethodAndDeletedFalse(eq("/api/v1/data"), eq("GET")))
                 .thenReturn(Optional.of(perm));
         when(joinPoint.proceed()).thenReturn("context_stripped");
@@ -348,7 +333,7 @@ class PermissionAspectTest {
         setHttpRequest("GET", "/api/v1/open/data");
 
         EntryPermission perm = EntryPermission.builder().userType(0).apiPath("/api/v1/open/data")
-                .httpMethod("GET").allowed(true).build();
+                .httpMethod("GET").build();
         when(entryPermissionRepository.findByApiPathAndHttpMethodAndDeletedFalse(anyString(), anyString()))
                 .thenReturn(Optional.of(perm));
         when(joinPoint.proceed()).thenReturn("open_ok");
@@ -421,7 +406,7 @@ class PermissionAspectTest {
         setHttpRequest("GET", "/api/v1/enterprise/data");
 
         EntryPermission perm = EntryPermission.builder().userType(1).apiPath("/api/v1/enterprise/data")
-                .httpMethod("GET").allowed(true).build();
+                .httpMethod("GET").build();
         when(entryPermissionRepository.findByApiPathAndHttpMethodAndDeletedFalse(anyString(), anyString()))
                 .thenReturn(Optional.of(perm));
         when(joinPoint.proceed()).thenReturn("match_ok");

@@ -59,7 +59,6 @@ class UserServiceTest {
         testUser.setUserType(UserTypeEnum.ENTERPRISE.getCode());
         testUser.setStatus(1);
         testUser.setDeleted(false);
-        testUser.setLastLoginAt(LocalDateTime.now());
         testUser.setLastLoginIp("127.0.0.1");
         testUser.setCreatedAt(LocalDateTime.now());
 

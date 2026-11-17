@@ -115,7 +115,7 @@ public class AuthService {
                 user.getId(), user.getUsername());
 
         // 9. 更新最后登录信息
-        user.setLastLoginAt(LocalDateTime.now());
+        // last_login_time 列已于 Phase 17 的 V1 删除（D-18-07）；登录时间改由 operation_log 承载
         user.setLastLoginIp(CommonUtils.getClientIp());
         userRepository.save(user);
 

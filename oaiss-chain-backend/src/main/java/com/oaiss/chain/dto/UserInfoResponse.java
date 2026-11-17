@@ -27,7 +27,6 @@ public class UserInfoResponse {
     private Integer userType;
     private String userTypeDesc;
     private Integer status;
-    private LocalDateTime lastLoginAt;
     private String lastLoginIp;
     private LocalDateTime createdAt;
     /**

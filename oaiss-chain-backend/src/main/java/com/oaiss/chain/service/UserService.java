@@ -168,7 +168,6 @@ public class UserService {
                 .userType(user.getUserType())
                 .userTypeDesc(userTypeDesc)
                 .status(user.getStatus())
-                .lastLoginAt(user.getLastLoginAt())
                 .lastLoginIp(user.getLastLoginIp())
                 .createdAt(user.getCreatedAt())
                 .totalStaySeconds(getTotalStaySeconds(user.getId()))

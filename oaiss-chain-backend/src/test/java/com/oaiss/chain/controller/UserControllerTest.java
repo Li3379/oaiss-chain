@@ -78,7 +78,6 @@ class UserControllerTest {
                 .userType(1)
                 .userTypeDesc("企业用户")
                 .status(1)
-                .lastLoginAt(LocalDateTime.now())
                 .lastLoginIp("127.0.0.1")
                 .createdAt(LocalDateTime.now().minusDays(30))
                 .build();
