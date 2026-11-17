@@ -1,9 +1,9 @@
 package com.oaiss.chain.service;
 
-import com.oaiss.chain.entity.EnterpriseAdmission;
+import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.entity.ReviewerQualification;
 import com.oaiss.chain.exception.BusinessException;
-import com.oaiss.chain.repository.EnterpriseAdmissionRepository;
+import com.oaiss.chain.repository.EnterpriseQualificationRepository;
 import com.oaiss.chain.repository.ReviewerQualificationRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -32,7 +32,7 @@ import static org.mockito.Mockito.when;
 class CertificateGateServiceTest {
 
     @Mock
-    private EnterpriseAdmissionRepository enterpriseAdmissionRepository;
+    private EnterpriseQualificationRepository enterpriseQualificationRepository;
 
     @Mock
     private ReviewerQualificationRepository reviewerQualificationRepository;
@@ -40,12 +40,12 @@ class CertificateGateServiceTest {
     @InjectMocks
     private CertificateGateService certificateGateService;
 
-    private EnterpriseAdmission active;
-    private EnterpriseAdmission revoked;
+    private EnterpriseQualification active;
+    private EnterpriseQualification revoked;
 
     @BeforeEach
     void setUp() {
-        active = EnterpriseAdmission.builder()
+        active = EnterpriseQualification.builder()
                 .enterpriseId(1L)
                 .certificateNo("EA-20260101-000001")
                 .issuedDate(LocalDate.now().minusMonths(1))
@@ -53,7 +53,7 @@ class CertificateGateServiceTest {
                 .status(1)
                 .build();
 
-        revoked = EnterpriseAdmission.builder()
+        revoked = EnterpriseQualification.builder()
                 .enterpriseId(1L)
                 .certificateNo("EA-20260101-000002")
                 .issuedDate(LocalDate.now().minusMonths(2))
@@ -65,7 +65,7 @@ class CertificateGateServiceTest {
     @Test
     @DisplayName("有效证书-放行")
     void isEnterpriseAdmitted_whenActive_returnsTrue() {
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.of(active));
 
         assertTrue(certificateGateService.isEnterpriseAdmitted(1L));
@@ -74,7 +74,7 @@ class CertificateGateServiceTest {
     @Test
     @DisplayName("无有效证书-拒绝（默认关闭，不延续信誉分的默认放行）")
     void isEnterpriseAdmitted_whenNoActiveCertificate_returnsFalse() {
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.empty());
 
         assertFalse(certificateGateService.isEnterpriseAdmitted(1L));
@@ -84,7 +84,7 @@ class CertificateGateServiceTest {
     @DisplayName("证书已过期-拒绝")
     void isEnterpriseAdmitted_whenExpired_returnsFalse() {
         active.setExpiryDate(LocalDate.now().minusDays(1));
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.of(active));
 
         assertFalse(certificateGateService.isEnterpriseAdmitted(1L));
@@ -94,7 +94,7 @@ class CertificateGateServiceTest {
     @DisplayName("到期日为当天-仍放行（到期日含当天）")
     void isEnterpriseAdmitted_whenExpiresToday_returnsTrue() {
         active.setExpiryDate(LocalDate.now());
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.of(active));
 
         assertTrue(certificateGateService.isEnterpriseAdmitted(1L));
@@ -104,7 +104,7 @@ class CertificateGateServiceTest {
     @DisplayName("到期日为空-视为长期有效，放行（兼容历史数据）")
     void isEnterpriseAdmitted_whenExpiryNull_returnsTrue() {
         active.setExpiryDate(null);
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.of(active));
 
         assertTrue(certificateGateService.isEnterpriseAdmitted(1L));
@@ -119,7 +119,7 @@ class CertificateGateServiceTest {
     @Test
     @DisplayName("断言门禁-有证放行不抛异常")
     void assertEnterpriseAdmitted_whenActive_doesNotThrow() {
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.of(active));
 
         assertDoesNotThrow(() -> certificateGateService.assertEnterpriseAdmitted(1L));
@@ -128,7 +128,7 @@ class CertificateGateServiceTest {
     @Test
     @DisplayName("断言门禁-已吊销抛业务异常，错误码可被前端识别")
     void assertEnterpriseAdmitted_whenRevoked_throwsBusinessException() {
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.empty());
 
         BusinessException ex = assertThrows(BusinessException.class,

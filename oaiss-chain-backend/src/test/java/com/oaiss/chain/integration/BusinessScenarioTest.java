@@ -44,7 +44,7 @@ class BusinessScenarioTest extends H2IntegrationTest {
     @Autowired private CarbonNeutralProjectService carbonNeutralProjectService;
     @Autowired private DigitalSignatureService digitalSignatureService;
     @Autowired private EmissionRatingService emissionRatingService;
-    @Autowired private EnterpriseAdmissionRepository enterpriseAdmissionRepository;
+    @Autowired private EnterpriseQualificationRepository enterpriseQualificationRepository;
     @Autowired private ReviewerQualificationRepository reviewerQualificationRepository;
 
     private User enterpriseUser;
@@ -67,7 +67,7 @@ class BusinessScenarioTest extends H2IntegrationTest {
         carbonNeutralProjectRepository.deleteAll();
         rsaKeyPairRepository.deleteAll();
         emissionRatingRepository.deleteAll();
-        enterpriseAdmissionRepository.deleteAll();
+        enterpriseQualificationRepository.deleteAll();
         reviewerQualificationRepository.deleteAll();
         enterpriseRepository.deleteAll();
         reviewerRepository.deleteAll();
@@ -147,7 +147,7 @@ class BusinessScenarioTest extends H2IntegrationTest {
     }
 
     private void grantAdmission(Enterprise target) {
-        enterpriseAdmissionRepository.save(EnterpriseAdmission.builder()
+        enterpriseQualificationRepository.save(EnterpriseQualification.builder()
                 .enterpriseId(target.getId())
                 .certificateNo("EA-TEST-" + target.getId())
                 .issuedDate(java.time.LocalDate.now())

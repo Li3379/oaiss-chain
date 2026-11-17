@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.constant.ErrorMessage;
 import com.oaiss.chain.entity.AccountPermissionList;
-import com.oaiss.chain.entity.EnterpriseAdmission;
+import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.entity.ReviewerQualification;
 import com.oaiss.chain.entity.User;
 import com.oaiss.chain.exception.BusinessException;
@@ -62,7 +62,7 @@ class AdminControllerTest {
     private com.oaiss.chain.repository.AccountPermissionListRepository permissionRepository;
 
     @MockBean
-    private com.oaiss.chain.service.EnterpriseAdmissionService enterpriseAdmissionService;
+    private com.oaiss.chain.service.EnterpriseQualificationService enterpriseQualificationService;
 
     @MockBean
     private com.oaiss.chain.service.ReviewerQualificationService reviewerQualificationService;
@@ -466,11 +466,11 @@ class AdminControllerTest {
     @Test
     @DisplayName("签发企业准入证书-成功")
     void testIssueAdmissionSuccess() throws Exception {
-        EnterpriseAdmission admission = EnterpriseAdmission.builder()
+        EnterpriseQualification admission = EnterpriseQualification.builder()
                 .enterpriseId(1L)
                 .certificateNo("EA-001")
                 .build();
-        when(enterpriseAdmissionService.issueCertificate(1L)).thenReturn(admission);
+        when(enterpriseQualificationService.issueCertificate(1L)).thenReturn(admission);
 
         mockMvc.perform(post("/admin/enterprise-admission/1/issue"))
                 .andExpect(status().isOk())
@@ -484,17 +484,17 @@ class AdminControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
-        verify(enterpriseAdmissionService).revokeCertificate(1L, null);
+        verify(enterpriseQualificationService).revokeCertificate(1L, null);
     }
 
     @Test
     @DisplayName("查询企业准入证书列表-成功")
     void testListAdmissionsSuccess() throws Exception {
-        EnterpriseAdmission admission = EnterpriseAdmission.builder()
+        EnterpriseQualification admission = EnterpriseQualification.builder()
                 .enterpriseId(1L)
                 .certificateNo("EA-002")
                 .build();
-        when(enterpriseAdmissionService.listCertificates(eq(1), eq(2), eq(5)))
+        when(enterpriseQualificationService.listCertificates(eq(1), eq(2), eq(5)))
                 .thenReturn(new PageImpl<>(List.of(admission)));
 
         mockMvc.perform(get("/admin/enterprise-admission")

@@ -1,11 +1,11 @@
 package com.oaiss.chain.controller;
 
-import com.oaiss.chain.entity.EnterpriseAdmission;
+import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.entity.ReviewerQualification;
 import com.oaiss.chain.repository.AccountPermissionListRepository;
 import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtTokenProvider;
-import com.oaiss.chain.service.EnterpriseAdmissionService;
+import com.oaiss.chain.service.EnterpriseQualificationService;
 import com.oaiss.chain.service.ReviewerQualificationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -38,7 +38,7 @@ class AdminControllerAdmissionTest {
     private MockMvc mockMvc;
 
     @MockBean
-    private EnterpriseAdmissionService enterpriseAdmissionService;
+    private EnterpriseQualificationService enterpriseQualificationService;
 
     @MockBean
     private com.oaiss.chain.service.CreditScoreService creditScoreService;
@@ -70,12 +70,12 @@ class AdminControllerAdmissionTest {
     @MockBean
     private com.oaiss.chain.service.QuotaAllocationService quotaAllocationService;
 
-    private EnterpriseAdmission testAdmission;
+    private EnterpriseQualification testAdmission;
     private ReviewerQualification testQualification;
 
     @BeforeEach
     void setUp() {
-        testAdmission = EnterpriseAdmission.builder()
+        testAdmission = EnterpriseQualification.builder()
                 .enterpriseId(1L)
                 .certificateNo("EA-20260515-123456")
                 .issuedDate(LocalDate.now())
@@ -97,14 +97,14 @@ class AdminControllerAdmissionTest {
     @Test
     @DisplayName("签发准入证书-管理员成功签发")
     void testIssueAdmission_asAdmin_returns200() throws Exception {
-        when(enterpriseAdmissionService.issueCertificate(1L)).thenReturn(testAdmission);
+        when(enterpriseQualificationService.issueCertificate(1L)).thenReturn(testAdmission);
 
         mockMvc.perform(post("/admin/enterprise-admission/1/issue"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.certificateNo").value("EA-20260515-123456"));
 
-        verify(enterpriseAdmissionService).issueCertificate(1L);
+        verify(enterpriseQualificationService).issueCertificate(1L);
     }
 
     @Test
@@ -123,11 +123,11 @@ class AdminControllerAdmissionTest {
     @Test
     @DisplayName("吊销准入证书-管理员成功吊销")
     void testRevokeAdmission_asAdmin_returns200() throws Exception {
-        doNothing().when(enterpriseAdmissionService).revokeCertificate(1L, null);
+        doNothing().when(enterpriseQualificationService).revokeCertificate(1L, null);
 
         mockMvc.perform(delete("/admin/enterprise-admission/1"))
                 .andExpect(status().isOk());
 
-        verify(enterpriseAdmissionService).revokeCertificate(1L, null);
+        verify(enterpriseQualificationService).revokeCertificate(1L, null);
     }
 }

@@ -23,7 +23,7 @@ class EntityCoverageTest {
                 CarbonNeutralProject.class, AuctionOrder.class, Transaction.class,
                 MatchingResult.class, CreditScore.class, CreditEvent.class,
                 EmissionRating.class, CarbonCoinAccount.class, CarbonCoinTransaction.class,
-                RsaKeyPair.class, EnterpriseAdmission.class, ReviewerQualification.class,
+                RsaKeyPair.class, EnterpriseQualification.class, ReviewerQualification.class,
                 ThirdPartyOrg.class, OperationLog.class, BaseEntity.class
         );
     }
@@ -132,13 +132,24 @@ class EntityCoverageTest {
     }
 
     @Test
-    void enterpriseAdmissionEntity_fields() {
-        EnterpriseAdmission ea = new EnterpriseAdmission();
-        ea.setId(1L);
-        ea.setEnterpriseId(1L);
-        ea.setStatus(1);
-        assertEquals(1L, ea.getEnterpriseId());
-        assertEquals(1, ea.getStatus());
+    void enterpriseQualificationEntity_fields() {
+        EnterpriseQualification eq = new EnterpriseQualification();
+        eq.setId(1L);
+        eq.setEnterpriseId(1L);
+        eq.setStatus(1);
+        assertEquals(1L, eq.getEnterpriseId());
+        assertEquals(1, eq.getStatus());
+    }
+
+    /**
+     * {@code certificate} 表已在 Phase 17 的 V1 中删除（D-17-04），实体与 Repository
+     * 随 D-18-03 一并删除。这里用 {@code Class.forName} 锁死「已删除」这一事实——
+     * 比「清单里没有它」更强：任何人把文件加回来都会让本测试变红。
+     */
+    @Test
+    void certificateEntity_isGone() {
+        assertThrows(ClassNotFoundException.class,
+                () -> Class.forName("com.oaiss.chain.entity.Certificate"));
     }
 
     @Test

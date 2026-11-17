@@ -3,7 +3,7 @@ package com.oaiss.chain.controller;
 import com.oaiss.chain.dto.EnterpriseSearchResponse;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
-import com.oaiss.chain.service.EnterpriseAdmissionService;
+import com.oaiss.chain.service.EnterpriseQualificationService;
 import com.oaiss.chain.service.EnterpriseService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -53,7 +53,7 @@ class EnterpriseSearchTest {
     private EnterpriseService enterpriseService;
 
     @MockBean
-    private EnterpriseAdmissionService enterpriseAdmissionService;
+    private EnterpriseQualificationService enterpriseQualificationService;
 
     @MockBean
     private JwtTokenProvider jwtTokenProvider;

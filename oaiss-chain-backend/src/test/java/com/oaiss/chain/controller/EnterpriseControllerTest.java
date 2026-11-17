@@ -1,10 +1,10 @@
 package com.oaiss.chain.controller;
 
 import com.oaiss.chain.entity.Enterprise;
-import com.oaiss.chain.entity.EnterpriseAdmission;
+import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
-import com.oaiss.chain.service.EnterpriseAdmissionService;
+import com.oaiss.chain.service.EnterpriseQualificationService;
 import com.oaiss.chain.service.EnterpriseService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -40,7 +40,7 @@ class EnterpriseControllerTest {
     private EnterpriseService enterpriseService;
 
     @MockBean
-    private EnterpriseAdmissionService enterpriseAdmissionService;
+    private EnterpriseQualificationService enterpriseQualificationService;
 
     @MockBean
     private JwtTokenProvider jwtTokenProvider;
@@ -82,11 +82,11 @@ class EnterpriseControllerTest {
     @DisplayName("GET /enterprise/admission/my should return admissions")
     void getMyAdmission_shouldReturnAdmissions() throws Exception {
         setAuthentication();
-        EnterpriseAdmission admission = EnterpriseAdmission.builder()
+        EnterpriseQualification admission = EnterpriseQualification.builder()
                 .enterpriseId(88L)
                 .certificateNo("EA-001")
                 .build();
-        when(enterpriseAdmissionService.getMyCertificate(88L)).thenReturn(List.of(admission));
+        when(enterpriseQualificationService.getMyCertificate(88L)).thenReturn(List.of(admission));
 
         mockMvc.perform(get("/enterprise/admission/my")
                         .principal(() -> "enterprise"))

@@ -2,9 +2,9 @@ package com.oaiss.chain.service;
 
 import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.entity.Enterprise;
-import com.oaiss.chain.entity.EnterpriseAdmission;
+import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.exception.BusinessException;
-import com.oaiss.chain.repository.EnterpriseAdmissionRepository;
+import com.oaiss.chain.repository.EnterpriseQualificationRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -28,22 +28,22 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 /**
- * EnterpriseAdmissionService 单元测试
+ * EnterpriseQualificationService 单元测试
  */
 @ExtendWith(MockitoExtension.class)
-class EnterpriseAdmissionServiceTest {
+class EnterpriseQualificationServiceTest {
 
     @Mock
-    private EnterpriseAdmissionRepository enterpriseAdmissionRepository;
+    private EnterpriseQualificationRepository enterpriseQualificationRepository;
 
     @Mock
     private EnterpriseRepository enterpriseRepository;
 
     @InjectMocks
-    private EnterpriseAdmissionService enterpriseAdmissionService;
+    private EnterpriseQualificationService enterpriseQualificationService;
 
     private Enterprise testEnterprise;
-    private EnterpriseAdmission testAdmission;
+    private EnterpriseQualification testAdmission;
 
     @BeforeEach
     void setUp() {
@@ -54,7 +54,7 @@ class EnterpriseAdmissionServiceTest {
                 .build();
         testEnterprise.setId(1L);
 
-        testAdmission = EnterpriseAdmission.builder()
+        testAdmission = EnterpriseQualification.builder()
                 .enterpriseId(1L)
                 .certificateNo("EA-20260515-123456")
                 .issuedDate(LocalDate.now())
@@ -67,12 +67,12 @@ class EnterpriseAdmissionServiceTest {
     @DisplayName("签发准入证书-成功")
     void testIssueCertificate_success() {
         when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
                 .thenReturn(Optional.empty());
-        when(enterpriseAdmissionRepository.existsByCertificateNoAndDeletedFalse(anyString())).thenReturn(false);
-        when(enterpriseAdmissionRepository.save(any(EnterpriseAdmission.class))).thenReturn(testAdmission);
+        when(enterpriseQualificationRepository.existsByCertificateNoAndDeletedFalse(anyString())).thenReturn(false);
+        when(enterpriseQualificationRepository.save(any(EnterpriseQualification.class))).thenReturn(testAdmission);
 
-        EnterpriseAdmission result = enterpriseAdmissionService.issueCertificate(1L);
+        EnterpriseQualification result = enterpriseQualificationService.issueCertificate(1L);
 
         assertNotNull(result);
         assertEquals(1L, result.getEnterpriseId());
@@ -82,22 +82,22 @@ class EnterpriseAdmissionServiceTest {
         assertEquals(LocalDate.now(), result.getIssuedDate());
 
         verify(enterpriseRepository).findById(1L);
-        verify(enterpriseAdmissionRepository).findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1);
-        verify(enterpriseAdmissionRepository).save(any(EnterpriseAdmission.class));
+        verify(enterpriseQualificationRepository).findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1);
+        verify(enterpriseQualificationRepository).save(any(EnterpriseQualification.class));
     }
 
     @Test
     @DisplayName("签发准入证书-已有有效证书时拒绝重复签发")
     void testIssueCertificate_duplicateActive_throwsException() {
         when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
                 .thenReturn(Optional.of(testAdmission));
 
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> enterpriseAdmissionService.issueCertificate(1L));
+                () -> enterpriseQualificationService.issueCertificate(1L));
         assertEquals(ErrorCode.PARAM_ERROR, ex.getCode());
 
-        verify(enterpriseAdmissionRepository, never()).save(any());
+        verify(enterpriseQualificationRepository, never()).save(any());
     }
 
     @Test
@@ -106,36 +106,36 @@ class EnterpriseAdmissionServiceTest {
         when(enterpriseRepository.findById(999L)).thenReturn(Optional.empty());
 
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> enterpriseAdmissionService.issueCertificate(999L));
+                () -> enterpriseQualificationService.issueCertificate(999L));
         assertEquals(ErrorCode.RESOURCE_NOT_FOUND, ex.getCode());
 
-        verify(enterpriseAdmissionRepository, never()).save(any());
+        verify(enterpriseQualificationRepository, never()).save(any());
     }
 
     @Test
     @DisplayName("吊销准入证书-成功")
     void testRevokeCertificate_success() {
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.of(testAdmission));
-        when(enterpriseAdmissionRepository.save(any(EnterpriseAdmission.class))).thenReturn(testAdmission);
+        when(enterpriseQualificationRepository.save(any(EnterpriseQualification.class))).thenReturn(testAdmission);
 
-        enterpriseAdmissionService.revokeCertificate(1L);
+        enterpriseQualificationService.revokeCertificate(1L);
 
         assertEquals(2, testAdmission.getStatus());
-        verify(enterpriseAdmissionRepository).save(testAdmission);
+        verify(enterpriseQualificationRepository).save(testAdmission);
     }
 
     @Test
     @DisplayName("签发准入证书-必须写入有效期，否则「有效期」永远没有意义")
     void testIssueCertificate_setsExpiryDate() {
         when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
                 .thenReturn(Optional.empty());
-        when(enterpriseAdmissionRepository.existsByCertificateNoAndDeletedFalse(anyString())).thenReturn(false);
-        when(enterpriseAdmissionRepository.save(any(EnterpriseAdmission.class)))
+        when(enterpriseQualificationRepository.existsByCertificateNoAndDeletedFalse(anyString())).thenReturn(false);
+        when(enterpriseQualificationRepository.save(any(EnterpriseQualification.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        EnterpriseAdmission result = enterpriseAdmissionService.issueCertificate(1L);
+        EnterpriseQualification result = enterpriseQualificationService.issueCertificate(1L);
 
         assertNotNull(result.getExpiryDate(),
                 "签发时必须写有效期：该列此前恒为 NULL，导致到期语义形同虚设");
@@ -146,12 +146,12 @@ class EnterpriseAdmissionServiceTest {
     @Test
     @DisplayName("吊销准入证书-写入吊销时间与原因（审计留痕）")
     void testRevokeCertificate_recordsRevocationAuditFields() {
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.of(testAdmission));
-        when(enterpriseAdmissionRepository.save(any(EnterpriseAdmission.class))).thenReturn(testAdmission);
+        when(enterpriseQualificationRepository.save(any(EnterpriseQualification.class))).thenReturn(testAdmission);
 
         LocalDateTime before = LocalDateTime.now().minusSeconds(1);
-        enterpriseAdmissionService.revokeCertificate(1L, "连续三期报告数据不合规");
+        enterpriseQualificationService.revokeCertificate(1L, "连续三期报告数据不合规");
 
         assertEquals(2, testAdmission.getStatus());
         assertEquals("连续三期报告数据不合规", testAdmission.getRevokeReason());
@@ -162,12 +162,12 @@ class EnterpriseAdmissionServiceTest {
     @Test
     @DisplayName("吊销准入证书-原因超长时截断到列宽，不因超长而失败")
     void testRevokeCertificate_truncatesOverlongReason() {
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.of(testAdmission));
-        when(enterpriseAdmissionRepository.save(any(EnterpriseAdmission.class))).thenReturn(testAdmission);
+        when(enterpriseQualificationRepository.save(any(EnterpriseQualification.class))).thenReturn(testAdmission);
 
         String tooLong = "违".repeat(500);
-        enterpriseAdmissionService.revokeCertificate(1L, tooLong);
+        enterpriseQualificationService.revokeCertificate(1L, tooLong);
 
         assertEquals(2, testAdmission.getStatus());
         assertNotNull(testAdmission.getRevokeReason());
@@ -177,11 +177,11 @@ class EnterpriseAdmissionServiceTest {
     @Test
     @DisplayName("吊销准入证书-未填原因时仍可吊销（原因可选）")
     void testRevokeCertificate_withoutReason_succeeds() {
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.of(testAdmission));
-        when(enterpriseAdmissionRepository.save(any(EnterpriseAdmission.class))).thenReturn(testAdmission);
+        when(enterpriseQualificationRepository.save(any(EnterpriseQualification.class))).thenReturn(testAdmission);
 
-        enterpriseAdmissionService.revokeCertificate(1L);
+        enterpriseQualificationService.revokeCertificate(1L);
 
         assertEquals(2, testAdmission.getStatus());
         assertNotNull(testAdmission.getRevokedAt());
@@ -190,106 +190,106 @@ class EnterpriseAdmissionServiceTest {
     @Test
     @DisplayName("吊销准入证书-无有效证书时抛出异常")
     void testRevokeCertificate_noActiveCert_throwsException() {
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(1L, 1))
                 .thenReturn(Optional.empty());
 
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> enterpriseAdmissionService.revokeCertificate(1L));
+                () -> enterpriseQualificationService.revokeCertificate(1L));
         assertEquals(ErrorCode.RESOURCE_NOT_FOUND, ex.getCode());
 
-        verify(enterpriseAdmissionRepository, never()).save(any());
+        verify(enterpriseQualificationRepository, never()).save(any());
     }
 
     @Test
     @DisplayName("查询证书列表-带状态筛选")
     void testListCertificates_withStatusFilter() {
-        Page<EnterpriseAdmission> page = new PageImpl<>(List.of(testAdmission));
-        when(enterpriseAdmissionRepository.findByStatusAndDeletedFalse(eq(1), any(Pageable.class)))
+        Page<EnterpriseQualification> page = new PageImpl<>(List.of(testAdmission));
+        when(enterpriseQualificationRepository.findByStatusAndDeletedFalse(eq(1), any(Pageable.class)))
                 .thenReturn(page);
 
-        Page<EnterpriseAdmission> result = enterpriseAdmissionService.listCertificates(1, 1, 10);
+        Page<EnterpriseQualification> result = enterpriseQualificationService.listCertificates(1, 1, 10);
 
         assertNotNull(result);
         assertEquals(1, result.getTotalElements());
-        verify(enterpriseAdmissionRepository).findByStatusAndDeletedFalse(eq(1), any(Pageable.class));
-        verify(enterpriseAdmissionRepository, never()).findByDeletedFalse(any());
+        verify(enterpriseQualificationRepository).findByStatusAndDeletedFalse(eq(1), any(Pageable.class));
+        verify(enterpriseQualificationRepository, never()).findByDeletedFalse(any());
     }
 
     @Test
     @DisplayName("查询证书列表-不带状态筛选")
     void testListCertificates_withoutStatusFilter() {
-        Page<EnterpriseAdmission> page = new PageImpl<>(List.of(testAdmission));
-        when(enterpriseAdmissionRepository.findByDeletedFalse(any(Pageable.class)))
+        Page<EnterpriseQualification> page = new PageImpl<>(List.of(testAdmission));
+        when(enterpriseQualificationRepository.findByDeletedFalse(any(Pageable.class)))
                 .thenReturn(page);
 
-        Page<EnterpriseAdmission> result = enterpriseAdmissionService.listCertificates(null, 1, 10);
+        Page<EnterpriseQualification> result = enterpriseQualificationService.listCertificates(null, 1, 10);
 
         assertNotNull(result);
         assertEquals(1, result.getTotalElements());
-        verify(enterpriseAdmissionRepository).findByDeletedFalse(any(Pageable.class));
-        verify(enterpriseAdmissionRepository, never()).findByStatusAndDeletedFalse(any(), any());
+        verify(enterpriseQualificationRepository).findByDeletedFalse(any(Pageable.class));
+        verify(enterpriseQualificationRepository, never()).findByStatusAndDeletedFalse(any(), any());
     }
 
     @Test
     @DisplayName("查询证书列表-page为null时默认为1")
     void testListCertificates_nullPage_defaultsToOne() {
-        Page<EnterpriseAdmission> page = new PageImpl<>(List.of(testAdmission));
-        when(enterpriseAdmissionRepository.findByDeletedFalse(any(Pageable.class)))
+        Page<EnterpriseQualification> page = new PageImpl<>(List.of(testAdmission));
+        when(enterpriseQualificationRepository.findByDeletedFalse(any(Pageable.class)))
                 .thenReturn(page);
 
-        Page<EnterpriseAdmission> result = enterpriseAdmissionService.listCertificates(null, null, 10);
+        Page<EnterpriseQualification> result = enterpriseQualificationService.listCertificates(null, null, 10);
 
         assertNotNull(result);
-        verify(enterpriseAdmissionRepository).findByDeletedFalse(any(Pageable.class));
+        verify(enterpriseQualificationRepository).findByDeletedFalse(any(Pageable.class));
     }
 
     @Test
     @DisplayName("查询证书列表-size为null时默认为10")
     void testListCertificates_nullSize_defaultsToTen() {
-        Page<EnterpriseAdmission> page = new PageImpl<>(List.of(testAdmission));
-        when(enterpriseAdmissionRepository.findByDeletedFalse(any(Pageable.class)))
+        Page<EnterpriseQualification> page = new PageImpl<>(List.of(testAdmission));
+        when(enterpriseQualificationRepository.findByDeletedFalse(any(Pageable.class)))
                 .thenReturn(page);
 
-        Page<EnterpriseAdmission> result = enterpriseAdmissionService.listCertificates(null, 1, null);
+        Page<EnterpriseQualification> result = enterpriseQualificationService.listCertificates(null, 1, null);
 
         assertNotNull(result);
-        verify(enterpriseAdmissionRepository).findByDeletedFalse(any(Pageable.class));
+        verify(enterpriseQualificationRepository).findByDeletedFalse(any(Pageable.class));
     }
 
     @Test
     @DisplayName("签发准入证书-证书编号冲突时重试成功")
     void testIssueCertificate_certNoCollision_retriesSuccessfully() {
         when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
                 .thenReturn(Optional.empty());
         // First call returns true (collision), second call returns false (no collision)
-        when(enterpriseAdmissionRepository.existsByCertificateNoAndDeletedFalse(anyString()))
+        when(enterpriseQualificationRepository.existsByCertificateNoAndDeletedFalse(anyString()))
                 .thenReturn(true)
                 .thenReturn(false);
-        when(enterpriseAdmissionRepository.save(any(EnterpriseAdmission.class))).thenReturn(testAdmission);
+        when(enterpriseQualificationRepository.save(any(EnterpriseQualification.class))).thenReturn(testAdmission);
 
-        EnterpriseAdmission result = enterpriseAdmissionService.issueCertificate(1L);
+        EnterpriseQualification result = enterpriseQualificationService.issueCertificate(1L);
 
         assertNotNull(result);
-        verify(enterpriseAdmissionRepository, times(2)).existsByCertificateNoAndDeletedFalse(anyString());
+        verify(enterpriseQualificationRepository, times(2)).existsByCertificateNoAndDeletedFalse(anyString());
     }
 
     @Test
     @DisplayName("签发准入证书-证书编号多次冲突后抛出异常")
     void testIssueCertificate_certNoCollisionMaxRetries_throwsException() {
         when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
-        when(enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
                 .thenReturn(Optional.empty());
         // All 3 attempts collide
-        when(enterpriseAdmissionRepository.existsByCertificateNoAndDeletedFalse(anyString()))
+        when(enterpriseQualificationRepository.existsByCertificateNoAndDeletedFalse(anyString()))
                 .thenReturn(true);
 
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> enterpriseAdmissionService.issueCertificate(1L));
+                () -> enterpriseQualificationService.issueCertificate(1L));
         assertEquals(ErrorCode.SYSTEM_ERROR, ex.getCode());
 
-        verify(enterpriseAdmissionRepository, times(3)).existsByCertificateNoAndDeletedFalse(anyString());
-        verify(enterpriseAdmissionRepository, never()).save(any());
+        verify(enterpriseQualificationRepository, times(3)).existsByCertificateNoAndDeletedFalse(anyString());
+        verify(enterpriseQualificationRepository, never()).save(any());
     }
 
     // ==================== Additional branch coverage tests ====================
@@ -297,36 +297,36 @@ class EnterpriseAdmissionServiceTest {
     @Test
     @DisplayName("查询证书列表-page小于1时默认为1")
     void testListCertificates_zeroPage() {
-        Page<EnterpriseAdmission> page = new PageImpl<>(List.of(testAdmission));
-        when(enterpriseAdmissionRepository.findByDeletedFalse(any(Pageable.class)))
+        Page<EnterpriseQualification> page = new PageImpl<>(List.of(testAdmission));
+        when(enterpriseQualificationRepository.findByDeletedFalse(any(Pageable.class)))
                 .thenReturn(page);
 
-        Page<EnterpriseAdmission> result = enterpriseAdmissionService.listCertificates(null, 0, 10);
+        Page<EnterpriseQualification> result = enterpriseQualificationService.listCertificates(null, 0, 10);
 
         assertNotNull(result);
-        verify(enterpriseAdmissionRepository).findByDeletedFalse(any(Pageable.class));
+        verify(enterpriseQualificationRepository).findByDeletedFalse(any(Pageable.class));
     }
 
     @Test
     @DisplayName("查询证书列表-size小于1时默认为10")
     void testListCertificates_zeroSize() {
-        Page<EnterpriseAdmission> page = new PageImpl<>(List.of(testAdmission));
-        when(enterpriseAdmissionRepository.findByDeletedFalse(any(Pageable.class)))
+        Page<EnterpriseQualification> page = new PageImpl<>(List.of(testAdmission));
+        when(enterpriseQualificationRepository.findByDeletedFalse(any(Pageable.class)))
                 .thenReturn(page);
 
-        Page<EnterpriseAdmission> result = enterpriseAdmissionService.listCertificates(null, 1, 0);
+        Page<EnterpriseQualification> result = enterpriseQualificationService.listCertificates(null, 1, 0);
 
         assertNotNull(result);
-        verify(enterpriseAdmissionRepository).findByDeletedFalse(any(Pageable.class));
+        verify(enterpriseQualificationRepository).findByDeletedFalse(any(Pageable.class));
     }
 
     @Test
     @DisplayName("查询企业准入证书-成功")
     void testGetMyCertificate_success() {
-        when(enterpriseAdmissionRepository.findByEnterpriseIdAndDeletedFalseOrderByCreatedAtDesc(1L))
+        when(enterpriseQualificationRepository.findByEnterpriseIdAndDeletedFalseOrderByCreatedAtDesc(1L))
                 .thenReturn(List.of(testAdmission));
 
-        List<EnterpriseAdmission> result = enterpriseAdmissionService.getMyCertificate(1L);
+        List<EnterpriseQualification> result = enterpriseQualificationService.getMyCertificate(1L);
 
         assertNotNull(result);
         assertEquals(1, result.size());
@@ -336,10 +336,10 @@ class EnterpriseAdmissionServiceTest {
     @Test
     @DisplayName("查询企业准入证书-无证书时返回空列表")
     void testGetMyCertificate_empty() {
-        when(enterpriseAdmissionRepository.findByEnterpriseIdAndDeletedFalseOrderByCreatedAtDesc(999L))
+        when(enterpriseQualificationRepository.findByEnterpriseIdAndDeletedFalseOrderByCreatedAtDesc(999L))
                 .thenReturn(List.of());
 
-        List<EnterpriseAdmission> result = enterpriseAdmissionService.getMyCertificate(999L);
+        List<EnterpriseQualification> result = enterpriseQualificationService.getMyCertificate(999L);
 
         assertNotNull(result);
         assertTrue(result.isEmpty());

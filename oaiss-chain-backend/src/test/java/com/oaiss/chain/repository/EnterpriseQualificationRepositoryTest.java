@@ -1,6 +1,6 @@
 package com.oaiss.chain.repository;
 
-import com.oaiss.chain.entity.EnterpriseAdmission;
+import com.oaiss.chain.entity.EnterpriseQualification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -20,17 +20,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @DataJpaTest
 @ActiveProfiles("test")
-class EnterpriseAdmissionRepositoryTest {
+class EnterpriseQualificationRepositoryTest {
 
     @Autowired
     private TestEntityManager entityManager;
 
     @Autowired
-    private EnterpriseAdmissionRepository repository;
+    private EnterpriseQualificationRepository repository;
 
-    private EnterpriseAdmission admission1;
-    private EnterpriseAdmission admission2;
-    private EnterpriseAdmission deletedAdmission;
+    private EnterpriseQualification admission1;
+    private EnterpriseQualification admission2;
+    private EnterpriseQualification deletedAdmission;
 
     @BeforeEach
     void setUp() {
@@ -45,8 +45,8 @@ class EnterpriseAdmissionRepositoryTest {
         entityManager.flush();
     }
 
-    private EnterpriseAdmission createAdmission(Long enterpriseId, String certificateNo, Integer status) {
-        EnterpriseAdmission admission = EnterpriseAdmission.builder()
+    private EnterpriseQualification createAdmission(Long enterpriseId, String certificateNo, Integer status) {
+        EnterpriseQualification admission = EnterpriseQualification.builder()
                 .enterpriseId(enterpriseId)
                 .certificateNo(certificateNo)
                 .issuedDate(LocalDate.now())
@@ -61,14 +61,14 @@ class EnterpriseAdmissionRepositoryTest {
     @Test
     @DisplayName("findByEnterpriseIdAndDeletedFalse should return enterprise admissions")
     void findByEnterpriseIdAndDeletedFalse_shouldReturnAdmissions() {
-        List<EnterpriseAdmission> result = repository.findByEnterpriseIdAndDeletedFalse(1L);
+        List<EnterpriseQualification> result = repository.findByEnterpriseIdAndDeletedFalse(1L);
         assertThat(result).hasSize(2);
     }
 
     @Test
     @DisplayName("findFirstByEnterpriseIdAndStatusAndDeletedFalse should return first match")
     void findFirstByEnterpriseIdAndStatus_shouldReturnFirstMatch() {
-        Optional<EnterpriseAdmission> result = repository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1);
+        Optional<EnterpriseQualification> result = repository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1);
         assertThat(result).isPresent();
         assertThat(result.get().getStatus()).isEqualTo(1);
     }
@@ -76,14 +76,14 @@ class EnterpriseAdmissionRepositoryTest {
     @Test
     @DisplayName("findByDeletedFalse should return all undeleted")
     void findByDeletedFalse_shouldReturnAllUndeleted() {
-        Page<EnterpriseAdmission> result = repository.findByDeletedFalse(PageRequest.of(0, 10));
+        Page<EnterpriseQualification> result = repository.findByDeletedFalse(PageRequest.of(0, 10));
         assertThat(result.getContent()).hasSize(2);
     }
 
     @Test
     @DisplayName("findByStatusAndDeletedFalse should filter by status")
     void findByStatusAndDeletedFalse_shouldFilterByStatus() {
-        Page<EnterpriseAdmission> result = repository.findByStatusAndDeletedFalse(2, PageRequest.of(0, 10));
+        Page<EnterpriseQualification> result = repository.findByStatusAndDeletedFalse(2, PageRequest.of(0, 10));
         assertThat(result.getContent()).hasSize(1);
         assertThat(result.getContent().get(0).getStatus()).isEqualTo(2);
     }
