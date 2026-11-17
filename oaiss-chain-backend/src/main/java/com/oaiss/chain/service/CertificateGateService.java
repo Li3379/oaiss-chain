@@ -1,12 +1,12 @@
 package com.oaiss.chain.service;
 
 import com.oaiss.chain.constant.ErrorCode;
-import com.oaiss.chain.entity.EnterpriseAdmission;
+import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.entity.Reviewer;
 import com.oaiss.chain.entity.ReviewerQualification;
 import com.oaiss.chain.enums.QualificationStatusEnum;
 import com.oaiss.chain.exception.BusinessException;
-import com.oaiss.chain.repository.EnterpriseAdmissionRepository;
+import com.oaiss.chain.repository.EnterpriseQualificationRepository;
 import com.oaiss.chain.repository.ReviewerQualificationRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -20,7 +20,7 @@ import java.time.LocalDate;
  *
  * <h2>为什么需要这一层</h2>
  * 改造前，管理员在证书管理页点「吊销」只会把 {@code status} 置 2，而全仓
- * 没有任何业务服务读取该字段（{@code EnterpriseAdmissionRepository} 仅存活在
+ * 没有任何业务服务读取该字段（{@code EnterpriseQualificationRepository} 仅存活在
  * 签发/吊销 Service 内部）。结果是吊销成了孤岛写入：企业照常登录、挂单、成交、
  * 提交报告，审核员照常审核；同时 UI 与文档却宣称「没有准入证书就不能交易」。
  *
@@ -44,7 +44,7 @@ import java.time.LocalDate;
 @RequiredArgsConstructor
 public class CertificateGateService {
 
-    private final EnterpriseAdmissionRepository enterpriseAdmissionRepository;
+    private final EnterpriseQualificationRepository enterpriseQualificationRepository;
     private final ReviewerQualificationRepository reviewerQualificationRepository;
     private final com.oaiss.chain.repository.ReviewerRepository reviewerRepository;
     private final com.oaiss.chain.repository.EnterpriseRepository enterpriseRepository;
@@ -57,7 +57,7 @@ public class CertificateGateService {
         if (enterpriseId == null) {
             return false;
         }
-        return enterpriseAdmissionRepository
+        return enterpriseQualificationRepository
                 .findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(
                         enterpriseId, QualificationStatusEnum.ACTIVE.getCode())
                 .map(this::notExpired)
@@ -141,7 +141,7 @@ public class CertificateGateService {
         assertEnterpriseAdmitted(enterpriseId);
     }
 
-    private boolean notExpired(EnterpriseAdmission admission) {
+    private boolean notExpired(EnterpriseQualification admission) {
         LocalDate expiry = admission.getExpiryDate();
         return expiry == null || !expiry.isBefore(LocalDate.now());
     }

@@ -4,7 +4,7 @@ import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.constant.ErrorMessage;
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.entity.AccountPermissionList;
-import com.oaiss.chain.entity.EnterpriseAdmission;
+import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.entity.ReviewerQualification;
 import com.oaiss.chain.entity.User;
 import com.oaiss.chain.exception.BusinessException;
@@ -15,7 +15,7 @@ import com.oaiss.chain.service.AdminUserService;
 import com.oaiss.chain.dto.CreditScoreResponse;
 import com.oaiss.chain.service.CreditScoreService;
 import com.oaiss.chain.service.ChainReconciliationService;
-import com.oaiss.chain.service.EnterpriseAdmissionService;
+import com.oaiss.chain.service.EnterpriseQualificationService;
 import com.oaiss.chain.service.ReviewerQualificationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -54,7 +54,7 @@ public class AdminController {
 
     private final UserRepository userRepository;
     private final AccountPermissionListRepository permissionRepository;
-    private final EnterpriseAdmissionService enterpriseAdmissionService;
+    private final EnterpriseQualificationService enterpriseQualificationService;
     private final ReviewerQualificationService reviewerQualificationService;
     private final AdminUserService adminUserService;
     private final CreditScoreService creditScoreService;
@@ -316,10 +316,10 @@ public class AdminController {
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "企业不存在"),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "已有有效证书")
     })
-    public ApiResponse<EnterpriseAdmission> issueAdmission(
+    public ApiResponse<EnterpriseQualification> issueAdmission(
             @Parameter(description = "企业ID", required = true, example = "1")
             @PathVariable Long enterpriseId) {
-        EnterpriseAdmission admission = enterpriseAdmissionService.issueCertificate(enterpriseId);
+        EnterpriseQualification admission = enterpriseQualificationService.issueCertificate(enterpriseId);
         return ApiResponse.success(admission);
     }
 
@@ -346,7 +346,7 @@ public class AdminController {
             @PathVariable Long enterpriseId,
             @Parameter(description = "吊销原因（可选，二次确认框可填写，最长200字）", example = "连续三期报告数据不合规")
             @RequestParam(required = false) String reason) {
-        enterpriseAdmissionService.revokeCertificate(enterpriseId, reason);
+        enterpriseQualificationService.revokeCertificate(enterpriseId, reason);
         return ApiResponse.success();
     }
 
@@ -367,14 +367,14 @@ public class AdminController {
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "查询成功"),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "无权限")
     })
-    public ApiResponse<Page<EnterpriseAdmission>> listAdmissions(
+    public ApiResponse<Page<EnterpriseQualification>> listAdmissions(
             @Parameter(description = "状态筛选 (1-有效, 2-已吊销)", example = "1")
             @RequestParam(required = false) Integer status,
             @Parameter(description = "页码，从1开始", example = "1")
             @RequestParam(defaultValue = "1") Integer page,
             @Parameter(description = "每页数量", example = "10")
             @RequestParam(defaultValue = "10") Integer size) {
-        Page<EnterpriseAdmission> admissions = enterpriseAdmissionService.listCertificates(status, page, size);
+        Page<EnterpriseQualification> admissions = enterpriseQualificationService.listCertificates(status, page, size);
         return ApiResponse.success(admissions);
     }
 

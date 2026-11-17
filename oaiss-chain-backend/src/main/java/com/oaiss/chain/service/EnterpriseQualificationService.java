@@ -2,10 +2,10 @@ package com.oaiss.chain.service;
 
 import com.oaiss.chain.annotation.DistributedLock;
 import com.oaiss.chain.constant.ErrorCode;
-import com.oaiss.chain.entity.EnterpriseAdmission;
+import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.enums.QualificationStatusEnum;
 import com.oaiss.chain.exception.BusinessException;
-import com.oaiss.chain.repository.EnterpriseAdmissionRepository;
+import com.oaiss.chain.repository.EnterpriseQualificationRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,16 +23,20 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 /**
- * 企业准入证书 Service
+ * 企业资格档案 Service（原 EnterpriseAdmissionService，Phase 17 改名）
+ *
+ * <p>公开方法名一律沿用 rename 之前的名字（{@code issueCertificate} /
+ * {@code revokeCertificate} / {@code getMyCertificate} / {@code listCertificates}）——
+ * 它们表达业务语义，与表名无关；改名会波及 controller 与测试却无收益。</p>
  *
  * @author OAISS Team
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class EnterpriseAdmissionService {
+public class EnterpriseQualificationService {
 
-    private final EnterpriseAdmissionRepository enterpriseAdmissionRepository;
+    private final EnterpriseQualificationRepository enterpriseQualificationRepository;
     private final EnterpriseRepository enterpriseRepository;
 
     private static final int MAX_CERT_NO_RETRIES = 3;
@@ -47,17 +51,17 @@ public class EnterpriseAdmissionService {
      * 签发准入证书
      *
      * @param enterpriseId 企业ID
-     * @return 签发的准入证书
+     * @return 签发的资格档案
      */
     @DistributedLock(key = "'cert:enterprise:' + #enterpriseId")
     @Transactional
-    public EnterpriseAdmission issueCertificate(Long enterpriseId) {
+    public EnterpriseQualification issueCertificate(Long enterpriseId) {
         // 1. Verify enterprise exists
         enterpriseRepository.findById(enterpriseId)
                 .orElseThrow(() -> BusinessException.notFound("error.enterprise.notFound"));
 
         // 2. Check duplicate ACTIVE (D-07)
-        enterpriseAdmissionRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(enterpriseId, QualificationStatusEnum.ACTIVE.getCode())
+        enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(enterpriseId, QualificationStatusEnum.ACTIVE.getCode())
                 .ifPresent(existing -> {
                     throw BusinessException.of(ErrorCode.PARAM_ERROR, "error.admission.alreadyActive");
                 });
@@ -66,7 +70,7 @@ public class EnterpriseAdmissionService {
         String certNo = generateUniqueCertificateNo();
 
         // 4. Build and save
-        EnterpriseAdmission admission = EnterpriseAdmission.builder()
+        EnterpriseQualification qualification = EnterpriseQualification.builder()
                 .enterpriseId(enterpriseId)
                 .certificateNo(certNo)
                 .issuedDate(LocalDate.now())
@@ -75,9 +79,9 @@ public class EnterpriseAdmissionService {
                 .expiryDate(LocalDate.now().plusYears(CERT_VALID_YEARS))
                 .status(QualificationStatusEnum.ACTIVE.getCode())
                 .build();
-        admission = enterpriseAdmissionRepository.save(admission);
+        qualification = enterpriseQualificationRepository.save(qualification);
         log.info("Enterprise admission issued: {} for enterprise {}", certNo, enterpriseId);
-        return admission;
+        return qualification;
     }
 
     /**
@@ -103,16 +107,16 @@ public class EnterpriseAdmissionService {
     @Transactional
     public void revokeCertificate(Long enterpriseId, String reason) {
         // Find ACTIVE certificate (D-08)
-        EnterpriseAdmission admission = enterpriseAdmissionRepository
+        EnterpriseQualification qualification = enterpriseQualificationRepository
                 .findFirstByEnterpriseIdAndStatusAndDeletedFalseOrderByCreatedAtDesc(
                         enterpriseId, QualificationStatusEnum.ACTIVE.getCode())
                 .orElseThrow(() -> BusinessException.notFound("error.admission.notFound"));
 
-        admission.setStatus(QualificationStatusEnum.REVOKED.getCode());
-        admission.setRevokedAt(LocalDateTime.now());
-        admission.setRevokeReason(normalizeReason(reason));
-        enterpriseAdmissionRepository.save(admission);
-        log.info("Enterprise admission revoked for enterprise {}: reason={}", enterpriseId, admission.getRevokeReason());
+        qualification.setStatus(QualificationStatusEnum.REVOKED.getCode());
+        qualification.setRevokedAt(LocalDateTime.now());
+        qualification.setRevokeReason(normalizeReason(reason));
+        enterpriseQualificationRepository.save(qualification);
+        log.info("Enterprise admission revoked for enterprise {}: reason={}", enterpriseId, qualification.getRevokeReason());
     }
 
     /** 原因列宽 200；超长直接截断而不是抛错——吊销动作本身不应因备注失败而回滚。 */
@@ -137,14 +141,14 @@ public class EnterpriseAdmissionService {
      * @param size   每页数量
      * @return 分页结果
      */
-    public Page<EnterpriseAdmission> listCertificates(Integer status, Integer page, Integer size) {
+    public Page<EnterpriseQualification> listCertificates(Integer status, Integer page, Integer size) {
         if (page == null || page < 1) page = 1;
         if (size == null || size < 1) size = 10;
         Pageable pageable = PageRequest.of(page - 1, size, Sort.by(Sort.Direction.DESC, "createdAt"));
         if (status != null) {
-            return enterpriseAdmissionRepository.findByStatusAndDeletedFalse(status, pageable);
+            return enterpriseQualificationRepository.findByStatusAndDeletedFalse(status, pageable);
         }
-        return enterpriseAdmissionRepository.findByDeletedFalse(pageable);
+        return enterpriseQualificationRepository.findByDeletedFalse(pageable);
     }
 
     /**
@@ -156,8 +160,8 @@ public class EnterpriseAdmissionService {
      * @param enterpriseId 企业ID
      * @return 该企业的所有准入证书，最新在前
      */
-    public List<EnterpriseAdmission> getMyCertificate(Long enterpriseId) {
-        return enterpriseAdmissionRepository
+    public List<EnterpriseQualification> getMyCertificate(Long enterpriseId) {
+        return enterpriseQualificationRepository
                 .findByEnterpriseIdAndDeletedFalseOrderByCreatedAtDesc(enterpriseId);
     }
 
@@ -169,7 +173,7 @@ public class EnterpriseAdmissionService {
             String certNo = String.format("EA-%s-%06d",
                     DATE_FORMAT.format(LocalDate.now()),
                     SECURE_RANDOM.nextInt(1000000));
-            if (!enterpriseAdmissionRepository.existsByCertificateNoAndDeletedFalse(certNo)) {
+            if (!enterpriseQualificationRepository.existsByCertificateNoAndDeletedFalse(certNo)) {
                 return certNo;
             }
         }

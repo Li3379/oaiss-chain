@@ -3,11 +3,11 @@ package com.oaiss.chain.controller;
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.ContactUpdateRequest;
 import com.oaiss.chain.entity.Enterprise;
-import com.oaiss.chain.entity.EnterpriseAdmission;
+import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.security.JwtUserDetails;
-import com.oaiss.chain.service.EnterpriseAdmissionService;
+import com.oaiss.chain.service.EnterpriseQualificationService;
 import com.oaiss.chain.dto.EnterpriseSearchResponse;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.EnterpriseService;
@@ -47,7 +47,7 @@ import com.oaiss.chain.annotation.AuditLog;
 public class EnterpriseController {
 
     private final EnterpriseService enterpriseService;
-    private final EnterpriseAdmissionService enterpriseAdmissionService;
+    private final EnterpriseQualificationService enterpriseQualificationService;
 
     /**
      * 【业务功能】：企业用户查看自身的市场准入证书列表与生效资质
@@ -64,13 +64,13 @@ public class EnterpriseController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "无权限，仅企业用户可访问")
     })
     @SecurityRequirement(name = "Bearer Authentication")
-    public ApiResponse<List<EnterpriseAdmission>> getMyAdmission(
+    public ApiResponse<List<EnterpriseQualification>> getMyAdmission(
             @AuthenticationPrincipal JwtUserDetails currentUser) {
         Long enterpriseId = currentUser.getEnterpriseId();
         if (enterpriseId == null) {
             throw BusinessException.of(ErrorCode.PARAM_ERROR, "error.user.notEnterprise");
         }
-        List<EnterpriseAdmission> admissions = enterpriseAdmissionService.getMyCertificate(enterpriseId);
+        List<EnterpriseQualification> admissions = enterpriseQualificationService.getMyCertificate(enterpriseId);
         return ApiResponse.success(admissions);
     }
 

@@ -6,19 +6,24 @@ import lombok.*;
 import java.time.LocalDate;
 
 /**
- * 企业准入证书
- * 存储企业获得的准入证书
+ * 企业资格档案
+ * 存储企业获得的准入资格档案（原 enterprise_admission，Phase 17 改名）
+ *
+ * <p>表名 {@code enterprise_qualification} 与类名一致，不再出现「类名说 A、表名说 B」
+ * 的错位。唯一键 {@code uk_enterprise_qualification_certificate_no} 落在
+ * {@code certificate_no} 列上；外键 {@code fk_eq_enterprise} 为 CASCADE——企业不存在时
+ * 资格档案没有主体可归属。</p>
  *
  * @author OAISS Team
  */
 @Entity
-@Table(name = "enterprise_admission")
+@Table(name = "enterprise_qualification")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class EnterpriseAdmission extends BaseEntity {
+public class EnterpriseQualification extends BaseEntity {
 
     /**
      * 企业ID（关联enterprise表）
