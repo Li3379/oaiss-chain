@@ -20,6 +20,14 @@ public interface AuctionOrderRepository extends JpaRepository<AuctionOrder, Long
     Page<AuctionOrder> findByUserIdAndDeletedFalse(Long userId, Pageable pageable);
 
     /**
+     * 按主键查询未删除挂单（BUG-06：审核裁决时反查买方挂单的 {@code frozen_amount}）。
+     *
+     * <p>不用 {@code findById} 是为了与项目「软删除一律显式过滤」的约定保持一致——
+     * {@code BaseEntity} 没有 {@code @SQLRestriction}，{@code findById} 会带出已删行。
+     */
+    java.util.Optional<AuctionOrder> findByIdAndDeletedFalse(Long id);
+
+    /**
      * 查询买入挂单（按价格降序——最高优先）
      *
      * <p>完整键序：{@code price DESC, created_at ASC, id ASC}。

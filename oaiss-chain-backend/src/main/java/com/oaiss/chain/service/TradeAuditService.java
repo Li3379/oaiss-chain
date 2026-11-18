@@ -1,13 +1,16 @@
 package com.oaiss.chain.service;
 
 import com.oaiss.chain.constant.ErrorCode;
+import com.oaiss.chain.entity.AuctionOrder;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.TradeAudit;
 import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.enums.CreditEventTypeEnum;
 import com.oaiss.chain.enums.TradeStatusEnum;
 import com.oaiss.chain.exception.BusinessException;
+import com.oaiss.chain.repository.AuctionOrderRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.repository.MatchingResultRepository;
 import com.oaiss.chain.repository.TradeAuditRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import lombok.RequiredArgsConstructor;
@@ -61,6 +64,9 @@ public class TradeAuditService {
     private final CarbonCoinService carbonCoinService;
     private final NotificationService notificationService;
     private final ApplicationEventPublisher eventPublisher;
+    /** 拍卖买方锁定额反查（BUG-06）：matching_result → auction_order.frozen_amount */
+    private final MatchingResultRepository matchingResultRepository;
+    private final AuctionOrderRepository auctionOrderRepository;
 
     /**
      * 分页查询审核工单。
@@ -132,6 +138,22 @@ public class TradeAuditService {
         carbonCoinService.transferFrozen(trade.getSellerId(), trade.getBuyerId(),
                 quantity, tradeId);
 
+        // 买方侧结算（BUG-06 修复）。
+        //
+        // 上面那句「P2P/拍卖都不再冻结买方」的注释只对 P2P 成立：
+        // P2P 只在 TradeService 冻结卖方；但拍卖买单在
+        // DoubleAuctionService.doPlaceBuy 里按「数量 × 挂单价」全额冻结买方。
+        // 免审路径（DoubleAuctionService 撮合结算）会 deductFrozenBalance 扣掉
+        // 实际成交额、再 unfreezeBalance 退还差价；待审路径原来把结算整体推迟到
+        // 这里，却漏了买方这两步——买方的冻结资金永久锁死在已完成订单上。
+        //
+        // 这里补齐，与免审路径完全对称：
+        //   1) 从买方冻结里扣掉实际成交额（成交价 × 数量）
+        //   2) 把「挂单锁定价 − 实际成交额」的差额退回买方可用余额
+        if (isAuctionTrade(trade)) {
+            settleAuctionBuyer(trade, quantity);
+        }
+
         // 3) 状态落定
         trade.setAuditStatus(TradeAudit.AUDIT_APPROVED);
         trade.setStatus(TradeStatusEnum.COMPLETED.getCode());
@@ -174,13 +196,20 @@ public class TradeAuditService {
         // 驳回：解冻**卖方**挂单时冻结的碳币，退回可用余额。
         //
         // 2026-11-03 变更：原实现解冻的是 buyerId（买家冻结的货款），
-        // 但现在 P2P/拍卖都不再冻结买方——冻结的是卖方的碳币。
-        // 若继续对买家 unfreezeBalance，会让买家**凭空多出一笔币**
+        // 但 P2P 不冻结买方——冻结的是卖方的碳币。
+        // 若对 P2P 的买家 unfreezeBalance，会让买家**凭空多出一笔币**
         // （unfreeze 会按冻结额截断并把差额计入可用余额，见 CarbonCoinService.unfreezeBalance）。
+        //
+        // 但**拍卖的买单确实冻结买方**（DoubleAuctionService.doPlaceBuy 按
+        // 「数量 × 挂单价」全额锁定，见 BUG-06）。驳回时必须把那笔锁定全额退回，
+        // 否则买方的钱锁死在一个已取消的订单上。
         //
         // 卖方在待审期也未入账（transferFrozen 尚未执行），故无需扣回。
         // 配额四列在待审期同样未被修改，也无需回滚。
         carbonCoinService.unfreezeBalance(trade.getSellerId(), quantity);
+        if (isAuctionTrade(trade)) {
+            refundAuctionBuyerOnReject(trade);
+        }
 
         // 3) 信誉扣分并归因到该笔交易（双方都参与价格形成，只罚一方会留下规避口子）
         creditScoreService.deductPointsForTrade(sellerEnterpriseId,
@@ -205,6 +234,102 @@ public class TradeAuditService {
     }
 
     // ==================== 内部方法 ====================
+
+    /** 拍卖交易判定：只有拍卖在挂单时冻结买方，P2P 只冻结卖方（BUG-06 的边界） */
+    private boolean isAuctionTrade(Transaction trade) {
+        return com.oaiss.chain.enums.TradeTypeEnum.AUCTION.getCode()
+                .equals(trade.getTradeType());
+    }
+
+    /**
+     * 审批通过时补齐买方结算（BUG-06 修复，与免审路径完全对称）。
+     *
+     * <p>拍卖买单在挂单时按「数量 × 挂单价」全额冻结买方（{@code DoubleAuctionService.doPlaceBuy}
+     * 的 {@code freezeBalance}）。免审路径在撮合时做两件事：
+     * {@code deductFrozenBalance(实际成交额)} + {@code unfreezeBalance(锁定价 − 成交额)}。
+     * 待审路径把结算推迟到本方法所在的 {@code approve}，原来只做了卖方的
+     * {@code transferFrozen}，买方那两步从未执行——买方的冻结资金永久锁死。
+     *
+     * <p>金额口径：{@code trade.getTotalAmount()} 是撮合时的实际成交额
+     * （成交价 × 撮合数量），由 {@code DoubleAuctionService} 在建单时写入。
+     */
+    private void settleAuctionBuyer(Transaction trade, BigDecimal quantity) {
+        Long buyerId = trade.getBuyerId();
+        BigDecimal dealAmount = trade.getTotalAmount();
+        if (buyerId == null || dealAmount == null
+                || dealAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            // 数据不完整时不能静默跳过：跳过就意味着买方的钱继续锁死。
+            // 抛出异常让整笔审核回滚，由人工核查后重试。
+            throw new BusinessException(ErrorCode.PARAM_ERROR,
+                    "拍卖成交缺少买方或成交额，无法完成买方结算（tradeId=" + trade.getId() + "）");
+        }
+
+        // 1) 从买方冻结里扣掉实际成交额
+        carbonCoinService.deductFrozenBalance(buyerId, dealAmount, quantity, trade.getId());
+
+        // 2) 退还「挂单锁定价 − 实际成交额」的差价。
+        //
+        // 挂单锁定额 = 挂单价 × 挂单数量；成交额 = 成交价 × 撮合数量。
+        // 撮合价不高于挂单价（价格优先撮合），所以差价恒非负；
+        // 若因历史数据导致为负（成交价高于挂单价），不退还也不额外扣款——
+        // 那属于撮合逻辑异常，应由对账发现，而不是在这里做二次扣款。
+        BigDecimal lockedAmount = resolveBuyerLockedAmount(trade);
+        if (lockedAmount != null) {
+            BigDecimal refund = lockedAmount.subtract(dealAmount);
+            if (refund.compareTo(BigDecimal.ZERO) > 0) {
+                carbonCoinService.unfreezeBalance(buyerId, refund);
+                log.info("[AUDIT] 拍卖买方差价退还: tradeId={}, buyer={}, locked={}, deal={}, refund={}",
+                        trade.getId(), buyerId, lockedAmount, dealAmount, refund);
+            }
+        }
+
+        log.info("[AUDIT] 拍卖买方结算完成: tradeId={}, buyer={}, dealAmount={}, quantity={}",
+                trade.getId(), buyerId, dealAmount, quantity);
+    }
+
+    /**
+     * 审批驳回时全额释放买方挂单冻结（BUG-06 修复）。
+     *
+     * <p>驳回意味着这笔成交从未发生，买方挂单时锁定的资金必须原样退回。
+     * 这里释放的是<b>整笔锁定金额</b>，不是成交额——因为成交额那部分同样从未支付。
+     */
+    private void refundAuctionBuyerOnReject(Transaction trade) {
+        Long buyerId = trade.getBuyerId();
+        if (buyerId == null) {
+            log.warn("[AUDIT] 拍卖驳回缺少买方，跳过解冻: tradeId={}", trade.getId());
+            return;
+        }
+        BigDecimal lockedAmount = resolveBuyerLockedAmount(trade);
+        if (lockedAmount == null || lockedAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            log.warn("[AUDIT] 拍卖驳回无法确定买方锁定额，跳过解冻: tradeId={}", trade.getId());
+            return;
+        }
+        carbonCoinService.unfreezeBalance(buyerId, lockedAmount);
+        log.info("[AUDIT] 拍卖驳回全额解冻买方: tradeId={}, buyer={}, amount={}",
+                trade.getId(), buyerId, lockedAmount);
+    }
+
+    /**
+     * 反查买方在挂单时锁定的金额。
+     *
+     * <p>锁定额存在 {@code auction_order.frozen_amount}，通过
+     * {@code matching_result.transaction_id → buy_order_id} 关联到本笔交易。
+     * 查不到时返回 {@code null}（调用方按各自语义降级：通过路径只扣成交额、
+     * 驳回路径跳过解冻并留 warn），而不是猜一个数字。
+     */
+    private BigDecimal resolveBuyerLockedAmount(Transaction trade) {
+        try {
+            return matchingResultRepository
+                    .findFirstByTransactionIdAndDeletedFalse(trade.getId())
+                    .flatMap(m -> auctionOrderRepository
+                            .findByIdAndDeletedFalse(m.getBuyOrderId()))
+                    .map(AuctionOrder::getFrozenAmount)
+                    .orElse(null);
+        } catch (Exception e) {
+            log.warn("[AUDIT] 反查买方锁定额失败: tradeId={}, {}", trade.getId(), e.getMessage());
+            return null;
+        }
+    }
 
     private Transaction loadTrade(Long tradeId) {
         return transactionRepository.findById(tradeId)

@@ -31,4 +31,11 @@ public interface MatchingResultRepository extends JpaRepository<MatchingResult, 
      * 查询最近一条撮合结果（撮合控制台展示「上次出清时间」）
      */
     Optional<MatchingResult> findFirstByDeletedFalseOrderByCreatedAtDesc();
+
+    /**
+     * 按成交交易反查撮合记录（BUG-06：审核通过/驳回时定位买方挂单锁定额）。
+     *
+     * <p>一笔成交交易对应一条撮合记录，故返回 {@code Optional} 而非 {@code List}。
+     */
+    Optional<MatchingResult> findFirstByTransactionIdAndDeletedFalse(Long transactionId);
 }
