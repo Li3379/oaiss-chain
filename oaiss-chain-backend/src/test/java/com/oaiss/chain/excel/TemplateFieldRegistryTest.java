@@ -163,6 +163,34 @@ class TemplateFieldRegistryTest {
         }
     }
 
+    @Test
+    @DisplayName("两套模板的电网因子示例值都是 0.5703（2022 年度全国口径，不再印 2021 年度旧值）")
+    void gridEmissionFactorExamples_areNational2022Value() {
+        // 示例值是企业在模板上唯一看得见的「该填多少」，印错年度就会被照抄进报告（T-19-13）。
+        // 按 key 从 registry 派生定位，不硬编码列索引 —— 字段顺序调整时不会假通过。
+        BigDecimal expected = new BigDecimal("0.5703");
+        TemplateField powgenFactor = fieldOf(POWGEN, "electricityEmissionFactor");
+        TemplateField powergridFactor = fieldOf(POWERGRID, "gridEmissionFactor");
+
+        assertEquals(0, new BigDecimal(powgenFactor.exampleValue()).compareTo(expected),
+                "发电模板净购入电力因子示例值应为 0.5703，实际: " + powgenFactor.exampleValue());
+        assertEquals(0, new BigDecimal(powergridFactor.exampleValue()).compareTo(expected),
+                "电网模板电网因子示例值应为 0.5703，实际: " + powergridFactor.exampleValue());
+    }
+
+    @Test
+    @DisplayName("两列中文名均称全国电网，不再指示按区域取值")
+    void gridFactorColumns_sayNationalGridOnly() {
+        for (TemplateField field : List.of(
+                fieldOf(POWGEN, "electricityEmissionFactor"),
+                fieldOf(POWERGRID, "gridEmissionFactor"))) {
+            assertTrue(field.cnName().contains("全国电网"),
+                    field.key() + " 中文名必须称全国电网，实际: " + field.cnName());
+            assertFalse(field.cnName().contains("区域电网"),
+                    field.key() + " 中文名不得再称区域电网，实际: " + field.cnName());
+        }
+    }
+
     private static TemplateField fieldOf(TemplateType type, String key) {
         return TemplateFieldRegistry.fieldsOf(type).stream()
                 .filter(field -> field.key().equals(key))
