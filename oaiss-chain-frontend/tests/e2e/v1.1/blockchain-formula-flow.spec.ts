@@ -127,7 +127,7 @@ test.describe('Flow: Blockchain & Carbon Formula', () => {
     const powerGridPayload = {
       transmissionVolume: 50000,
       lineLossRate: 0.06,
-      gridEmissionFactor: 0.5810,
+      gridEmissionFactor: 0.5703,
       generationVolume: 30000,
       importedElectricity: 10000,
       exportedElectricity: 5000,
@@ -156,7 +156,7 @@ test.describe('Flow: Blockchain & Carbon Formula', () => {
       const minimalPayload = {
         transmissionVolume: 50000,
         lineLossRate: 0.06,
-        gridEmissionFactor: 0.5810,
+        gridEmissionFactor: 0.5703,
         generationVolume: null,
         importedElectricity: null,
         exportedElectricity: null,

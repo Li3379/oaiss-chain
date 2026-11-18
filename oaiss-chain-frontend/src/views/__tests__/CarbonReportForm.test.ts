@@ -1559,7 +1559,7 @@ describe('CarbonReportForm.vue（D-15-13 拆分后的报表单）', () => {
       await wrapper.vm.$nextTick()
 
       expect(vm.presetOverrides.gridEmissionFactor).toBe(true)
-      expect(vm.presetOverrideValues.gridEmissionFactor).toBe(0.581)
+      expect(vm.presetOverrideValues.gridEmissionFactor).toBe(0.5703)
       expect(wrapper.find('[data-testid="preset-override-gridEmissionFactor"]').exists()).toBe(true)
       wrapper.unmount()
     })

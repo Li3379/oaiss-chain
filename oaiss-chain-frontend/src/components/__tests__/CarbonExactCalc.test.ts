@@ -229,7 +229,7 @@ describe('CarbonExactCalc.vue（从计算器页面抽出的精确核算组件）
     vm.gridForm.importedElectricity = 8000
     vm.gridForm.exportedElectricity = 3000
     vm.gridForm.soldElectricity = 2000
-    vm.gridForm.gridEmissionFactor = 0.581
+    vm.gridForm.gridEmissionFactor = 0.5703
 
     await wrapper.find('[data-testid="exact-calc-powerGrid"]').trigger('click')
     await flushPromises()
@@ -240,7 +240,7 @@ describe('CarbonExactCalc.vue（从计算器页面抽出的精确核算组件）
         importedElectricity: 8000,
         exportedElectricity: 3000,
         soldElectricity: 2000,
-        gridEmissionFactor: 0.581,
+        gridEmissionFactor: 0.5703,
         enterpriseName: 'Green Energy Co',
       }),
     )

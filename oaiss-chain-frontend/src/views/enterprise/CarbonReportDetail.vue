@@ -538,7 +538,7 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
               <div>
                 <h4 class="sub-section-title">{{ t('carbonReportDetail.tabPowerGridLoss') }}</h4>
                 <el-descriptions :column="1" border size="small">
-                  <el-descriptions-item label="区域电网平均供电排放因子 (tCO₂/MWh)">
+                  <el-descriptions-item label="全国电网平均排放因子（2022 年度, tCO₂/MWh）">
                     {{ formatNumber(nationalInputs.gridEmissionFactor, '-', 4) }}
                   </el-descriptions-item>
                   <el-descriptions-item label="上网发电量 (MWh)">

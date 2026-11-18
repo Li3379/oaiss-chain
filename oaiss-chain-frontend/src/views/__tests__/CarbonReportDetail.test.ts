@@ -309,7 +309,7 @@ describe('CarbonReportDetail.vue', () => {
           desulfEmissionFactor: 0.44,
           desulfConversionRate: 90,
           purchasedElectricity: 1200,
-          electricityEmissionFactor: 0.581,
+          electricityEmissionFactor: 0.5703,
           outputQuantity: 45000,
         },
       }),
@@ -325,6 +325,37 @@ describe('CarbonReportDetail.vue', () => {
     expect(text).toContain('洗精煤')
     expect(text).toContain('化石燃料燃烧排放')
     expect(text).toContain('脱硫过程排放')
+
+    wrapper.unmount()
+  })
+
+  it('用例 6b (D-19-04): POWERGRID_9 详情显示「全国电网平均排放因子（2022 年度）」标签', async () => {
+    const powerGridReport = {
+      ...mockReport,
+      emissionData: JSON.stringify({
+        nationalStandardInputs: {
+          templateType: 'POWERGRID_9',
+          gridEmissionFactor: 0.5703,
+          generationVolume: 42000,
+          importedElectricity: 8000,
+          exportedElectricity: 3000,
+          soldElectricity: 2000,
+          outputQuantity: 45000,
+        },
+      }),
+    }
+    vi.mocked(getReport).mockResolvedValueOnce(powerGridReport as never)
+
+    const wrapper = mountDetail()
+    await flush()
+
+    const text = wrapper.text()
+    // 标签必须写明年度口径：因子绑定发布年度，并称「全国」而非「区域」
+    expect(text).toContain('全国电网平均排放因子')
+    expect(text).toContain('2022 年度')
+    expect(text).not.toContain('区域电网')
+    // 值确实按四位小数渲染，证明标签与数值同行可取
+    expect(text).toContain('0.5703')
 
     wrapper.unmount()
   })
