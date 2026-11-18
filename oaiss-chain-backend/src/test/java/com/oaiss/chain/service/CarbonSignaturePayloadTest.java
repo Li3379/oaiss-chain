@@ -103,6 +103,22 @@ class CarbonSignaturePayloadTest {
     }
 
     @Test
+    @DisplayName("有 dataSource 但无产量/机组类型 → 载荷尾部追加 dataSource，不再原样返回")
+    void payload_appendsDataSourceWhenDeclared() {
+        String emissionData = "{\"scope1\":2000,\"dataSource\":{\"type\":\"METERED\","
+                + "\"voucherNo\":\"晋环核告〔2026〕-0123\",\"issuer\":\"山西省生态环境厅\","
+                + "\"issuedOn\":\"2026-03-15\"}}";
+
+        String payload = service().signaturePayload(report(emissionData, null, null));
+
+        assertNotEquals(emissionData, payload,
+                "带 dataSource 的报告若原样返回 emissionData，数据来源就不在签名范围内，改凭证编号验签仍然通过");
+        assertTrue(payload.contains(",\"dataSource\":{\"type\":\"METERED\""),
+                "dataSource 必须原样进入载荷，实际载荷: " + payload);
+        assertTrue(payload.endsWith("}"), "载荷必须是完整的 JSON 对象，实际载荷: " + payload);
+    }
+
+    @Test
     @DisplayName("载荷是确定性的：同一份报告两次生成完全相同")
     void payload_isDeterministic() {
         CarbonService svc = service();
