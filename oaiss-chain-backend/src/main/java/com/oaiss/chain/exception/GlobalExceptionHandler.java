@@ -51,7 +51,7 @@ public class GlobalExceptionHandler {
         
         return ResponseEntity
                 .status(getHttpStatus(ex.getCode()))
-                .body(ApiResponse.error(ex.getCode(), ex.getMessage()));
+                .body(ApiResponse.error(ex.getCode(), resolveMessage(ex.getMessage())));
     }
 
     /**
@@ -64,7 +64,7 @@ public class GlobalExceptionHandler {
         
         return ResponseEntity
                 .status(HttpStatus.UNAUTHORIZED)
-                .body(ApiResponse.error(ex.getCode(), ex.getMessage()));
+                .body(ApiResponse.error(ex.getCode(), resolveMessage(ex.getMessage())));
     }
 
     /**
@@ -77,7 +77,7 @@ public class GlobalExceptionHandler {
         
         return ResponseEntity
                 .status(HttpStatus.FORBIDDEN)
-                .body(ApiResponse.error(ex.getCode(), ex.getMessage()));
+                .body(ApiResponse.error(ex.getCode(), resolveMessage(ex.getMessage())));
     }
 
     // ==================== 参数校验异常处理 ====================
@@ -206,7 +206,7 @@ public class GlobalExceptionHandler {
         
         return ResponseEntity
                 .status(HttpStatus.NOT_FOUND)
-                .body(ApiResponse.error(ErrorCode.RESOURCE_NOT_FOUND, ErrorMessage.RESOURCE_NOT_FOUND));
+                .body(ApiResponse.error(ErrorCode.RESOURCE_NOT_FOUND, resolveMessage(ErrorMessage.RESOURCE_NOT_FOUND)));
     }
 
     /**
@@ -222,7 +222,7 @@ public class GlobalExceptionHandler {
 
         return ResponseEntity
                 .status(HttpStatus.NOT_FOUND)
-                .body(ApiResponse.error(ErrorCode.RESOURCE_NOT_FOUND, ErrorMessage.RESOURCE_NOT_FOUND));
+                .body(ApiResponse.error(ErrorCode.RESOURCE_NOT_FOUND, resolveMessage(ErrorMessage.RESOURCE_NOT_FOUND)));
     }
 
     /**
@@ -235,7 +235,7 @@ public class GlobalExceptionHandler {
         
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
-                .body(ApiResponse.error(ErrorCode.FILE_SIZE_EXCEEDED, ErrorMessage.FILE_SIZE_EXCEEDED));
+                .body(ApiResponse.error(ErrorCode.FILE_SIZE_EXCEEDED, resolveMessage(ErrorMessage.FILE_SIZE_EXCEEDED)));
     }
 
     // ==================== Spring Security异常处理 ====================
@@ -250,7 +250,7 @@ public class GlobalExceptionHandler {
         
         return ResponseEntity
                 .status(HttpStatus.UNAUTHORIZED)
-                .body(ApiResponse.error(ErrorCode.LOGIN_FAILED, ErrorMessage.LOGIN_FAILED));
+                .body(ApiResponse.error(ErrorCode.LOGIN_FAILED, resolveMessage(ErrorMessage.LOGIN_FAILED)));
     }
 
     /**
@@ -263,7 +263,7 @@ public class GlobalExceptionHandler {
         
         return ResponseEntity
                 .status(HttpStatus.FORBIDDEN)
-                .body(ApiResponse.error(ErrorCode.PERMISSION_DENIED, ErrorMessage.PERMISSION_DENIED));
+                .body(ApiResponse.error(ErrorCode.PERMISSION_DENIED, resolveMessage(ErrorMessage.PERMISSION_DENIED)));
     }
 
     // ==================== 并发冲突异常处理 ====================
@@ -291,7 +291,7 @@ public class GlobalExceptionHandler {
         log.warn("Illegal argument: {} - {}", request.getRequestURI(), ex.getMessage());
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
-                .body(ApiResponse.error(ErrorCode.PARAM_ERROR, ex.getMessage()));
+                .body(ApiResponse.error(ErrorCode.PARAM_ERROR, resolveMessage(ex.getMessage())));
     }
 
     // ==================== 未知异常处理 ====================
@@ -306,7 +306,28 @@ public class GlobalExceptionHandler {
         
         return ResponseEntity
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error(ErrorCode.SYSTEM_ERROR, ErrorMessage.SYSTEM));
+                .body(ApiResponse.error(ErrorCode.SYSTEM_ERROR, resolveMessage(ErrorMessage.SYSTEM)));
+    }
+
+    /**
+     * 把 {@code error.*} 形式的 i18n 键解析成当前语言的可读文案。
+     *
+     * <p><b>为什么需要这一步（B 端 error.system 缺陷）</b>：
+     * {@link ErrorMessage} 里全是 {@code "error.system"} / {@code "error.login.failed"}
+     * 这样的<b>键</b>，而不是文案。{@code MessageUtils} 早已就绪、{@code i18n/messages_*.properties}
+     * 也早已写好译文，但本处理器一直把键原样塞进 {@code ApiResponse.message}，
+     * 前端又不做二次翻译（{@code api/request.ts} 直接展示后端 message），
+     * 于是终端用户看到的是 {@code error.system} 这种原始键。
+     *
+     * <p>只有以 {@code error.} 开头的串才走解析：业务异常里大量 message 是
+     * 中文原文（如「报告已提交，无法修改: 1」），把它们当键去查会查不到、
+     * 落到 {@code useCodeAsDefaultMessage} 返回原串，虽不出错但多一次无谓查找。
+     */
+    private static String resolveMessage(String raw) {
+        if (raw == null || !raw.startsWith("error.")) {
+            return raw;
+        }
+        return com.oaiss.chain.util.MessageUtils.getMessage(raw);
     }
 
     // ==================== 私有辅助方法 ====================
