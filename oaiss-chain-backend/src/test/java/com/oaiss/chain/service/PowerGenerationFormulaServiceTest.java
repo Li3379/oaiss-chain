@@ -485,16 +485,16 @@ class PowerGenerationFormulaServiceTest {
         req.setRawCoalNcv(new BigDecimal("20908"));
         req.setRawCoalCc(new BigDecimal("26.3"));
         req.setRawCoalOf(new BigDecimal("0.98"));
-        // 净购入 5000 MWh × 0.5810 tCO2/MWh = 2905.0000
+        // 净购入 5000 MWh × 0.5703 tCO2/MWh = 2851.5000
         req.setPurchasedElectricity(new BigDecimal("5000"));
-        req.setElectricityEmissionFactor(new BigDecimal("0.5810"));
+        req.setElectricityEmissionFactor(new BigDecimal("0.5703"));
 
         PowerGenerationCalculationResponse resp = service.calculate(req);
 
         BigDecimal purchased = resp.getPurchasedElectricityEmission();
         assertNotNull(purchased, "响应必须暴露净购入电力排放分量");
-        assertEquals(0, purchased.compareTo(new BigDecimal("2905.0000")),
-                "净购电排放应为 5000 × 0.5810 = 2905，实际 " + purchased);
+        assertEquals(0, purchased.compareTo(new BigDecimal("2851.5000")),
+                "净购电排放应为 5000 × 0.5703 = 2851.5，实际 " + purchased);
 
         BigDecimal sum = resp.getCombustionEmission()
                 .add(resp.getDesulfurizationEmission())

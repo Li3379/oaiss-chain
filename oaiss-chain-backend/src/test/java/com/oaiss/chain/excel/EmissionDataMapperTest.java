@@ -336,7 +336,7 @@ class EmissionDataMapperTest {
         request.setDesulfEmissionFactor(new BigDecimal("0.44"));
         request.setDesulfConversionRate(new BigDecimal("0.95"));
         request.setPurchasedElectricity(new BigDecimal("5000"));
-        request.setElectricityEmissionFactor(new BigDecimal("0.5810"));
+        request.setElectricityEmissionFactor(new BigDecimal("0.5703"));
         return request;
     }
 
@@ -372,7 +372,7 @@ class EmissionDataMapperTest {
         request.setImportedElectricity(BigDecimal.ZERO);
         request.setExportedElectricity(BigDecimal.ZERO);
         request.setSoldElectricity(new BigDecimal("36000"));
-        request.setGridEmissionFactor(new BigDecimal("0.5810"));
+        request.setGridEmissionFactor(new BigDecimal("0.5703"));
         request.setRecCapacity(BigDecimal.ZERO);
         request.setRecRecovery(BigDecimal.ZERO);
         request.setRepCapacity(new BigDecimal("30"));

@@ -771,7 +771,7 @@ class CarbonControllerTest {
         PowerGridCalculationRequest request = new PowerGridCalculationRequest();
         request.setTransmissionVolume(new BigDecimal("10000.00"));
         request.setLineLossRate(new BigDecimal("0.05"));
-        request.setGridEmissionFactor(new BigDecimal("0.5810"));
+        request.setGridEmissionFactor(new BigDecimal("0.5703"));
         request.setReportingYear(2024);
         request.setEnterpriseName("测试企业");
 

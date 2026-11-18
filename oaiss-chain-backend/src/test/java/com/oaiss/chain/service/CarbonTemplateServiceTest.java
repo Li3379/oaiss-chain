@@ -331,7 +331,7 @@ class CarbonTemplateServiceTest {
         values.put("desulfEmissionFactor", "0.44");
         values.put("desulfConversionRate", "0.95");
         values.put("purchasedElectricity", "5000");
-        values.put("electricityEmissionFactor", "0.5810");
+        values.put("electricityEmissionFactor", "0.5703");
         values.put("reportingYear", "2024");
         values.put("enterpriseName", "测试发电企业");
         values.put("outputQuantity", "45000");
@@ -350,13 +350,13 @@ class CarbonTemplateServiceTest {
         request.setDesulfEmissionFactor(new BigDecimal("0.44"));
         request.setDesulfConversionRate(new BigDecimal("0.95"));
         request.setPurchasedElectricity(new BigDecimal("5000"));
-        request.setElectricityEmissionFactor(new BigDecimal("0.5810"));
+        request.setElectricityEmissionFactor(new BigDecimal("0.5703"));
         return request;
     }
 
     private Map<String, String> standardGridValues() {
         Map<String, String> values = new LinkedHashMap<>();
-        values.put("gridEmissionFactor", "0.5810");
+        values.put("gridEmissionFactor", "0.5703");
         values.put("generationVolume", "42000");
         values.put("importedElectricity", "0");
         values.put("exportedElectricity", "0");

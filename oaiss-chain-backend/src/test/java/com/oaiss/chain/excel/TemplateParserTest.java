@@ -89,7 +89,7 @@ class TemplateParserTest {
         assertDecimal("0.44", request.getDesulfEmissionFactor());
         assertDecimal("0.95", request.getDesulfConversionRate());
         assertDecimal("5000", request.getPurchasedElectricity());
-        assertDecimal("0.5810", request.getElectricityEmissionFactor());
+        assertDecimal("0.5703", request.getElectricityEmissionFactor());
         assertEquals(Integer.valueOf(2024), request.getReportingYear());
         assertEquals("测试发电企业", request.getEnterpriseName());
         assertEquals("45000", result.extraValues().get("outputQuantity"),
@@ -108,7 +108,7 @@ class TemplateParserTest {
 
         PowerGridCalculationRequest request = assertInstanceOf(
                 PowerGridCalculationRequest.class, result.request());
-        assertDecimal("0.5810", request.getGridEmissionFactor());
+        assertDecimal("0.5703", request.getGridEmissionFactor());
         assertDecimal("42000", request.getGenerationVolume());
         assertDecimal("100", request.getImportedElectricity());
         assertDecimal("200", request.getExportedElectricity());
@@ -333,7 +333,7 @@ class TemplateParserTest {
     @Test
     @DisplayName("电网 soldElectricity = -5 → import.belowMin（DTO 缺 @DecimalMin，此层是唯一防线）")
     void parse_gridSoldElectricityNegative_reportsBelowMin() {
-        Map<String, String> data = row("gridEmissionFactor", "0.5810",
+        Map<String, String> data = row("gridEmissionFactor", "0.5703",
                 "soldElectricity", "-5",
                 "reportingYear", "2024", "enterpriseName", "测试电网企业");
 
@@ -697,13 +697,13 @@ class TemplateParserTest {
                 "briquetteFc", "200", "briquetteNcv", "20000", "briquetteCc", "28", "briquetteOf", "0.96",
                 "otherCoalFc", "100", "otherCoalNcv", "18000", "otherCoalCc", "25", "otherCoalOf", "0.95",
                 "carbonateConsumed", "120", "desulfEmissionFactor", "0.44", "desulfConversionRate", "0.95",
-                "purchasedElectricity", "5000", "electricityEmissionFactor", "0.5810",
+                "purchasedElectricity", "5000", "electricityEmissionFactor", "0.5703",
                 "reportingYear", "2024", "enterpriseName", "测试发电企业", "outputQuantity", "45000");
     }
 
     static Map<String, String> validGridRow() {
         return row(
-                "gridEmissionFactor", "0.5810", "generationVolume", "42000", "importedElectricity", "100",
+                "gridEmissionFactor", "0.5703", "generationVolume", "42000", "importedElectricity", "100",
                 "exportedElectricity", "200", "soldElectricity", "36000", "recCapacity", "10",
                 "recRecovery", "8", "repCapacity", "30", "repRecovery", "25",
                 "reportingYear", "2024", "enterpriseName", "测试电网企业", "outputQuantity", "42000");

@@ -274,7 +274,7 @@ class TemplateGeneratorTest {
         values.put("desulfConversionRate", 0.95);
 
         values.put("purchasedElectricity", 5000.0);
-        values.put("electricityEmissionFactor", 0.5810);
+        values.put("electricityEmissionFactor", 0.5703);
 
         values.put("reportingYear", 2024);
         values.put("enterpriseName", "示例发电企业");
@@ -322,7 +322,7 @@ class TemplateGeneratorTest {
     @DisplayName("testGenerateWithData_powerGrid: 写入 12 参真实值在 POI index 3，往返解析一致")
     void testGenerateWithData_powerGrid() throws IOException {
         Map<String, Object> values = new LinkedHashMap<>();
-        values.put("gridEmissionFactor", 0.5810);
+        values.put("gridEmissionFactor", 0.5703);
         values.put("generationVolume", 42000.0);
         values.put("importedElectricity", 100.0);
         values.put("exportedElectricity", 200.0);
@@ -362,7 +362,7 @@ class TemplateGeneratorTest {
         TemplateParseResult result = TemplateParser.parse(bytes, TemplateType.POWERGRID_9, new UnitConversionService());
         assertTrue(result.valid(), "解析应当成功无错误，实际错误: " + result.errors());
         PowerGridCalculationRequest request = assertInstanceOf(PowerGridCalculationRequest.class, result.request());
-        assertEquals(0, new BigDecimal("0.5810").compareTo(request.getGridEmissionFactor()));
+        assertEquals(0, new BigDecimal("0.5703").compareTo(request.getGridEmissionFactor()));
         assertEquals(0, new BigDecimal("42000").compareTo(request.getGenerationVolume()));
         assertEquals(0, new BigDecimal("100").compareTo(request.getImportedElectricity()));
         assertEquals(0, new BigDecimal("200").compareTo(request.getExportedElectricity()));
