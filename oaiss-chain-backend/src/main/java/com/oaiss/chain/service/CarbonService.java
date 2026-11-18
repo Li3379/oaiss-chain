@@ -118,6 +118,17 @@ public class CarbonService {
         BigDecimal scope3 = totals[2];
         BigDecimal totalEmission = totals[3];
 
+        // 位置约束（D-19-03）三条一起看才成立：
+        //   1. 必须在 parseEmissionTotals 之后——判据是解析出来的数值，不是原始字符串；
+        //   2. 必须在 carbonReportRepository.save 之前——不允许 0 排放报告先落库；
+        //   3. 不得挪到 assertMagnitudeInRange 之前——那里只有原始 JSON 文本，没有 scope1。
+        //
+        // 为什么这里是必经拦截点而不是只拦 submit：REQ-S1-02 的判据就是
+        // 「绕过界面直连 POST /carbon/reports」，而本方法正是那个接口。
+        // 只拦提交会让「建草稿 → 审核通过（reviewReport 不经过 submit）」
+        // 的路径把 0 排放喂给 QuotaAllocationService.judge()，按全额盈余铸币。
+        assertScope1Positive(scope1);
+
         CarbonReport report = CarbonReport.builder()
                 .reportNo(CommonUtils.generateReportId())
                 .enterpriseId(enterprise.getId())
@@ -1491,6 +1502,43 @@ public class CarbonService {
 
     private BigDecimal[] parseEmissionTotals(String emissionData) {
         return EmissionDataValidator.validateAndParse(emissionData, objectMapper);
+    }
+
+    /**
+     * 主路径不变量：范围一（化石燃料燃烧排放）必须大于 0（REQ-S1-02 / D-19-03）。
+     *
+     * <p><b>为什么这条不变量必须存在：</b>{@code EmissionDataValidator.calculateScopeTotal}
+     * 对缺失键恒返回 {@link BigDecimal#ZERO}、<b>永不返回 null</b>。于是
+     * {@code QuotaAllocationService.judge()} 里的 {@code scope1 == null → UNDETERMINED}
+     * 是死代码，{@code 0} 会直接落进「全额盈余」分支——一份没有直接排放的报告
+     * 会被判为「把配额全省下来了」，按全额发放碳币。这不是显示错误，是凭空铸币。
+     *
+     * <p><b>为什么只在这里拦、不改 {@code EmissionDataValidator}：</b>该工具类被
+     * 计算器 / 导入 / 预览多条路径共用。在那一层一律拒绝 {@code scope1=0}
+     * 会把「电网企业只有范围二」这类真实场景一起打死。不变量属于两个写入口。
+     *
+     * <p><b>为什么「缺失」与「0」同等拒绝：</b>两者语义相同（都没有直接排放），
+     * 差别只在用户是怎么漏掉的。文案分开写是为了告诉他们改哪里，但错误码必须一致——
+     * 前端按码分流，两套码会让同一件事出现两种界面反应。
+     *
+     * <p>错误码刻意用 {@code 3001}（提交失败）而不是 {@code 3003}（格式错误）或
+     * {@code 3005}（越界）：载荷格式没问题、数值也没越界，是业务上不允许提交。
+     *
+     * @param scope1 由 {@code parseEmissionTotals} 解析出的范围一排放量
+     * @throws CarbonException code=3001，文案含「范围一」与「大于 0」
+     */
+    private void assertScope1Positive(BigDecimal scope1) {
+        if (scope1 != null && scope1.signum() > 0) {
+            return;
+        }
+        if (scope1 == null) {
+            throw CarbonException.submitFailed(
+                    "未填写化石燃料燃烧排放量（范围一）；本系统要求范围一必须大于 0，"
+                            + "否则审核通过后会按全额盈余发放配额");
+        }
+        throw CarbonException.submitFailed(
+                "化石燃料燃烧排放量（范围一）填写为 0，不能创建或提交报告；"
+                        + "本系统要求范围一必须大于 0");
     }
 
     /**
