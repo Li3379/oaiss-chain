@@ -84,6 +84,9 @@ class TemplateSourceHintsTest {
                     .as("%s 说明必须声明官方未发布更新", key)
                     .contains("官方尚未发布 2023 年度以后");
             assertThat(hint)
+                    .as("%s 说明必须称全国电网（单一全国口径，不按区域）", key)
+                    .contains("全国电网");
+            assertThat(hint)
                     .as("%s 说明不得再指示按区域取值（系统无区域因子表，无法执行）", key)
                     .doesNotContain("按企业所在区域");
         }
