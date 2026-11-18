@@ -196,6 +196,102 @@ class EmissionDataValidatorTest {
         assertTrue(ex.getMessage().contains("不能为负数"));
     }
 
+    // ==================== 凭证编号 vs 真负数（REQ-S1-05 / T-19-21 / T-19-22）====================
+
+    /**
+     * 官方凭证编号带连字符前缀时不得触发「不能为负数」。
+     *
+     * <p><b>这条用例锁的是什么：</b>{@code assertNoNegativeValues} 递归遍历整棵 JSON 树，
+     * 每个字符串叶子都要过一遍负数判定。当前实现只对 {@code startsWith("-")} 的字符串做
+     * {@code new BigDecimal(text)}，解析失败（{@code NumberFormatException}）即放行——
+     * 这正好让 {@code 晋环核告〔2026〕-0123} 通过。</p>
+     *
+     * <p><b>它防的是什么：</b>若有人把字符串分支改成「一律当数值」或「加一层白名单」，
+     * 所有带连字符的官方编号会被当场误拒（T-19-22：官方凭证格式误拒）。这正是
+     * REQ-S1-05 的验收原文，而现状之所以没暴露问题，是因为真实凭证编号恰好不以
+     * {@code -} 开头——那是运气，不是保证。</p>
+     */
+    @Test
+    @DisplayName("凭证编号带连字符前缀时正常解析，不触发「不能为负数」")
+    void testVoucherNoWithHyphenPrefixPasses() {
+        String json = """
+                {"scope1":2000,"scope2":24000,
+                 "dataSource":{"type":"THIRD_PARTY_REPORT",
+                               "voucherNo":"晋环核告〔2026〕-0123",
+                               "issuer":"山西省生态环境厅",
+                               "issuedOn":"2026-03-15"}}
+                """;
+
+        BigDecimal[] totals = EmissionDataValidator.validateAndParse(json, objectMapper);
+
+        assertEquals(4, totals.length, "四元组 [scope1, scope2, scope3, total] 长度固定");
+        assertEquals(0, new BigDecimal("2000").compareTo(totals[0]),
+                "scope1 必须是 2000，实际: " + totals[0]);
+        assertEquals(0, new BigDecimal("24000").compareTo(totals[1]),
+                "scope2 必须是 24000，实际: " + totals[1]);
+        assertEquals(0, new BigDecimal("26000").compareTo(totals[3]),
+                "总量必须是 26000，实际: " + totals[3]);
+    }
+
+    /**
+     * 同一棵树下真正的数值负数仍被拒——放行凭证不等于放行负排放。
+     *
+     * <p><b>为什么必须有这条对照：</b>只有「凭证放行」一条用例时，把整个负数校验删掉
+     * 也能全绿。这条把「放行」与「失效」区分开：{@code activity_data:-100} 必须抛 3001。</p>
+     *
+     * <p>载荷里同时放了 {@code voucherNo:"-0123"}（可解析的负数文本）作为干扰项。
+     * 断言点名 {@code activity_data}，是为了证明拦下这份载荷的是<b>真实的数值负数</b>，
+     * 而不是那个凭证字符串——两条路径的触发理由不能混为一谈。</p>
+     */
+    @Test
+    @DisplayName("同一棵树下真负数活动水平仍被拒：凭证放行不等于放行负排放")
+    void testRealNegativeStillRejectedBesideVoucher() {
+        String json = """
+                {"scope1":[{"activity_data":-100,"emission_factor":0.5}],
+                 "dataSource":{"voucherNo":"-0123","type":"METERED"},
+                 "scope2":24000}
+                """;
+
+        CarbonException ex = assertThrows(CarbonException.class, () ->
+                        EmissionDataValidator.validateAndParse(json, objectMapper),
+                "activity_data=-100 是真实的负排放，必须被拒");
+
+        assertTrue(ex.getMessage().contains("不能为负数"),
+                "文案必须含「不能为负数」，实际: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("activity_data"),
+                "必须指出触发的字段是 activity_data（不是凭证编号），实际: " + ex.getMessage());
+    }
+
+    /**
+     * 「startsWith('-') 且能解析成数字才拒」的判据钉死。
+     *
+     * <p>分两次调用构成对照：数字字符串负数必须拒；同形但不以 {@code -} 开头的自由文本
+     * 必须放行。判据一旦从「能否解析成负数」漂移成「是否含连字符」或「是否以任何符号开头」，
+     * 两条里必有一条变红。</p>
+     */
+    @Test
+    @DisplayName("数字字符串负数仍被拒、非数字凭证字符串放行（startsWith('-') 判据）")
+    void testNumericStringNegativeRejectedButVoucherPasses() {
+        String numericNegative = "{\"scope1\":\"-100.5\"}";
+
+        CarbonException ex = assertThrows(CarbonException.class, () ->
+                        EmissionDataValidator.validateAndParse(numericNegative, objectMapper),
+                "字符串 \"-100.5\" 能解析成负数，必须被拒");
+
+        assertTrue(ex.getMessage().contains("不能为负数"),
+                "文案必须含「不能为负数」，实际: " + ex.getMessage());
+
+        String voucherLike = "{\"scope1\":100,"
+                + "\"dataSource\":{\"voucherNo\":\"NO-2026-0001\",\"type\":\"OFFICIAL_DEFAULT\"}}";
+
+        BigDecimal[] totals = assertDoesNotThrow(
+                () -> EmissionDataValidator.validateAndParse(voucherLike, objectMapper),
+                "凭证编号不是排放数值，不得参与负数判定");
+
+        assertEquals(0, new BigDecimal("100").compareTo(totals[0]),
+                "scope1 必须是 100，实际: " + totals[0]);
+    }
+
     @Test
     @DisplayName("validateAndParse - 空载荷或空对象返回零值")
     void testEmptyAndBlankPayload() {
