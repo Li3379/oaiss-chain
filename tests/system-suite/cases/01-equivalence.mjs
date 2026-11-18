@@ -102,7 +102,7 @@ export const equivalenceCases = [
       reportingYear: 2026,
       transmissionVolume: 50000,
       lineLossRate: 0.05,
-      gridEmissionFactor: 0.5810
+      gridEmissionFactor: 0.5703
     },
     expectedStatus: 200,
     expectedCode: 200

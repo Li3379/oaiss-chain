@@ -47,8 +47,8 @@ async function run() {
 
     await gridInputs.nth(2).click();
     await page1.keyboard.press('Control+A');
-    await page1.keyboard.type('0.5810');
-    console.log('[Grid] 已通过真实键盘交互键入输送电量=120000, 线损率=0.055, 排放因子=0.5810');
+    await page1.keyboard.type('0.5703');
+    console.log('[Grid] 已通过真实键盘交互键入输送电量=120000, 线损率=0.055, 排放因子=0.5703');
   }
 
   // 点击核算按钮

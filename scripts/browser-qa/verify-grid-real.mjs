@@ -28,7 +28,7 @@ async function run() {
   await gridTab.click();
   await page.waitForTimeout(500);
 
-  // 4. 填写电网参数（输送电量 120,000 MWh，线损率 0.055，排放因子 0.5810）
+  // 4. 填写电网参数（输送电量 120,000 MWh，线损率 0.055，排放因子 0.5703）
   await page.evaluate(() => {
     function setInput(selector, val) {
       const el = document.querySelector(selector);
@@ -55,7 +55,7 @@ async function run() {
       inputs[3].dispatchEvent(new Event('blur', { bubbles: true }));
     }
     if (inputs[4]) {
-      inputs[4].value = '0.5810';
+      inputs[4].value = '0.5703';
       inputs[4].dispatchEvent(new Event('input', { bubbles: true }));
       inputs[4].dispatchEvent(new Event('change', { bubbles: true }));
       inputs[4].dispatchEvent(new Event('blur', { bubbles: true }));

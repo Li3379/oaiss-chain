@@ -222,7 +222,8 @@ class CarbonTwoNumberPayloadTest {
                 "因子值必须是数值，实际: " + inputs.get("gridEmissionFactor"));
         assertEquals(0, inputs.get("gridEmissionFactor").decimalValue()
                         .compareTo(new BigDecimal("0.5703")),
-                "因子值必须逐字保留 0.5703（0.581 已废弃），实际: " + inputs.get("gridEmissionFactor"));
+                "因子值必须逐字保留 0.5703（2022 年度全国口径；2021 年度旧值已废弃），实际: "
+                        + inputs.get("gridEmissionFactor"));
         assertTrue(inputs.get("gridFactorYear").isInt(),
                 "因子年度必须是整数，实际: " + inputs.get("gridFactorYear"));
         assertEquals(2022, inputs.get("gridFactorYear").asInt(),

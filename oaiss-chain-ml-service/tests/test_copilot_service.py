@@ -92,6 +92,14 @@ def test_copilot_service_policy_qa():
     req2 = PolicyQARequest(question="什么是范围二外购电力？")
     res2 = service.answer_policy_question(req2)
     assert "间接" in res2.answer
+    # 因子值是用户可见结论，回退成旧年度值必须被这条拦住。
+    assert "0.5703" in res2.answer, (
+        "范围二答案必须给出 2022 年度全国电网平均排放因子 0.5703；"
+        "回退成 2021 年度旧值或其他并行口径（0.5366/0.5856/0.8325）即为错"
+    )
+    assert "区域电网" not in res2.answer, (
+        "范围二答案不得再称「区域电网」：本仓无 region 字段，且区域值属参考口径非履约口径（D-19-04）"
+    )
 
     # Oxidation factor
     req3 = PolicyQARequest(question="碳氧化率OF是什么意思？")
