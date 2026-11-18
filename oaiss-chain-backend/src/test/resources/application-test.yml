@@ -13,7 +13,14 @@ oaiss:
 
 # 关闭双向拍卖自动撮合：测试上下文里后台出清会修改订单/资金状态，干扰断言。
 # 生产/本地开发默认开启，见 application.yml
+#
+# 关闭图形验证码：真实 HTTP 集成测试（如 Scope1InvariantHttpTest）要经
+# /auth/login 拿 token，而验证码需要人眼识图，自动化测试无法通过。
+# 生产默认 true（application.yml:154），此处仅对测试 profile 放开。
 app:
+  security:
+    captcha:
+      enabled: false
   auction:
     auto-matching:
       enabled: false
