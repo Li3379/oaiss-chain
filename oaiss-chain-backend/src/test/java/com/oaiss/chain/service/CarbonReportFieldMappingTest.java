@@ -76,13 +76,13 @@ class CarbonReportFieldMappingTest {
                 org.mockito.Mockito.mock(com.oaiss.chain.repository.ReportChainRecordRepository.class));
     }
 
-    /** 与前端 CarbonUpload 提交的最小合法载荷一致（scope1 明细为空数组） */
+    /** 与前端 CarbonUpload 提交的最小合法载荷一致（scope1 为正标量，其余可缺省） */
     private CarbonReportRequest fullRequest() {
         CarbonReportRequest request = new CarbonReportRequest();
         request.setAccountingPeriod("2026-Q1");
         request.setTitle("2026年一季度发电碳排放报告");
         request.setReportType(1);
-        request.setEmissionData("{\"scope1\":[]}");
+        request.setEmissionData("{\"scope1\":2000}");
         request.setPeriodYear(2026);
         request.setPeriodQuarter(1);
         request.setOutputQuantity(new BigDecimal("1234.5678"));
@@ -167,7 +167,7 @@ class CarbonReportFieldMappingTest {
                   "accountingPeriod": "2026-Q1",
                   "title": "2026年一季度发电碳排放报告",
                   "reportType": 1,
-                  "emissionData": "{\\"scope1\\":[]}",
+                  "emissionData": "{\\"scope1\\":2000}",
                   "periodYear": 2026,
                   "periodQuarter": 1,
                   "outputQuantity": 1234.5678,

@@ -151,7 +151,7 @@ class CarbonServiceTest {
                 .accountingPeriod("2024-Q1")
                 .title("Test Carbon Report")
                 .reportType(1)
-                .emissionData("{\"scope1\":[]}")
+                .emissionData("{\"scope1\":2000}")
                 .status(ReportStatusEnum.DRAFT.getCode())
                 .totalEmission(BigDecimal.ZERO)
                 .build();
@@ -163,7 +163,7 @@ class CarbonServiceTest {
         reportRequest.setAccountingPeriod("2024-Q1");
         reportRequest.setTitle("Test Report");
         reportRequest.setReportType(1);
-        reportRequest.setEmissionData("{\"scope1\":[]}");
+        reportRequest.setEmissionData("{\"scope1\":2000}");
     }
 
     @Test
@@ -191,10 +191,10 @@ class CarbonServiceTest {
     @DisplayName("submit report success")
     void testSubmitReportSuccess() throws Exception {
         testReport.setStatus(ReportStatusEnum.DRAFT.getCode());
-        testReport.setEmissionData("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+        testReport.setEmissionData("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
 
         ObjectMapper realMapper = new ObjectMapper();
-        var mockNode = realMapper.readTree("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+        var mockNode = realMapper.readTree("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
 
         when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
@@ -211,10 +211,10 @@ class CarbonServiceTest {
     @DisplayName("submitReport-签名成功时报告携带签名")
     void testSubmitReport_signSuccess_setsSignature() throws Exception {
         testReport.setStatus(ReportStatusEnum.DRAFT.getCode());
-        testReport.setEmissionData("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+        testReport.setEmissionData("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
 
         ObjectMapper realMapper = new ObjectMapper();
-        var mockNode = realMapper.readTree("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+        var mockNode = realMapper.readTree("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
 
         SignatureResult signed = SignatureResult.builder()
                 .signature("SIG-BASE64")
@@ -239,10 +239,10 @@ class CarbonServiceTest {
     @DisplayName("submitReport-签名失败跳过签名仍可提交（放行语义，不阻断）")
     void testSubmitReport_signFailure_skipsSignatureAndSubmits() throws Exception {
         testReport.setStatus(ReportStatusEnum.DRAFT.getCode());
-        testReport.setEmissionData("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+        testReport.setEmissionData("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
 
         ObjectMapper realMapper = new ObjectMapper();
-        var mockNode = realMapper.readTree("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+        var mockNode = realMapper.readTree("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
 
         when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
@@ -872,17 +872,25 @@ class CarbonServiceTest {
         verify(carbonReportRepository, never()).save(any(CarbonReport.class));
     }
 
+    /**
+     * REQ-S1-02 的预期后果，<b>不是回归</b>：null 载荷与 {@code {"scope1":0}} 同等语义。
+     *
+     * <p>{@code validateAndParse(null)} 返回全 0，于是 {@code scope1=0}——新不变量把
+     * 「静默建一份零排放报告」变成「明确拒绝」。这里不可能「补一个 scope1 再断言成功」：
+     * null 载荷里根本无处可补，那样写只会得到一个不存在的夹具。</p>
+     */
     @Test
-    @DisplayName("create report with null emission data")
+    @DisplayName("create report with null emission data is rejected by the scope1 invariant")
     void testCreateReportWithNullEmissionData() {
         reportRequest.setEmissionData(null);
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
-        when(carbonReportRepository.save(any(CarbonReport.class))).thenReturn(testReport);
 
-        CarbonReportResponse response = carbonService.createReport(currentUser, reportRequest);
-
-        assertNotNull(response);
-        verify(carbonReportRepository, times(1)).save(any(CarbonReport.class));
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> carbonService.createReport(currentUser, reportRequest),
+                "null 排放数据不再静默建零排放报告");
+        assertEquals(ErrorCode.CARBON_DATA_SUBMIT_FAILED, ex.getCode(),
+                "必须与 {\"scope1\":0} 同码，实际: " + ex.getMessage());
+        verify(carbonReportRepository, never()).save(any(CarbonReport.class));
     }
 
     @Test
@@ -995,7 +1003,7 @@ class CarbonServiceTest {
     @Test
     @DisplayName("create report accepts in-range national standard coal parameters (20908 / 27.84)")
     void testCreateReportAcceptsInRangeNationalStandardInputs() throws Exception {
-        String emissionJson = "{\"scope1\":[],\"nationalStandardInputs\":"
+        String emissionJson = "{\"scope1\":2000,\"nationalStandardInputs\":"
                 + "{\"templateType\":\"POWGEN_25\",\"rawCoalNcv\":20908,\"rawCoalCc\":27.84}}";
         reportRequest.setEmissionData(emissionJson);
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
@@ -1027,7 +1035,7 @@ class CarbonServiceTest {
     @DisplayName("量级边界契约：消耗量 Fc 越界放行（无国标锚点），同载荷的 Ncv 越界必须被拒")
     void testMagnitudeBoundaryCoversNcvButNotFc() throws Exception {
         // 消耗量 999999999 t 不在窗口表内——按 D-06 刻意放行
-        String fcOnly = "{\"scope1\":[],\"nationalStandardInputs\":"
+        String fcOnly = "{\"scope1\":2000,\"nationalStandardInputs\":"
                 + "{\"templateType\":\"POWGEN_25\",\"rawCoalFc\":999999999,\"rawCoalNcv\":20908}}";
         reportRequest.setEmissionData(fcOnly);
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
@@ -1386,10 +1394,10 @@ class CarbonServiceTest {
     @DisplayName("submitReport-REJECTED状态可以重新提交")
     void testSubmitReportSuccessRejectedStatus() {
         testReport.setStatus(ReportStatusEnum.REJECTED.getCode());
-        testReport.setEmissionData("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+        testReport.setEmissionData("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
         ObjectMapper realMapper = new ObjectMapper();
         try {
-            var mockNode = realMapper.readTree("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+            var mockNode = realMapper.readTree("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
             when(objectMapper.readTree(any(String.class))).thenReturn(mockNode);
         } catch (Exception e) {
             throw new RuntimeException(e);
@@ -1422,10 +1430,10 @@ class CarbonServiceTest {
         // 判定不能用「状态是驳回」，否则会误伤「驳回后原样重提」的无密钥存量企业。
         // 正确判据是：报告里已有一份签名，但它与当前内容对不上（说明被编辑过）。
         testReport.setSignatureData("stale-signature-from-before-edit");
-        testReport.setEmissionData("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+        testReport.setEmissionData("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
         ObjectMapper realMapper = new ObjectMapper();
         try {
-            var mockNode = realMapper.readTree("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+            var mockNode = realMapper.readTree("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
             when(objectMapper.readTree(any(String.class))).thenReturn(mockNode);
         } catch (Exception e) {
             throw new RuntimeException(e);
@@ -1454,10 +1462,10 @@ class CarbonServiceTest {
         // 企业从未生成密钥、报告也从未签过名。驳回 ≠ 已编辑，不能要求他先有密钥。
         testReport.setStatus(ReportStatusEnum.REJECTED.getCode());
         testReport.setSignatureData(null);
-        testReport.setEmissionData("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+        testReport.setEmissionData("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
         ObjectMapper realMapper = new ObjectMapper();
         try {
-            var mockNode = realMapper.readTree("{\"scope1\":[],\"scope2\":[],\"scope3\":[]}");
+            var mockNode = realMapper.readTree("{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}");
             when(objectMapper.readTree(any(String.class))).thenReturn(mockNode);
         } catch (Exception e) {
             throw new RuntimeException(e);
@@ -1535,7 +1543,7 @@ class CarbonServiceTest {
     @Test
     @DisplayName("createReport-仅scope2数据")
     void testCreateReportWithScope2Only() {
-        String emissionData = "{\"scope2\":[{\"activity_data\":\"200\",\"emission_factor\":\"1.5\"}]}";
+        String emissionData = "{\"scope1\":2000,\"scope2\":[{\"activity_data\":\"200\",\"emission_factor\":\"1.5\"}]}";
         reportRequest.setEmissionData(emissionData);
 
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
@@ -1548,7 +1556,7 @@ class CarbonServiceTest {
     @Test
     @DisplayName("createReport-仅scope3数据")
     void testCreateReportWithScope3Only() {
-        String emissionData = "{\"scope3\":[{\"activity_data\":\"50\",\"emission_factor\":\"3.0\"}]}";
+        String emissionData = "{\"scope1\":2000,\"scope3\":[{\"activity_data\":\"50\",\"emission_factor\":\"3.0\"}]}";
         reportRequest.setEmissionData(emissionData);
 
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
@@ -1561,7 +1569,7 @@ class CarbonServiceTest {
     @Test
     @DisplayName("createReport-scope2+scope3数据")
     void testCreateReportWithScope2And3() {
-        String emissionData = "{\"scope2\":[{\"activity_data\":\"200\",\"emission_factor\":\"1.5\"}],\"scope3\":[{\"activity_data\":\"50\",\"emission_factor\":\"3.0\"}]}";
+        String emissionData = "{\"scope1\":2000,\"scope2\":[{\"activity_data\":\"200\",\"emission_factor\":\"1.5\"}],\"scope3\":[{\"activity_data\":\"50\",\"emission_factor\":\"3.0\"}]}";
         reportRequest.setEmissionData(emissionData);
 
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
@@ -1574,7 +1582,7 @@ class CarbonServiceTest {
     @Test
     @DisplayName("createReport-空scope数组数据")
     void testCreateReportWithEmptyScopeArrays() {
-        String emissionData = "{\"scope1\":[],\"scope2\":[],\"scope3\":[]}";
+        String emissionData = "{\"scope1\":2000,\"scope2\":[],\"scope3\":[]}";
         reportRequest.setEmissionData(emissionData);
 
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
@@ -1736,7 +1744,7 @@ class CarbonServiceTest {
     @Test
     @DisplayName("parseEmissionTotals-仅scope2有数据(mock objectMapper),覆盖scope1/scope3缺失分支和scope2循环体")
     void testCreateReportScope2OnlyWithParsedData() throws Exception {
-        String emissionData = "{\"scope2\":[{\"activity_data\":\"200\",\"emission_factor\":\"1.5\"}]}";
+        String emissionData = "{\"scope1\":2000,\"scope2\":[{\"activity_data\":\"200\",\"emission_factor\":\"1.5\"}]}";
         reportRequest.setEmissionData(emissionData);
 
         ObjectMapper realMapper = new ObjectMapper();
@@ -1754,7 +1762,7 @@ class CarbonServiceTest {
     @Test
     @DisplayName("parseEmissionTotals-仅scope3有数据(mock objectMapper),覆盖scope3循环体执行")
     void testCreateReportScope3OnlyWithParsedData() throws Exception {
-        String emissionData = "{\"scope3\":[{\"activity_data\":\"50\",\"emission_factor\":\"3.0\"}]}";
+        String emissionData = "{\"scope1\":2000,\"scope3\":[{\"activity_data\":\"50\",\"emission_factor\":\"3.0\"}]}";
         reportRequest.setEmissionData(emissionData);
 
         ObjectMapper realMapper = new ObjectMapper();
@@ -2388,7 +2396,7 @@ class CarbonServiceTest {
     @Test
     @DisplayName("不含 nationalStandardInputs 的载荷照旧成功（本阶段不扩展三列/计算器路径）")
     void createReport_acceptsLegacyEmissionDataWithoutNationalStandardInputs() {
-        reportRequest.setEmissionData("{\"scope1\":[]}");
+        reportRequest.setEmissionData("{\"scope1\":2000}");
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
         when(carbonReportRepository.save(any(CarbonReport.class))).thenReturn(testReport);
 
@@ -2417,7 +2425,7 @@ class CarbonServiceTest {
     @DisplayName("0 值不判量级（模板语义：0 = 该燃料未启用）")
     void createReport_skipsZeroMagnitudeValues() throws Exception {
         reportRequest.setEmissionData(
-                "{\"scope1\":[],\"nationalStandardInputs\":{\"templateType\":\"POWGEN_25\",\"rawCoalNcv\":0}}");
+                "{\"scope1\":2000,\"nationalStandardInputs\":{\"templateType\":\"POWGEN_25\",\"rawCoalNcv\":0}}");
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
         when(carbonReportRepository.save(any(CarbonReport.class))).thenReturn(testReport);
         stubRealReadTree();
