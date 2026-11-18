@@ -1536,7 +1536,28 @@ public class CarbonService {
         }
 
         // 缺 templateType 或取值非法都应由 fromCode 抛出可操作的 3003，不静默跳过。
-        TemplateType type = TemplateType.fromCode(inputs.path("templateType").asText(null));
+        //
+        // 但「没有 templateType」不等于「想绕过校验」（19-01 / T-19-03b）：
+        // 两数载荷（scope1 + scope2 两个标量）按 D-19-01 / D-19-04 必须把因子三要素
+        // （gridEmissionFactor / gridFactorYear / gridFactorSource）写进 nationalStandardInputs，
+        // 而它不是任何国标模板的产物，**不该**伪造一个 templateType。
+        // 若在这里无条件调 fromCode(null)，REQ-S1-01 的两数报告根本建不出来（3003 死锁）。
+        //
+        // 分流判据是「这个对象里有没有可判的量级字段」，不是「调用方像不像好人」：
+        //   a) 显式给了非空白 templateType → 原路径，未知值照旧抛 3003（棘轮不变）；
+        //   b) 没给 templateType，且对象里没有任何量级窗口键 → 无键可判，放行不构成绕过
+        //      ——MagnitudeValidator 只遍历窗口表内的键，没有键时它本来就一条都判不出来；
+        //   c) 没给 templateType，但带了煤质参数（rawCoalNcv 等）→ 仍走 fromCode(null) 抛 3003：
+        //      「有可判的参数就必须说明模板类型」的原意保持不变，T-13-34 的绕过面没有被打开。
+        String templateTypeCode = inputs.path("templateType").asText(null);
+        if (templateTypeCode == null || templateTypeCode.isBlank()) {
+            if (!hasAnyMagnitudeWindowKey(inputs)) {
+                // 情形 b：无键可判。放行不是「跳过校验」，而是「本来就没有校验对象」。
+                return;
+            }
+            // 情形 c：有可判的煤质参数，落到下面的 fromCode(null) 抛 3003。
+        }
+        TemplateType type = TemplateType.fromCode(templateTypeCode);
         List<String> violations = MagnitudeValidator.collectOutOfRangeFields(
                 inputs, type, unitConversionService);
         if (!violations.isEmpty()) {
@@ -1544,6 +1565,34 @@ public class CarbonService {
             throw new CarbonException(ErrorCode.DATA_OUT_OF_RANGE,
                     "排放数据量级校验未通过：" + String.join("；", violations));
         }
+    }
+
+    /**
+     * 判断 {@code nationalStandardInputs} 里是否出现了任何一张量级窗口表覆盖的键。
+     *
+     * <p><b>为什么按「窗口表键的并集」判：</b>键集合的唯一维护点是
+     * {@link com.oaiss.chain.excel.TemplateFieldRegistry#magnitudeWindows(TemplateType)}。
+     * 在这里另写一份字段清单，等于制造第二份真相源——将来窗口表增删一个键，
+     * 这里的放行判据会静默失准（要么误拒合法载荷，要么放过需要校验的载荷）。
+     *
+     * <p><b>为什么键存在就判 true、不看值：</b>值为 0 或非数值时
+     * {@code MagnitudeValidator} 也不判量级，但「填了 0」与「完全没提这个参数」
+     * 是两种不同的申报意图。只要客户端提到了任何一个可判字段，就要求它说明模板类型；
+     * 这只是要求一份说明，不会误杀合法数据。
+     *
+     * @param inputs 已确认为对象的 {@code nationalStandardInputs}
+     * @return 存在任一量级窗口键时返回 true
+     */
+    private static boolean hasAnyMagnitudeWindowKey(JsonNode inputs) {
+        for (TemplateType candidate : TemplateType.values()) {
+            for (String windowKey : com.oaiss.chain.excel.TemplateFieldRegistry
+                    .magnitudeWindows(candidate).keySet()) {
+                if (inputs.has(windowKey)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private CarbonReportResponse toResponse(CarbonReport report) {
