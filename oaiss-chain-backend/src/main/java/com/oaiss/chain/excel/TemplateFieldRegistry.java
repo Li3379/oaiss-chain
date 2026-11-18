@@ -94,7 +94,10 @@ public final class TemplateFieldRegistry {
 
             // ==================== 净购入电力 ====================
             numeric("purchasedElectricity", "净购入电量 AD电", "MWh", "5000"),
-            numeric("electricityEmissionFactor", "区域电网排放因子 EF电", "tCO2/MWh", "0.5810"),
+            // 示例值是企业在模板上唯一看得见的「该填多少」：2022 年度全国电网平均排放因子
+            // （生态环境部 2023-02-04 通知）。官方尚未发布 2023 年度以后的履约口径因子，
+            // 因此这里既不写更旧年度，也不写 0.5366/0.5856/0.8325 那套参考使用口径。
+            numeric("electricityEmissionFactor", "全国电网平均排放因子 EF电", "tCO2/MWh", "0.5703"),
 
             // ==================== 元数据 ====================
             // 年份是「同企业同周期唯一」键的组成部分，无限区间时一个手滑的 9999 会
@@ -121,8 +124,10 @@ public final class TemplateFieldRegistry {
      * {@code importEmissionFactor}（服务从不读取，填了却毫无效果）。</p>
      */
     private static final List<TemplateField> POWERGRID_9_FIELDS = List.of(
-            new TemplateField("gridEmissionFactor", "电网排放因子", "tCO2/MWh",
-                    BigDecimal.ZERO, null, true, TemplateField.CellKind.DECIMAL, "0.5810"),
+            // 与发电模板同源同值：0.5703 是 2022 年度全国电网平均排放因子（生态环境部
+            // 2023-02-04 通知），不是企业所在区域的区域值，也不是任何「最新年度」猜测值。
+            new TemplateField("gridEmissionFactor", "全国电网平均排放因子", "tCO2/MWh",
+                    BigDecimal.ZERO, null, true, TemplateField.CellKind.DECIMAL, "0.5703"),
             numeric("generationVolume", "发电量", "MWh", "42000"),
             numeric("importedElectricity", "外购电量", "MWh", "0"),
             numeric("exportedElectricity", "外售电量", "MWh", "0"),
