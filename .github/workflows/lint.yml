@@ -71,6 +71,7 @@ jobs:
           run_gate scripts/gates/quota-ledger-verify.mjs
           run_gate scripts/gates/image-availability-verify.mjs
           run_gate scripts/gates/version-verify.mjs
+          run_gate scripts/gates/coef-consistency-verify.mjs
 
           if [ ${#failed[@]} -gt 0 ]; then
             echo ""
