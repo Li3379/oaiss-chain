@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.H2IntegrationTest;
 import com.oaiss.chain.dto.CarbonReportRequest;
 import com.oaiss.chain.dto.CarbonReportResponse;
+import com.oaiss.chain.dto.SignatureResult;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.User;
@@ -13,6 +14,7 @@ import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.CarbonService;
+import com.oaiss.chain.service.DigitalSignatureService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -93,6 +95,26 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
 
     private static final String DATA_SOURCE_VOUCHER_NO = "晋环核告〔2026〕-0123";
 
+    /**
+     * 存量 25 参载荷：{@code nationalStandardInputs} 齐全、{@code templateType=POWGEN_25}、
+     * 无 {@code dataSource}。预期 total = 2091.3 + 2851.5 = 4942.8。
+     */
+    private static final String LEGACY_25_PARAM_EMISSION_DATA =
+            "{\"scope1\":[{\"name\":\"原煤\",\"activity_data\":1000,\"emission_factor\":2.0913}],"
+                    + "\"scope2\":[{\"name\":\"净购入电力\",\"activity_data\":5000,\"emission_factor\":0.5703}],"
+                    + "\"nationalStandardInputs\":{"
+                    + "\"templateType\":\"POWGEN_25\","
+                    + "\"rawCoalFc\":1000,\"rawCoalNcv\":20908,\"rawCoalCc\":27.84,\"rawCoalOf\":0.98,"
+                    + "\"cleanedCoalFc\":0,\"cleanedCoalNcv\":0,\"cleanedCoalCc\":0,\"cleanedCoalOf\":0,"
+                    + "\"otherWashedCoalFc\":0,\"otherWashedCoalNcv\":0,\"otherWashedCoalCc\":0,\"otherWashedCoalOf\":0,"
+                    + "\"briquetteFc\":0,\"briquetteNcv\":0,\"briquetteCc\":0,\"briquetteOf\":0,"
+                    + "\"otherCoalFc\":0,\"otherCoalNcv\":0,\"otherCoalCc\":0,\"otherCoalOf\":0,"
+                    + "\"purchasedElectricity\":5000,\"electricityEmissionFactor\":0.5703,"
+                    + "\"desulfEmissionFactor\":0.44,\"desulfConversionRate\":0.95"
+                    + "}}";
+
+    private static final BigDecimal LEGACY_EXPECTED_TOTAL = new BigDecimal("4942.8");
+
     private static final BigDecimal EXPECTED_TOTAL = new BigDecimal("26000");
     private static final BigDecimal EXPECTED_SCOPE1 = new BigDecimal("2000");
     private static final BigDecimal EXPECTED_SCOPE2 = new BigDecimal("24000");
@@ -103,6 +125,7 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
     @Autowired private EnterpriseRepository enterpriseRepository;
     @Autowired private CarbonReportRepository carbonReportRepository;
     @Autowired private CarbonService carbonService;
+    @Autowired private DigitalSignatureService digitalSignatureService;
 
     private User enterpriseUser;
     private Enterprise enterprise;
@@ -223,6 +246,61 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
                 "凭证编号含全角括号与连字符，不得被清洗或转义");
         assertEquals("山西省生态环境厅", dataSource.path("issuer").asText());
         assertEquals("2026-03-15", dataSource.path("issuedOn").asText());
+    }
+
+    // ==================== Task 3：存量 25 参报告兼容 ====================
+
+    @Test
+    @DisplayName("存量 25 参报告仍可创建，且生产验签被双向钉在 emissionData 原文上")
+    void legacy25ParamReport_stillCreatesAndProductionVerifierUsesRawEmissionData() {
+        CarbonReportRequest request = twoNumberRequest("2025-Q4", "存量 25 参报告", 2025, 4);
+        request.setEmissionData(LEGACY_25_PARAM_EMISSION_DATA);
+        // 刻意不设 outputQuantity / unitType：这正是存量报告的形态
+        CarbonReportResponse created = carbonService.createReport(jwt, request);
+
+        CarbonReport report = carbonReportRepository.findByIdAndDeletedFalse(created.getId())
+                .orElseThrow(() -> new AssertionError("存量报告未能落库: id=" + created.getId()));
+
+        assertTrue(LEGACY_EXPECTED_TOTAL.subtract(report.getTotalEmission()).abs()
+                        .compareTo(new BigDecimal("0.01")) < 0,
+                "存量报告 total_emission 应约等于 4942.8，实际: " + report.getTotalEmission());
+        assertNull(report.getOutputQuantity(), "存量报告不应有产量");
+        assertNull(report.getUnitType(), "存量报告不应有机组类别");
+
+        // 真实密钥：test profile 的 RSA_KEK 已在 application-test.yml 配好，
+        // BusinessScenarioTest 同 profile 已跑通；此处不设降级分支。
+        digitalSignatureService.generateKeyPair(enterpriseUser.getId());
+
+        // ---- 负向：把「三段包裹载荷」签上，生产验签必须判 false ----
+        //
+        // 为什么这样才算 fail-signal：signaturePayload 是包级可见，本测试在 integration 包
+        // 调不到；而「自己把 emissionData 传给 signReport 再调 verifySignature」恒为 true，
+        // 无论 signaturePayload 写了什么——那是一条不可能失败的断言。因此这里签的是
+        // 「若守卫退化成无条件包裹，生产端会用来验签的那份字符串」，再看生产入口的结论。
+        String wrappedPayload = "{\"emissionData\":" + LEGACY_25_PARAM_EMISSION_DATA
+                + ",\"outputQuantity\":null,\"unitType\":null}";
+        SignatureResult wrappedSignature = digitalSignatureService.signReport(
+                enterpriseUser.getId(), wrappedPayload);
+        assertNotNull(wrappedSignature.getSignature());
+
+        report.setSignatureData(wrappedSignature.getSignature());
+        carbonReportRepository.save(report);
+
+        assertEquals(Boolean.FALSE, carbonService.getReport(jwt, report.getId()).getSignatureValid(),
+                "签在三段包裹载荷上的签名，生产验签必须为 false"
+                        + "（为 true 说明 signaturePayload 对存量报告也做了包裹）");
+
+        // ---- 正向：把 emissionData 原文签上，生产验签必须判 true ----
+        SignatureResult rawSignature = digitalSignatureService.signReport(
+                enterpriseUser.getId(), LEGACY_25_PARAM_EMISSION_DATA);
+        assertNotNull(rawSignature.getSignature());
+
+        report.setSignatureData(rawSignature.getSignature());
+        carbonReportRepository.save(report);
+
+        assertEquals(Boolean.TRUE, carbonService.getReport(jwt, report.getId()).getSignatureValid(),
+                "签在 emissionData 原文上的签名，生产验签必须为 true"
+                        + "（不为 true 说明存量报告的签名载荷被改了，哪怕只追加一个键）");
     }
 
     // ==================== helpers ====================
