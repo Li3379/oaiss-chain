@@ -950,6 +950,23 @@ function hydrateFromProps() {
   attachmentList.value = []
   formModel.emissionData = init?.emissionData || ''
   jsonManuallyEdited.value = !!init?.emissionData
+
+  // 核算周期与配额参数回填。
+  //
+  // 早先这里刻意不回填，理由是「响应 DTO 没有这四项」——但该理由已经失效：
+  // CarbonReportResponse 现已返回 periodYear / periodQuarter / outputQuantity /
+  // unitType / outputUnit。不回填的直接后果是「修改重提」打开编辑窗后
+  // 周期下拉只剩空占位符（年份 / 季度），用户以为数据丢了。
+  //
+  // 兜底：老报告的这四列可能是 NULL（历史数据，或经 API 直建未传），
+  // 而 accountingPeriod（如 2025-Q2）里本来就带着年与季度，
+  // 用同一个 parseAccountingPeriod 反解即可，不必要求用户重选。
+  const derivedPeriod = parseAccountingPeriod(init?.accountingPeriod)
+  formModel.periodYear = init?.periodYear ?? derivedPeriod.year
+  formModel.periodQuarter = init?.periodQuarter ?? derivedPeriod.quarter
+  formModel.outputQuantity = init?.outputQuantity ?? null
+  formModel.outputUnit = init?.outputUnit || 'MWh'
+  formModel.unitType = init?.unitType || ''
 }
 
 watch(
