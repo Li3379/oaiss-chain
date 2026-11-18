@@ -238,20 +238,48 @@ async function onDownloadAttachment(attachment: ReviewAttachment): Promise<void>
 
 // 规则预检（非 AI 模型）：仅根据「验签结果 + 排放量 + 佐证附件」三类确定性事实生成提示，
 // 不做推断、不调用任何模型端点。审核结论必须由审核员自行判断。
+// 验签结果是**三态**，不是布尔：后端对「无签名」返回 null（ReviewerService:156
+// 明写「无签名 → null」）。早先这里写 `signatureValid !== false`，把 null 也判成
+// 「通过」，于是完全没签过名的报告在预检卡上显示「签名核验通过、未发现报文篡改痕迹」——
+// 审核员据此放行，而审计时无法解释。三态必须分开说，不能把「无法判断」说成「通过」。
+type SignatureState = 'valid' | 'invalid' | 'missing'
+const signatureState = computed<SignatureState>(() => {
+  const v = reviewingRow.value?.signatureValid
+  if (v === true) return 'valid'
+  if (v === false) return 'invalid'
+  return 'missing'
+})
+
 const rulePrecheck = computed(() => {
   if (!reviewingRow.value) return null
-  const sigOk = reviewingRow.value.signatureValid !== false
+  const sig = signatureState.value
   const total = Number(reviewingRow.value.totalEmission) || 0
   const hasAttachments = reviewAttachments.value.length > 0
 
+  // 只有「验签通过」算 CHECK_PASS；未签名与验签失败都必须是需要关注的状态
+  const passed = sig === 'valid'
+  const statusText = sig === 'valid'
+    ? t('auditList.rulePrecheckPass')
+    : sig === 'invalid'
+      ? t('auditList.rulePrecheckAttention')
+      : t('auditList.rulePrecheckUnsigned')
+  const findingText = sig === 'valid'
+    ? t('auditList.ruleFindingSignatureOk')
+    : sig === 'invalid'
+      ? t('auditList.ruleFindingSignatureInvalid')
+      : t('auditList.ruleFindingSignatureMissing')
+  const commentText = sig === 'valid'
+    ? t('auditList.ruleCommentSignatureOk')
+    : sig === 'invalid'
+      ? t('auditList.ruleCommentSignatureInvalid')
+      : t('auditList.ruleCommentSignatureMissing')
+
   return {
-    status: sigOk ? 'CHECK_PASS' : 'CHECK_ATTENTION',
-    statusText: sigOk ? t('auditList.rulePrecheckPass') : t('auditList.rulePrecheckAttention'),
-    statusType: (sigOk ? 'success' : 'warning') as 'success' | 'warning',
+    status: passed ? 'CHECK_PASS' : 'CHECK_ATTENTION',
+    statusText,
+    statusType: (passed ? 'success' : 'warning') as 'success' | 'warning',
     findings: [
-      sigOk
-        ? t('auditList.ruleFindingSignatureOk')
-        : t('auditList.ruleFindingSignatureInvalid'),
+      findingText,
       total > 0
         ? t('auditList.ruleFindingTotalPresent', { total: total.toFixed(2) })
         : t('auditList.ruleFindingTotalMissing'),
@@ -259,9 +287,7 @@ const rulePrecheck = computed(() => {
         ? t('auditList.ruleFindingAttachmentsPresent', { count: reviewAttachments.value.length })
         : t('auditList.ruleFindingAttachmentsMissing'),
     ],
-    recommendedComment: sigOk
-      ? t('auditList.ruleCommentSignatureOk')
-      : t('auditList.ruleCommentSignatureInvalid'),
+    recommendedComment: commentText,
   }
 })
 
