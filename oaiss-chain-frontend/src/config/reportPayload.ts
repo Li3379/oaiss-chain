@@ -371,3 +371,82 @@ export function buildEmissionData(inputs: MeasuredInputs): string {
 
   return JSON.stringify(root, null, 2)
 }
+
+/**
+ * 两数收敛表单的入参（Phase 20 的简化流程消费；与 25 参路径**并列**存在）。
+ *
+ * 与 `MeasuredInputs` 的区别不是「参数多少」而是「谁负责算」：这里企业只给
+ * 两个排放量，煤种与化验数据不再逐个录入，直接排放量由企业自行核算后填报。
+ */
+export interface TwoNumberInputs {
+  /** 化石燃料燃烧（范围一）排放量，吨 CO₂e */
+  fossilEmission?: number | null
+  /** 净购入电量，MWh */
+  purchasedElectricity?: number | null
+  /** 电网排放因子；缺省取系统预置的 2022 年度全国因子 */
+  electricityEmissionFactor?: number | null
+  /** 数据来源声明；未声明时载荷不出现该键 */
+  dataSource?: DataSourceDeclaration | null
+}
+
+/**
+ * 由「两个排放量」构造 `emissionData` JSON 字符串。
+ *
+ * 形状是 REQ-S1-01 的裸载荷：标量 `scope1` + 一行 `scope2`，**不带** `templateType`。
+ *
+ * 与 `buildEmissionData` 并列而非替换——25 参路径仍是向导的默认构造器，两者互不调用。
+ *
+ * 行为（顺序即载荷键序）：
+ *   1. `fossilEmission` 非有限数或 `<= 0` → 返回空串。**不写 `scope1: 0`**：
+ *      0 正是后端 19-02 要拒绝的形态，前端不该生产它，也不该替企业声明
+ *      「本期无直接排放」。
+ *   2. `root.scope1 = fossilEmission`（标量，不是数组）。
+ *   3. `purchasedElectricity` 有限且 `> 0` 时写 `scope2` 一行与因子三要素；
+ *      因子取不到时不写 scope2 行（不编造）。
+ *   4. `nationalStandardInputs` 只在确实写了至少一个键时才挂到载荷上。
+ *   5. `dataSource` 经 `buildDataSource` 处理，非 null 才写键。
+ *   6. 不写 `desulf` / `totalEmission` / `scope3`：缺省即 0 由后端
+ *      `parsePositiveOrZero` 处理，写 0 等于替企业声明「本期无过程排放」。
+ *
+ * @returns `emissionData` JSON 字符串；`fossilEmission` 缺失或非正时为空串
+ */
+export function buildTwoNumberEmissionData(inputs: TwoNumberInputs): string {
+  const fossilEmission = asNumber(inputs.fossilEmission)
+  if (fossilEmission === null || fossilEmission <= 0) return ''
+
+  const root: JsonRecord = { scope1: fossilEmission }
+  const nationalStandardInputs: JsonRecord = {}
+
+  const purchasedElectricity = asNumber(inputs.purchasedElectricity)
+  if (purchasedElectricity !== null && purchasedElectricity > 0) {
+    const electricityEmissionFactor =
+      asNumber(inputs.electricityEmissionFactor) ?? systemPresetValue('gridEmissionFactor') ?? null
+
+    nationalStandardInputs.purchasedElectricity = purchasedElectricity
+
+    // 因子三要素与 scope2 行同源写入；因子取不到时只留电量，不编造排放行
+    if (electricityEmissionFactor !== null) {
+      root.scope2 = [
+        {
+          name: NET_PURCHASED_ELECTRICITY_NAME,
+          activity_data: purchasedElectricity,
+          emission_factor: electricityEmissionFactor,
+        },
+      ]
+      nationalStandardInputs.electricityEmissionFactor = electricityEmissionFactor
+      nationalStandardInputs.gridEmissionFactor = electricityEmissionFactor
+      nationalStandardInputs.gridFactorYear = GRID_FACTOR_YEAR
+      nationalStandardInputs.gridFactorSource = GRID_FACTOR_SOURCE
+    }
+  }
+
+  // 只有确实写了键才挂载：空对象同样会改变载荷键集
+  if (Object.keys(nationalStandardInputs).length > 0) {
+    root.nationalStandardInputs = nationalStandardInputs
+  }
+
+  const dataSource = buildDataSource(inputs.dataSource)
+  if (dataSource !== null) root.dataSource = dataSource
+
+  return JSON.stringify(root, null, 2)
+}

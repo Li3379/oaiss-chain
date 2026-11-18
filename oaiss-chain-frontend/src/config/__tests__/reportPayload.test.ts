@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import {
   buildEmissionData,
+  buildTwoNumberEmissionData,
   FACTOR_SCALE,
   BURN_COEFFICIENT,
   FUEL_PREFIXES,
   type MeasuredInputs,
+  type TwoNumberInputs,
 } from '../reportPayload'
 import { deriveCarbonContent, GB_TABLE1 } from '../gbTable1'
 import { fuelTableKey } from '../fuelDocParams'
@@ -270,5 +272,114 @@ describe('reportPayload.buildEmissionData（本期实测 → emissionData 的唯
     expect(Object.prototype.hasOwnProperty.call(root.nationalStandardInputs!, 'rawCoalFc')).toBe(false)
     expect(root.nationalStandardInputs!.rawCoalNcv).toBe(20908)
     expect(partial).not.toContain('NaN')
+  })
+})
+
+describe('reportPayload.buildTwoNumberEmissionData（两数收敛载荷，与 buildEmissionData 并列）', () => {
+  const twoNumberParse = (json: string) =>
+    JSON.parse(json) as {
+      scope1?: number
+      scope2?: Array<{ name: string; activity_data: number; emission_factor: number }>
+      scope3?: number
+      desulf?: number
+      totalEmission?: number
+      dataSource?: Record<string, unknown>
+      nationalStandardInputs?: Record<string, unknown>
+    }
+
+  /** 计划给的两数示例：2000 t 化石燃料 + 42083.1142 MWh 净购入电力 */
+  const twoNumberInputs: TwoNumberInputs = {
+    fossilEmission: 2000,
+    purchasedElectricity: 42083.1142,
+  }
+
+  it('两数产出的载荷：scope1 是标量 2000，scope2 乘积 ≈ 24000 且因子为 0.5703', () => {
+    const root = twoNumberParse(
+      buildTwoNumberEmissionData(twoNumberInputs),
+    )
+
+    // REQ-S1-01 的载荷形状就是标量，不是 [{activity_data, emission_factor}]
+    expect(root.scope1).toBe(2000)
+    expect(root.scope2).toHaveLength(1)
+    expect(root.scope2![0].name).toBe('净购入电力')
+    expect(root.scope2![0].activity_data).toBe(42083.1142)
+    expect(root.scope2![0].emission_factor).toBe(0.5703)
+
+    const scope2Emission = root.scope2![0].activity_data * root.scope2![0].emission_factor
+    expect(Math.abs(scope2Emission - 24000)).toBeLessThan(0.01)
+    // 两范围相加即报告总排放
+    expect(Math.abs(root.scope1! + scope2Emission - 26000)).toBeLessThan(0.01)
+  })
+
+  it('两数载荷写入因子三要素，年度与出处来自 systemPresets 常量', () => {
+    const inputs = twoNumberParse(
+      buildTwoNumberEmissionData(twoNumberInputs),
+    ).nationalStandardInputs!
+
+    expect(inputs.gridEmissionFactor).toBe(0.5703)
+    expect(inputs.gridEmissionFactor).toBe(inputs.electricityEmissionFactor)
+    expect(inputs.gridFactorYear).toBe(2022)
+    expect(inputs.gridFactorSource as string).toContain('生态环境部')
+  })
+
+  it('fossilEmission 为 0 或缺失时返回空串（不生产后端 19-02 会拒绝的 scope1:0）', () => {
+    // 0 不是「本期无直接排放」的替企业声明，而是「没填」——不能写进载荷
+    expect(buildTwoNumberEmissionData({ fossilEmission: 0 })).toBe('')
+    expect(buildTwoNumberEmissionData({ fossilEmission: 0, purchasedElectricity: 42083.1142 })).toBe('')
+    expect(buildTwoNumberEmissionData({})).toBe('')
+    expect(buildTwoNumberEmissionData({ fossilEmission: null, purchasedElectricity: 100 })).toBe('')
+    expect(buildTwoNumberEmissionData({ fossilEmission: Number.NaN })).toBe('')
+  })
+
+  it('载荷不含 templateType / desulf / totalEmission / scope3 键（hasOwnProperty 断言）', () => {
+    const root = twoNumberParse(
+      buildTwoNumberEmissionData(twoNumberInputs),
+    )
+
+    // 两数载荷不是国标模板产物，templateType 是 Phase 21 的职责
+    expect(root.nationalStandardInputs!.templateType).toBeUndefined()
+    // 缺省即 0 由后端 parsePositiveOrZero 处理；写 0 等于替企业声明「本期无过程排放」
+    for (const key of ['desulf', 'totalEmission', 'scope3'] as const) {
+      expect(Object.prototype.hasOwnProperty.call(root, key)).toBe(false)
+    }
+  })
+
+  it('声明 dataSource 时四字段写入顶层，键序固定', () => {
+    const root = twoNumberParse(
+      buildTwoNumberEmissionData({
+        fossilEmission: 2000,
+        purchasedElectricity: 42083.1142,
+        dataSource: {
+          type: 'THIRD_PARTY_REPORT',
+          voucherNo: '晋环核告〔2026〕-0123',
+          issuer: '山西省生态环境厅',
+          issuedOn: '2026-03-15',
+        },
+      }),
+    )
+
+    expect(root.dataSource).toEqual({
+      type: 'THIRD_PARTY_REPORT',
+      voucherNo: '晋环核告〔2026〕-0123',
+      issuer: '山西省生态环境厅',
+      issuedOn: '2026-03-15',
+    })
+    expect(Object.keys(root.dataSource!)).toEqual(['type', 'voucherNo', 'issuer', 'issuedOn'])
+  })
+
+  it('未声明 dataSource 时顶层不含该键（与 buildEmissionData 同一契约）', () => {
+    const root = twoNumberParse(buildTwoNumberEmissionData({ fossilEmission: 2000 }))
+
+    expect(Object.prototype.hasOwnProperty.call(root, 'dataSource')).toBe(false)
+    // 只有直接排放：无 scope2 行，也不编造 nationalStandardInputs
+    expect(root.scope2).toBeUndefined()
+    expect(Object.prototype.hasOwnProperty.call(root, 'nationalStandardInputs')).toBe(false)
+  })
+
+  it('buildEmissionData 未被改写为调用两数构造器（并列新增）', () => {
+    // 25 参路径仍是向导的默认路径：同一入参仍产出数组形 scope1
+    const root = parse(buildEmissionData(referenceInputs))
+    expect(Array.isArray(root.scope1)).toBe(true)
+    expect(root.nationalStandardInputs!.templateType).toBe('POWGEN_25')
   })
 })
