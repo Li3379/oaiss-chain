@@ -1,5 +1,7 @@
 package com.oaiss.chain.integration;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.H2IntegrationTest;
 import com.oaiss.chain.dto.CarbonReportRequest;
 import com.oaiss.chain.dto.CarbonReportResponse;
@@ -81,9 +83,21 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
             "{\"scope1\":2000,\"scope2\":24000,\"desulf\":0,"
                     + "\"nationalStandardInputs\":{" + FACTOR_TRIO + "}}";
 
+    /** 带数据来源声明的两数载荷：凭证含全角括号与连字符，是最易被清洗/截断的样本。 */
+    private static final String DATA_SOURCE_EMISSION_DATA =
+            "{\"scope1\":2000,\"scope2\":24000,"
+                    + "\"dataSource\":{\"type\":\"THIRD_PARTY_REPORT\","
+                    + "\"voucherNo\":\"晋环核告〔2026〕-0123\","
+                    + "\"issuer\":\"山西省生态环境厅\","
+                    + "\"issuedOn\":\"2026-03-15\"}}";
+
+    private static final String DATA_SOURCE_VOUCHER_NO = "晋环核告〔2026〕-0123";
+
     private static final BigDecimal EXPECTED_TOTAL = new BigDecimal("26000");
     private static final BigDecimal EXPECTED_SCOPE1 = new BigDecimal("2000");
     private static final BigDecimal EXPECTED_SCOPE2 = new BigDecimal("24000");
+
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     @Autowired private UserRepository userRepository;
     @Autowired private EnterpriseRepository enterpriseRepository;
@@ -154,6 +168,61 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
         // JSON 列不得被截断或清洗：原文逐字相等
         assertEquals(TWO_NUMBER_EMISSION_DATA, fromDb.getEmissionData(),
                 "emission_data 列应逐字保留载荷原文");
+    }
+
+    // ==================== Task 2：详情路径读回 + dataSource 持久化 ====================
+
+    @Test
+    @DisplayName("详情路径三列与库内一致，有产量无基准时判为 INTENSITY_NO_BENCHMARK")
+    void getReport_readsBackSameTotalsAndReportsNoBenchmark() throws Exception {
+        CarbonReportRequest request = twoNumberRequest("2026-Q1", "详情读回", 2026, 1);
+        request.setEmissionData(TWO_NUMBER_EMISSION_DATA);
+        // 必须给产量：EmissionIntensitySanity.assess 先判 outputQuantity 为 null/非正 → UNAVAILABLE，
+        // 早于「基准值缺失 → NO_BENCHMARK」。不设产量时 NO_BENCHMARK 断言不可达。
+        request.setOutputQuantity(new BigDecimal("30000"));
+        request.setUnitType("I");
+
+        CarbonReportResponse created = carbonService.createReport(jwt, request);
+
+        // 走生产详情入口（含归属校验、验签、强度后置填充）
+        CarbonReportResponse detail = carbonService.getReport(jwt, created.getId());
+
+        assertEquals(0, EXPECTED_TOTAL.compareTo(detail.getTotalEmission()));
+        assertEquals(0, EXPECTED_SCOPE1.compareTo(detail.getScope1Emission()));
+        assertEquals(0, EXPECTED_SCOPE2.compareTo(detail.getScope2Emission()),
+                "详情响应的 scope2Emission 不应为 0/null");
+
+        JsonNode parsed = JSON.readTree(detail.getEmissionData());
+        assertEquals(2022, parsed.path("nationalStandardInputs").path("gridFactorYear").asInt(),
+                "因子年度应可从详情返回的载荷解析为 2022");
+        assertEquals(0, new BigDecimal("0.5703")
+                        .compareTo(parsed.path("nationalStandardInputs").path("gridEmissionFactor").decimalValue()),
+                "因子取值应为 0.5703");
+
+        // H2 是 create-drop 且本类不写 industry_benchmark：有产量、无基准 → NO_BENCHMARK
+        assertEquals(Boolean.FALSE, detail.getIntensityAssessable());
+        assertEquals("INTENSITY_NO_BENCHMARK", detail.getIntensityCode());
+        assertNull(detail.getIntensityTco2PerMwh(), "不可评估时强度值必须为 null");
+    }
+
+    @Test
+    @DisplayName("dataSource 四字段经真实 JSON 列往返不失真（含全角括号与连字符）")
+    void dataSource_survivesRealJsonColumn() throws Exception {
+        CarbonReportRequest request = twoNumberRequest("2026-Q2", "来源声明往返", 2026, 2);
+        request.setEmissionData(DATA_SOURCE_EMISSION_DATA);
+
+        CarbonReportResponse created = carbonService.createReport(jwt, request);
+
+        CarbonReport fromDb = carbonReportRepository.findByIdAndDeletedFalse(created.getId())
+                .orElseThrow(() -> new AssertionError("报告未真实落库: id=" + created.getId()));
+
+        JsonNode dataSource = JSON.readTree(fromDb.getEmissionData()).path("dataSource");
+        assertFalse(dataSource.isMissingNode(), "dataSource 必须在 JSON 列中存活");
+        assertEquals("THIRD_PARTY_REPORT", dataSource.path("type").asText());
+        assertEquals(DATA_SOURCE_VOUCHER_NO, dataSource.path("voucherNo").asText(),
+                "凭证编号含全角括号与连字符，不得被清洗或转义");
+        assertEquals("山西省生态环境厅", dataSource.path("issuer").asText());
+        assertEquals("2026-03-15", dataSource.path("issuedOn").asText());
     }
 
     // ==================== helpers ====================
