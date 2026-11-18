@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
+  GRID_FACTOR_SOURCE,
+  GRID_FACTOR_YEAR,
   PARAM_LAYER,
   PARAM_LAYER_ORDER,
   SYSTEM_PRESETS,
@@ -19,7 +21,7 @@ describe('systemPresets（系统预置常量与参数层枚举）', () => {
       'coalOxidationRate',
     ])
 
-    expect(systemPresetValue('gridEmissionFactor')).toBe(0.581)
+    expect(systemPresetValue('gridEmissionFactor')).toBe(0.5703)
     expect(systemPresetValue('desulfEmissionFactor')).toBe(0.44)
     expect(systemPresetValue('desulfConversionRate')).toBe(0.95)
     expect(systemPresetValue('coalOxidationRate')).toBe(0.98)
@@ -37,6 +39,23 @@ describe('systemPresets（系统预置常量与参数层枚举）', () => {
     const coal = systemPreset('coalOxidationRate')
     expect(coal).toBeDefined()
     expect(coal!.sourceRef).toContain('GB/T 32150-2015 表 1')
+  })
+
+  it('gridEmissionFactor 的出处文本同时含发布日、年度与「官方尚未发布 2023 年度以后」', () => {
+    const grid = systemPreset('gridEmissionFactor')
+    expect(grid).toBeDefined()
+    // 三个子串缺一不可：只改数字不改出处，正是本阶段要消灭的缺陷
+    expect(grid!.sourceRef).toContain('2023-02-04')
+    expect(grid!.sourceRef).toContain('2022 年度')
+    expect(grid!.sourceRef).toContain('官方尚未发布 2023 年度以后')
+    // 防错：参考使用口径必须被点名，否则后来者可能拿 0.5366 当履约值
+    expect(grid!.sourceNote).toContain('0.5366')
+    expect(grid!.sourceNote).toContain('参考使用')
+  })
+
+  it('GRID_FACTOR_YEAR / GRID_FACTOR_SOURCE 可供载荷构造器复用（单一出处来源）', () => {
+    expect(GRID_FACTOR_YEAR).toBe(2022)
+    expect(GRID_FACTOR_SOURCE).toContain('生态环境部')
   })
 
   it('coalOxidationRate 与 GB_TABLE1.rawCoal.oxidationRate 严格相等（禁止两处漂移）', () => {
