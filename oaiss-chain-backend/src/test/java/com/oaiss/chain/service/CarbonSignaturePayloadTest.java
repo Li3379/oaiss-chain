@@ -126,4 +126,74 @@ class CarbonSignaturePayloadTest {
 
         assertEquals(svc.signaturePayload(r), svc.signaturePayload(r));
     }
+
+    // ==================== dataSource 参与载荷后的兼容性与防篡改（19-01 Task 2） ====================
+
+    /**
+     * 带 dataSource 的两数排序载荷，字段与 D-19-01 的四字段逐字一致。
+     *
+     * <p>凭证号做成参数：篡改用例只需要换这一个值，其余字段（含 {@code issuedOn}
+     * 与第三方报告的枚举值）保持不变，两次载荷的差异才可归因到凭证号。
+     */
+    private static String withDataSource(String voucherNo) {
+        return "{\"scope1\":2000,\"scope2\":24000,\"dataSource\":{\"type\":\"THIRD_PARTY_REPORT\","
+                + "\"voucherNo\":\"" + voucherNo + "\",\"issuer\":\"山西省生态环境厅\","
+                + "\"issuedOn\":\"2026-03-15\"}}";
+    }
+
+    @Test
+    @DisplayName("有产量与机组类型但没有 dataSource → 仍是三段式，载荷里不出现 dataSource 键")
+    void payload_omitsDataSourceKeyWhenNotDeclared() {
+        String payload = service().signaturePayload(report("{\"scope1\":2000}", "1234.5678", "II"));
+
+        // 守卫若写成「有任一字段就包裹成四段」，这里就会多出一个 "dataSource":null 段。
+        // 那不只是多几个字节：它会让所有「有产量但未声明来源」的报告载荷与改造前不同。
+        assertFalse(payload.contains("dataSource"),
+                "未声明来源时载荷不得出现 dataSource 键，实际载荷: " + payload);
+        assertEquals("{\"emissionData\":{\"scope1\":2000},\"outputQuantity\":1234.5678,\"unitType\":\"II\"}",
+                payload, "配额依据非空时的载荷必须与改造前逐字相同（只可能多出末尾一段）");
+    }
+
+    @Test
+    @DisplayName("dataSource 追加在 unitType 之后，键顺序仍是 emissionData → outputQuantity → unitType → dataSource")
+    void payload_appendsDataSourceAfterUnitType() {
+        String payload = service().signaturePayload(report(withDataSource("晋环核告〔2026〕-0123"), null, null));
+
+        int emissionDataAt = payload.indexOf("\"emissionData\"");
+        int outputQuantityAt = payload.indexOf("\"outputQuantity\"");
+        int unitTypeAt = payload.indexOf("\"unitType\"");
+        // emissionData 是原样嵌入的 JSON 对象，里面本来就含一个 dataSource 子节点；
+        // 要找的是载荷自己追加的那一段，所以从 unitType 之后开始找。
+        int dataSourceAt = payload.indexOf("\"dataSource\":", unitTypeAt);
+
+        assertTrue(emissionDataAt >= 0 && outputQuantityAt > emissionDataAt && unitTypeAt > outputQuantityAt,
+                "前三段的相对顺序不可变，顺序一改全部存量签名失效。实际载荷: " + payload);
+        assertTrue(dataSourceAt > unitTypeAt,
+                "dataSource 必须追加在 unitType 之后，否则既有段的字节位置全部漂移。实际载荷: " + payload);
+        assertTrue(dataSourceAt < payload.lastIndexOf("}}"),
+                "追加段必须落在对象闭合之前，实际载荷: " + payload);
+    }
+
+    @Test
+    @DisplayName("篡改 dataSource.voucherNo → 载荷变化（改凭证编号可被验签发现）")
+    void payload_changesWhenDataSourceVoucherTampered() {
+        CarbonService svc = service();
+        String original = svc.signaturePayload(report(withDataSource("晋环核告〔2026〕-0123"), null, null));
+        String tampered = svc.signaturePayload(report(withDataSource("京环核〔2025〕第 087 号"), null, null));
+
+        assertNotEquals(original, tampered,
+                "两个凭证号都是合法格式，若载荷不随凭证变化，换一份别人的核查报告也能验签通过");
+        assertTrue(original.contains("dataSource") && tampered.contains("dataSource"),
+                "两条载荷都应处于四段式，差异才可归因到凭证号而不是格式切换");
+    }
+
+    @Test
+    @DisplayName("带 dataSource 时仍确定性：同一份报告连续两次生成完全相同")
+    void payload_isDeterministicWithDataSource() {
+        CarbonService svc = service();
+        CarbonReport r = report(withDataSource("晋环核告〔2026〕-0123"), null, null);
+
+        assertEquals(svc.signaturePayload(r), svc.signaturePayload(r),
+                "JsonNode.toString() 必须对同一输入稳定，否则同一份报告两次签名会互相判为失效");
+    }
 }
