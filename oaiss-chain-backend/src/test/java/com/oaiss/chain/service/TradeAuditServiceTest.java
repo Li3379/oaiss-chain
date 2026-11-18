@@ -51,6 +51,8 @@ class TradeAuditServiceTest {
     private CarbonCoinService carbonCoinService;
     private NotificationService notificationService;
     private org.springframework.context.ApplicationEventPublisher eventPublisher;
+    private com.oaiss.chain.repository.MatchingResultRepository matchingResultRepository;
+    private com.oaiss.chain.repository.AuctionOrderRepository auctionOrderRepository;
 
     private TradeAuditService auditService;
 
@@ -68,10 +70,18 @@ class TradeAuditServiceTest {
         carbonCoinService = mock(CarbonCoinService.class);
         notificationService = mock(NotificationService.class);
         eventPublisher = mock(org.springframework.context.ApplicationEventPublisher.class);
+        matchingResultRepository = mock(com.oaiss.chain.repository.MatchingResultRepository.class);
+        auctionOrderRepository = mock(com.oaiss.chain.repository.AuctionOrderRepository.class);
 
         auditService = new TradeAuditService(transactionRepository, tradeAuditRepository,
                 enterpriseRepository, quotaLedgerService, creditScoreService,
-                carbonCoinService, notificationService, eventPublisher);
+                carbonCoinService, notificationService, eventPublisher,
+                matchingResultRepository, auctionOrderRepository);
+
+        // 拍卖买方锁定额反查：查不到撮合记录时返回 empty，走「只扣成交额」降级分支。
+        // 各用例可在需要时覆写这两个 stub 来验证差价退还。
+        when(matchingResultRepository.findFirstByTransactionIdAndDeletedFalse(anyLong()))
+                .thenReturn(java.util.Optional.empty());
 
         buyer = new Enterprise();
         buyer.setId(20L);
@@ -217,5 +227,94 @@ class TradeAuditServiceTest {
         assertTrue(pending.getRiskReasons().contains("LARGE_AMOUNT"),
                 "风险理由应落库，实际: " + pending.getRiskReasons());
         assertTrue(pending.getRiskReasons().contains("PRICE_DEVIATION"));
+    }
+
+    // ==================== BUG-06 回归：拍卖待审路径的买方结算 ====================
+    //
+    // Regression: BUG-06 — the pending-audit path left the bidder's locked
+    // carbon coins frozen forever on a completed order.
+    // Found by /qa on 2026-11-18
+    // Report: .planning/phases/18-entity-adaptation/18-UAT-FULL-REGRESSION.md
+    //
+    // 拍卖买单在挂单时按「数量 × 挂单价」全额冻结买方（DoubleAuctionService.doPlaceBuy）。
+    // 免审路径会 deductFrozenBalance + 退差价；待审路径原先把结算推迟到 approve()，
+    // 却只做了卖方的 transferFrozen —— 买方那笔钱就此永久锁死。
+    //
+    // 这两条用例钉住的正是「免审路径与待审路径必须对称」这一不变量：
+    // 一旦有人再把买方结算从 approve() 里删掉，它们会立刻红。
+
+    @Test
+    @DisplayName("BUG-06：拍卖待审通过时，买方冻结必须被扣划并退还挂单价差")
+    void approve_auctionTrade_settlesBuyerFrozenAndRefundsPriceDifference() {
+        // 挂 200 吨 @60 锁 12000；成交价 55 => 应付 11000，应退 1000
+        trade.setTradeType(com.oaiss.chain.enums.TradeTypeEnum.AUCTION.getCode());
+        trade.setTotalAmount(new BigDecimal("11000"));
+
+        com.oaiss.chain.entity.MatchingResult match = new com.oaiss.chain.entity.MatchingResult();
+        match.setBuyOrderId(555L);
+        com.oaiss.chain.entity.AuctionOrder buyOrder = new com.oaiss.chain.entity.AuctionOrder();
+        buyOrder.setId(555L);
+        buyOrder.setFrozenAmount(new BigDecimal("12000"));
+
+        when(transactionRepository.findById(100L)).thenReturn(java.util.Optional.of(trade));
+        when(matchingResultRepository.findFirstByTransactionIdAndDeletedFalse(100L))
+                .thenReturn(java.util.Optional.of(match));
+        when(auctionOrderRepository.findByIdAndDeletedFalse(555L))
+                .thenReturn(java.util.Optional.of(buyOrder));
+
+        auditService.approve(100L, 7L, "通过");
+
+        // 1) 从买方冻结里扣掉实际成交额（不是挂单锁定额）
+        verify(carbonCoinService).deductFrozenBalance(
+                eq(2L), eq(new BigDecimal("11000")), eq(new BigDecimal("200")), eq(100L));
+        // 2) 退还挂单价与成交价的差额
+        verify(carbonCoinService).unfreezeBalance(2L, new BigDecimal("1000"));
+        // 3) 卖方那份冻结照旧转出
+        verify(carbonCoinService).transferFrozen(1L, 2L, new BigDecimal("200"), 100L);
+    }
+
+    @Test
+    @DisplayName("BUG-06：拍卖待审驳回时，买方挂单锁定额必须全额退回")
+    void reject_auctionTrade_releasesBuyerFullLock() {
+        trade.setTradeType(com.oaiss.chain.enums.TradeTypeEnum.AUCTION.getCode());
+
+        com.oaiss.chain.entity.MatchingResult match = new com.oaiss.chain.entity.MatchingResult();
+        match.setBuyOrderId(556L);
+        com.oaiss.chain.entity.AuctionOrder buyOrder = new com.oaiss.chain.entity.AuctionOrder();
+        buyOrder.setId(556L);
+        buyOrder.setFrozenAmount(new BigDecimal("12000"));
+
+        when(transactionRepository.findById(100L)).thenReturn(java.util.Optional.of(trade));
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L))
+                .thenReturn(java.util.Optional.of(seller));
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(2L))
+                .thenReturn(java.util.Optional.of(buyer));
+        when(matchingResultRepository.findFirstByTransactionIdAndDeletedFalse(100L))
+                .thenReturn(java.util.Optional.of(match));
+        when(auctionOrderRepository.findByIdAndDeletedFalse(556L))
+                .thenReturn(java.util.Optional.of(buyOrder));
+
+        auditService.reject(100L, 7L, "驳回", "TEST");
+
+        // 卖方冻结解冻 + 买方全额锁定退回，两者都必须发生
+        verify(carbonCoinService).unfreezeBalance(1L, new BigDecimal("200"));
+        verify(carbonCoinService).unfreezeBalance(2L, new BigDecimal("12000"));
+        // 驳回路径绝不能扣买方的钱——成交从未发生
+        verify(carbonCoinService, never())
+                .deductFrozenBalance(eq(2L), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("P2P 交易通过时不触碰买方冻结（P2P 只冻结卖方）")
+    void approve_p2pTrade_doesNotTouchBuyerFrozen() {
+        trade.setTradeType(com.oaiss.chain.enums.TradeTypeEnum.P2P.getCode());
+
+        when(transactionRepository.findById(100L)).thenReturn(java.util.Optional.of(trade));
+
+        auditService.approve(100L, 7L, "通过");
+
+        verify(carbonCoinService).transferFrozen(1L, 2L, new BigDecimal("200"), 100L);
+        verify(carbonCoinService, never()).deductFrozenBalance(anyLong(), any(), any(), any());
+        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
     }
 }
