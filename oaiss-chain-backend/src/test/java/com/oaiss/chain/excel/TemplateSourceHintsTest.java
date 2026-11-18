@@ -68,6 +68,28 @@ class TemplateSourceHintsTest {
     }
 
     @Test
+    @DisplayName("电网因子两条说明同时给出年度、发布日与未更新声明")
+    void gridFactorHints_stateYearIssueDateAndNoUpdate() {
+        // 模板离线发放后是企业唯一可读的「该填什么」权威指引，缺任一项都会让审核员
+        // 无法判断这个因子是哪一年的、官方有没有更新过（T-19-14）。
+        for (String key : new String[]{"electricityEmissionFactor", "gridEmissionFactor"}) {
+            String hint = TemplateSourceHints.of(key);
+            assertThat(hint)
+                    .as("%s 说明必须点明发布年度", key)
+                    .contains("2022 年度");
+            assertThat(hint)
+                    .as("%s 说明必须给出发布日", key)
+                    .contains("2023-02-04");
+            assertThat(hint)
+                    .as("%s 说明必须声明官方未发布更新", key)
+                    .contains("官方尚未发布 2023 年度以后");
+            assertThat(hint)
+                    .as("%s 说明不得再指示按区域取值（系统无区域因子表，无法执行）", key)
+                    .doesNotContain("按企业所在区域");
+        }
+    }
+
+    @Test
     @DisplayName("未知 key 返回破折号而不是空串（避免写出空单元格）")
     void unknownKey_returnsDash() {
         assertThat(TemplateSourceHints.of("thisKeyDoesNotExist")).isEqualTo("—");
