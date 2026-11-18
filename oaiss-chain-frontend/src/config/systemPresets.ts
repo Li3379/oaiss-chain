@@ -25,6 +25,11 @@
  *
  * 其余三项与 `TemplateFieldRegistry` 的示例值、`CarbonFormulaCalculator.vue`
  * 的载入模板保持同一口径。四项全部「可改」——用户点击即转为本期实测输入。
+ *
+ * 电网因子唯一数字源是 `SYSTEM_PRESETS` 中 `gridEmissionFactor` 项的 `value`；
+ * 年度与出处由 `GRID_FACTOR_YEAR` / `GRID_FACTOR_SOURCE` 承载。其它文件（含
+ * `reportPayload.ts`）不得写 `0.5703` 字面量，必须 import 或经 `systemPresetValue` 取值，
+ * 否则又会出现「两处口径」——正是本阶段要消灭的缺陷。
  */
 
 import { GB_TABLE1 } from './gbTable1'
@@ -92,6 +97,24 @@ export interface SystemPreset {
 export const SYSTEM_PRESET_LABEL_PREFIX = 'paramLayer.preset.'
 
 /**
+ * 电网因子的**发布年度**（D-19-04）。
+ *
+ * 这是「2022 年度」——因子对应的统计年度，也是生态环境部该次通知的发布对象年度，
+ * **不是报告年度**。报告年度可以是 2026，因子仍绑定 2022。
+ *
+ * 载荷 `nationalStandardInputs.gridFactorYear` 取此值；不要在别处再写 `2022`。
+ */
+export const GRID_FACTOR_YEAR = 2022
+
+/**
+ * 电网因子的权威出处字符串。
+ *
+ * 载荷 `nationalStandardInputs.gridFactorSource` 的**唯一取值来源**——
+ * `reportPayload.ts` 必须 import 这个常量，不得各写一份字符串。
+ */
+export const GRID_FACTOR_SOURCE = '生态环境部 2023-02-04 通知（环办气候函）'
+
+/**
  * 系统预置四值。
  *
  * 顺序即界面展示顺序：电网因子 → 脱硫因子 → 脱硫转化率 → 碳氧化率。
@@ -100,10 +123,13 @@ export const SYSTEM_PRESETS: SystemPreset[] = [
   {
     key: 'gridEmissionFactor',
     labelKey: `${SYSTEM_PRESET_LABEL_PREFIX}gridEmissionFactor`,
-    value: 0.581,
+    // 唯一数字源：2022 年度全国电网平均排放因子。禁止在别处写 0.5703 字面量。
+    value: 0.5703,
     unit: 'tCO2/MWh',
-    sourceRef: '生态环境部年度区域电网平均供电排放因子',
-    sourceNote: '取企业所在区域的最新年度公布值；跨年度不可混用，年度指核算年度',
+    sourceRef:
+      '生态环境部 2023-02-04 通知（环办气候函）：2022 年度全国电网平均排放因子 0.5703 tCO₂/MWh；官方尚未发布 2023 年度以后的履约口径因子',
+    sourceNote:
+      '2024-12-20 公告另给 0.5366 / 0.5856 / 0.8325 kgCO₂/kWh，属「参考使用」口径，不可用于履约核算——误取 0.5366 会让范围二偏低约 6%。因子绑定发布年度，跨年度不混用',
   },
   {
     key: 'desulfEmissionFactor',
