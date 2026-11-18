@@ -4,6 +4,7 @@ import com.oaiss.chain.security.JwtAccessDeniedHandler;
 import com.oaiss.chain.security.JwtAuthenticationEntryPoint;
 import com.oaiss.chain.security.JwtAuthenticationFilter;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -36,6 +37,7 @@ import java.util.List;
 @EnableWebSecurity
 @EnableMethodSecurity
 @RequiredArgsConstructor
+@Slf4j
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
@@ -44,6 +46,24 @@ public class SecurityConfig {
 
     @Value("${app.cors.allowed-origins}")
     private List<String> allowedOrigins;
+
+    /**
+     * 允许的 Origin <b>模式</b>（支持通配），仅开发环境使用，默认空。
+     *
+     * <p><b>为什么需要它</b>：{@code allowed-origins} 是精确白名单，只写到 5174。
+     * Vite 在 5173 被占用时自动跳到 5175、5176……于是整个 B 端登录立刻被 CORS 拒成
+     * 403，而前端只看到「无权限」，完全指错方向。2026-11-18 实地遇到过。
+     *
+     * <p>该键只在 {@code application-local.yml} / {@code application-dev.yml} 配成
+     * {@code http://localhost:*, http://127.0.0.1:*}；生产 profile 不设此键，
+     * 仍然走 {@code allowed-origins} 的显式枚举。
+     *
+     * <p><b>必须用 pattern 而非 origin 通配</b>：一旦开启
+     * {@code allowCredentials(true)}，Spring 会拒绝 {@code setAllowedOrigins("*")}，
+     * 只接受 {@code setAllowedOriginPatterns}。
+     */
+    @Value("${app.cors.allowed-origin-patterns:}")
+    private List<String> allowedOriginPatterns;
 
     /**
      * 安全过滤器链配置
@@ -120,7 +140,15 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOrigins(allowedOrigins);
+        // 模式优先：开发环境用它容纳 Vite 的端口漂移；生产不配此键，
+        // 自动回落到下面的精确白名单。两者同时设置时 Spring 以 pattern 为准，
+        // 因此「配了 pattern」就等于「本环境放宽为模式匹配」——这正是本键的语义。
+        if (allowedOriginPatterns != null && !allowedOriginPatterns.isEmpty()) {
+            configuration.setAllowedOriginPatterns(allowedOriginPatterns);
+            log.info("CORS: 使用 Origin 模式白名单 {}（仅开发环境）", allowedOriginPatterns);
+        } else {
+            configuration.setAllowedOrigins(allowedOrigins);
+        }
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Refresh-Token"));
         configuration.setExposedHeaders(List.of("Authorization", "Content-Type"));
