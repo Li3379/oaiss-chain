@@ -239,6 +239,13 @@ public class CarbonService {
         certificateGateService.assertEnterpriseAdmitted(enterprise.getId());
 
         calculateEmissions(report);
+        // 位置约束（D-19-03）两条：
+        //   1. 必须在 calculateEmissions 之后——四列刚由载荷重算，此前读到的是上一次的值或 null，
+        //      拿旧值判断等于放一条会变形的通道：改小明细但不改实体列就能绕过；
+        //   2. 必须在签名与 save 之前——不允许把 0 排放报告推进到签名/已提交状态。
+        //
+        // 与 createReport 共用同一个私有方法，因此两条入口的码与文案不会漂移。
+        assertScope1Positive(report.getScope1Emission());
         // 可信签名链：提交时用企业私钥对排放数据签名（文档契约"企业确认签名后发审核员"）。
         //
         // 两种情形，处置不同：

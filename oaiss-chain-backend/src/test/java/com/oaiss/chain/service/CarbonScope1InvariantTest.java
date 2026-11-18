@@ -163,4 +163,83 @@ class CarbonScope1InvariantTest {
         assertEquals(0, new BigDecimal("2000").compareTo(response.getScope1Emission()),
                 "scope1 必须原样落库，实际: " + response.getScope1Emission());
     }
+
+    // ==================== submitReport：草稿推进为已提交的入口 ====================
+
+    /** 存量为草稿的企业报告，enterpriseId 与 stub 企业一致（否则先被越权判断拦下）。 */
+    private CarbonReport draftWith(String emissionData) {
+        CarbonReport report = CarbonReport.builder()
+                .reportNo("CR2026Q10001")
+                .enterpriseId(10L)
+                .submitterId(1L)
+                .accountingPeriod("2026-Q1")
+                .title("2026年一季度碳排放报告")
+                .reportType(1)
+                .emissionData(emissionData)
+                .status(ReportStatusEnum.DRAFT.getCode())
+                .totalEmission(BigDecimal.ZERO)
+                .build();
+        report.setId(1L);
+        return report;
+    }
+
+    @Test
+    @DisplayName("submitReport 拒绝 scope1=0 的存量草稿：code=3001，状态保持 DRAFT，不落库")
+    void submitReport_rejectsZeroScope1AndKeepsDraft() {
+        buildService();
+        CarbonReport report = draftWith(ZERO_SCOPE1);
+        when(reportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(report));
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> carbonService.submitReport(enterpriseUser(), 1L),
+                "草稿的 scope1=0 同样不能推进为已提交");
+
+        assertEquals(CODE_SUBMIT_FAILED, ex.getCode(), "错误码必须是 3001，与创建路径同码");
+        assertTrue(ex.getMessage().contains("范围一"), "实际: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("大于 0"), "实际: " + ex.getMessage());
+        assertEquals(ReportStatusEnum.DRAFT.getCode(), report.getStatus(),
+                "被拒后状态必须仍是 DRAFT——不能出现「已提交但被拒」的半状态");
+        verify(reportRepository, never()).save(any());
+    }
+
+    /**
+     * 文案同源证明：同一份 {@code {"scope1":0,...}} 载荷走两条入口，异常消息必须逐字相等。
+     *
+     * <p>这条用例的价值不在于覆盖分支，而在于<b>结构性禁止</b>「各写一套文案」：
+     * 两个入口只要有一处把措辞改了（哪怕只是标点），这里就红。
+     */
+    @Test
+    @DisplayName("两条入口的拒绝文案同源：同一载荷逐字相等")
+    void bothEntries_shareOneMessage() {
+        buildService();
+        CarbonReport report = draftWith(ZERO_SCOPE1);
+        when(reportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(report));
+
+        CarbonException fromCreate = assertThrows(CarbonException.class,
+                () -> carbonService.createReport(enterpriseUser(), requestWith(ZERO_SCOPE1)));
+        CarbonException fromSubmit = assertThrows(CarbonException.class,
+                () -> carbonService.submitReport(enterpriseUser(), 1L));
+
+        assertEquals(fromCreate.getMessage(), fromSubmit.getMessage(),
+                "两条路径必须共用 assertScope1Positive 的同一句文案");
+        assertEquals(fromCreate.getCode(), fromSubmit.getCode());
+    }
+
+    @Test
+    @DisplayName("submitReport 放行 scope1>0 的草稿：推进为 SUBMITTED")
+    void submitReport_acceptsPositiveScope1() {
+        buildService();
+        CarbonReport report = draftWith(POSITIVE_SCOPE1);
+        when(reportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(report));
+        when(digitalSignatureService.signReport(any(), any()))
+                .thenReturn(com.oaiss.chain.dto.SignatureResult.builder()
+                        .signature("SIG-OK").build());
+
+        CarbonReportResponse response = carbonService.submitReport(enterpriseUser(), 1L);
+
+        assertNotNull(response);
+        assertEquals(ReportStatusEnum.SUBMITTED.getCode(), response.getStatus(),
+                "正数载荷不得被误拦");
+        verify(reportRepository, times(1)).save(any(CarbonReport.class));
+    }
 }
