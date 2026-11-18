@@ -43,7 +43,7 @@
 
 import { deriveCarbonContent, resolveOxidationRate } from './gbTable1'
 import { fuelTableKey } from './fuelDocParams'
-import { systemPresetValue } from './systemPresets'
+import { GRID_FACTOR_SOURCE, GRID_FACTOR_YEAR, systemPresetValue } from './systemPresets'
 
 /** 五个煤种小节的界面前缀，与后端 `nationalStandardInputs` 键前缀逐字一致 */
 export type FuelPrefix = 'rawCoal' | 'cleanedCoal' | 'otherWashedCoal' | 'briquette' | 'otherCoal'
@@ -80,6 +80,72 @@ export const CO2_PER_C = 44 / 12
 
 /** 发电企业模板类型标识（与 `EmissionDataMapper.TEMPLATE_POWGEN` 一致） */
 export const TEMPLATE_POWGEN_25 = 'POWGEN_25'
+
+/**
+ * 数据来源声明的固定枚举（D-19-01）。
+ *
+ * 只接受这三个值：自由文本无法聚合统计，审核员也就无法机器判定「这数据凭什么可信」。
+ * 新增枚举值必须先有可对应的凭证能力，不得凭空臆造。
+ */
+export const DATA_SOURCE_TYPE = {
+  /** 仪表/化验单实测 */
+  METERED: 'METERED',
+  /** 采用官方公布缺省值（国标表 1、电网因子等） */
+  OFFICIAL_DEFAULT: 'OFFICIAL_DEFAULT',
+  /** 第三方核查报告引用 */
+  THIRD_PARTY_REPORT: 'THIRD_PARTY_REPORT',
+} as const
+
+export type DataSourceType = (typeof DATA_SOURCE_TYPE)[keyof typeof DATA_SOURCE_TYPE]
+
+/**
+ * 数据来源声明（载荷顶层 `emissionData.dataSource`）。
+ *
+ * 凭证三字段扁平放置而非嵌套 `voucher: {}`：少一层嵌套，后端 `ObjectMapper`
+ * 读取更直接，也与 `nationalStandardInputs` 的扁平风格一致。
+ *
+ * **`voucherNo` 不做格式校验**（D-19-01）：官方编号格式五花八门
+ * （`晋环核告〔2026〕-0123`、`京环核〔2025〕第 087 号`），任何正则都会误拒。
+ */
+export interface DataSourceDeclaration {
+  type: DataSourceType
+  voucherNo?: string | null
+  issuer?: string | null
+  issuedOn?: string | null
+}
+
+const isDataSourceType = (value: unknown): value is DataSourceType =>
+  typeof value === 'string' && (Object.values(DATA_SOURCE_TYPE) as string[]).includes(value)
+
+/**
+ * 把来源声明转成载荷里的 `dataSource` 对象；**未声明时返回 `null`**。
+ *
+ * 返回 `null`（而不是空对象）是签名兼容的前提：`signaturePayload` 只在能解出
+ * 非空 `dataSource` 时才把键追加进签名载荷，空对象同样会改变载荷格式，让已经
+ * 签过的报告无法再验签。
+ *
+ * 键序固定 `type → voucherNo → issuer → issuedOn`：后端用 `JsonNode.toString()`
+ * 取对象文本，键序即签名载荷的键序，同一份数据必须永远产出同一个字符串。
+ *
+ * 凭证字段只在「字符串且 trim 后非空」时写入——空串与纯空白都视为未提供，
+ * 不做任何格式校验（见 D-19-01「禁止 voucherNo 正则」）。
+ */
+export function buildDataSource(
+  declaration: DataSourceDeclaration | null | undefined,
+): Record<string, unknown> | null {
+  if (!declaration) return null
+  if (!isDataSourceType(declaration.type)) return null
+
+  const result: Record<string, unknown> = { type: declaration.type }
+  const optionalKeys = ['voucherNo', 'issuer', 'issuedOn'] as const
+  for (const key of optionalKeys) {
+    const value = declaration[key]
+    if (typeof value === 'string' && value.trim() !== '') {
+      result[key] = value.trim()
+    }
+  }
+  return result
+}
 
 /**
  * 本期实测输入。
@@ -120,8 +186,16 @@ export interface MeasuredInputs {
 
   /** 净购入电量 (MWh)，来自电费结算单 */
   purchasedElectricity?: number | null
-  /** 电网排放因子 (tCO2/MWh)；缺省用系统预置值 0.5810 */
+  /** 电网排放因子 (tCO2/MWh)；缺省用系统预置的 2022 年度全国因子（`systemPresetValue`） */
   electricityEmissionFactor?: number | null
+  /**
+   * 数据来源声明（可选）。
+   *
+   * **未声明时不得写入载荷**：`buildEmissionData` 走 `buildDataSource`，返回 `null`
+   * 时整把 `dataSource` 键都不出现——键一旦带非空 `type` 就会被后端追加进签名载荷，
+   * 改变格式会让已签报告无法验签。
+   */
+  dataSource?: DataSourceDeclaration | null
 }
 
 /** 单个煤种从入参中解出的四个原始值 */
@@ -259,7 +333,7 @@ export function buildEmissionData(inputs: MeasuredInputs): string {
   const purchasedElectricity = asNumber(inputs.purchasedElectricity)
   if (purchasedElectricity !== null && purchasedElectricity > 0) {
     hasAnyInput = true
-    // 未显式给出电网因子时用系统预置值（0.5810），与「系统预置」层同源
+    // 未显式给出电网因子时用系统预置值（2022 年度全国因子），与「系统预置」层同源
     const electricityEmissionFactor =
       asNumber(inputs.electricityEmissionFactor) ?? systemPresetValue('gridEmissionFactor') ?? null
     if (electricityEmissionFactor !== null) {
@@ -271,12 +345,22 @@ export function buildEmissionData(inputs: MeasuredInputs): string {
         },
       ]
       nationalStandardInputs.electricityEmissionFactor = electricityEmissionFactor
+      // 因子三要素（D-19-04）：值 + 年度 + 出处必须同源写入。
+      // 年度/出处来自 systemPresets 的常量，本文件不写第二份字面量。
+      nationalStandardInputs.gridEmissionFactor = electricityEmissionFactor
+      nationalStandardInputs.gridFactorYear = GRID_FACTOR_YEAR
+      nationalStandardInputs.gridFactorSource = GRID_FACTOR_SOURCE
     }
     nationalStandardInputs.purchasedElectricity = purchasedElectricity
   }
 
   // 本期实测层不含脱硫剂消耗：如实写 0，不做任何猜测
   root.desulf = 0
+
+  // 来源声明：只有 buildDataSource 返回非 null 时才写键。
+  // 未声明（或 type 非法）时载荷键集/键序与改造前逐字一致。
+  const dataSource = buildDataSource(inputs.dataSource)
+  if (dataSource !== null) root.dataSource = dataSource
 
   root.nationalStandardInputs = nationalStandardInputs
 

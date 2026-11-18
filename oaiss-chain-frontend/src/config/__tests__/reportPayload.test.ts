@@ -33,6 +33,7 @@ const parse = (json: string) => JSON.parse(json) as {
   scope2?: Array<{ name: string; activity_data: number; emission_factor: number }>
   desulf?: number
   nationalStandardInputs?: Record<string, unknown>
+  dataSource?: Record<string, unknown>
 }
 
 describe('reportPayload.buildEmissionData（本期实测 → emissionData 的唯一构造器）', () => {
@@ -82,7 +83,7 @@ describe('reportPayload.buildEmissionData（本期实测 → emissionData 的唯
     expect(inputs.rawCoalCc).not.toBe(27.84)
     expect(inputs.rawCoalOf).toBe(0.98)
     expect(inputs.purchasedElectricity).toBe(42000)
-    expect(inputs.electricityEmissionFactor).toBe(0.581)
+    expect(inputs.electricityEmissionFactor).toBe(0.5703)
     expect(inputs.templateType).toBe('POWGEN_25')
   })
 
@@ -92,16 +93,59 @@ describe('reportPayload.buildEmissionData（本期实测 → emissionData 的唯
     expect(inputs.rawCoalCc).toBe(deriveCarbonContent(58.2, 20908))
   })
 
-  it('scope2：净购入电力一行，因子取系统预置 0.5810', () => {
+  it('scope2：净购入电力一行，因子取系统预置 2022 年度全国因子 0.5703', () => {
     const root = parse(buildEmissionData(referenceInputs))
     expect(root.scope2).toHaveLength(1)
     expect(root.scope2![0].name).toBe('净购入电力')
     expect(root.scope2![0].activity_data).toBe(42000)
-    expect(root.scope2![0].emission_factor).toBe(0.581)
+    expect(root.scope2![0].emission_factor).toBe(0.5703)
   })
 
   it('desulf 写 0（本期实测层不含脱硫剂消耗，不猜）', () => {
     expect(parse(buildEmissionData(referenceInputs)).desulf).toBe(0)
+  })
+
+  it('因子三要素：gridFactorYear 为发布年度 2022，gridFactorSource 含生态环境部', () => {
+    const inputs = parse(buildEmissionData(referenceInputs)).nationalStandardInputs!
+
+    // 年度绑定的是因子发布年度（2022），不是报告年度
+    expect(inputs.gridFactorYear).toBe(2022)
+    expect(typeof inputs.gridFactorSource).toBe('string')
+    expect(inputs.gridFactorSource as string).toContain('生态环境部')
+    // 三键同值/同源：gridEmissionFactor 与既有 electricityEmissionFactor 必须相等
+    expect(inputs.gridEmissionFactor).toBe(inputs.electricityEmissionFactor)
+    expect(inputs.gridEmissionFactor).toBe(0.5703)
+  })
+
+  it('未声明 dataSource 时载荷顶层不含该键（否则会改变已签报告的签名载荷）', () => {
+    const root = parse(buildEmissionData(referenceInputs))
+
+    expect(Object.prototype.hasOwnProperty.call(root, 'dataSource')).toBe(false)
+    // 顶层键集仍为准四键——未声明来源不得引入第五个键
+    expect(Object.keys(root).sort()).toEqual(['desulf', 'nationalStandardInputs', 'scope1', 'scope2'])
+  })
+
+  it('声明 dataSource 时四个字段原样写入，键序固定为 type → voucherNo → issuer → issuedOn', () => {
+    const root = parse(
+      buildEmissionData({
+        ...referenceInputs,
+        dataSource: {
+          type: 'THIRD_PARTY_REPORT',
+          voucherNo: '晋环核告〔2026〕-0123',
+          issuer: '山西省生态环境厅',
+          issuedOn: '2026-03-15',
+        },
+      }),
+    )
+
+    expect(root.dataSource).toEqual({
+      type: 'THIRD_PARTY_REPORT',
+      voucherNo: '晋环核告〔2026〕-0123',
+      issuer: '山西省生态环境厅',
+      issuedOn: '2026-03-15',
+    })
+    // 后端用 JsonNode.toString() 取值，键序即签名载荷的键序，必须固定
+    expect(Object.keys(root.dataSource!)).toEqual(['type', 'voucherNo', 'issuer', 'issuedOn'])
   })
 
   it('多煤种不遗漏：原煤 1000 + 型煤 500 → scope1 恰两行，因子都在 (0,100)', () => {
