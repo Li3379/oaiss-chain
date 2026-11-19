@@ -40,7 +40,7 @@ import type {
   ReviewerQualificationResponse,
   ReviewerStatisticsResponse,
 } from '../../types'
-import { formatDateTime, formatNumber } from '../../utils/format'
+import { formatAttachmentSize, formatDateTime, formatNumber } from '../../utils/format'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
@@ -207,13 +207,6 @@ const reviewAttachments = computed<ReviewAttachment[]>(() => {
 })
 
 const attachmentDownloading = ref('')
-
-function formatAttachmentSize(size: number): string {
-  if (!size || size < 0) return '-'
-  if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
-  if (size >= 1024) return `${(size / 1024).toFixed(0)} KB`
-  return `${size} B`
-}
 
 /** 下载走预签名链接：私有桶裸 URL 无签名必 403，只有临时签名地址可读 */
 async function onDownloadAttachment(attachment: ReviewAttachment): Promise<void> {

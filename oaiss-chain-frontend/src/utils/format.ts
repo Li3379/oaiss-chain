@@ -41,3 +41,22 @@ export function formatNumberWithUnit(
   const formatted = formatNumber(value, fallback, maxFractionDigits)
   return formatted === fallback ? fallback : `${formatted} ${unit}`
 }
+
+/**
+ * 附件字节数展示：1536 → "2 KB"，3145728 → "3.0 MB"
+ *
+ * 原为 3 处页面各写一份（AuditList / CarbonReportDetail / CarbonReportForm），
+ * 前两份逐字节相同，第三份缺了空值与负数兜底。合并后统一取更严谨的语义：
+ * 空值或负数一律显示占位符，避免把 -1 渲染成 "-1 B"。
+ */
+export function formatAttachmentSize(
+  size: number | null | undefined,
+  fallback = '-',
+): string {
+  if (size === null || size === undefined || !Number.isFinite(size) || size < 0) {
+    return fallback
+  }
+  if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
+  if (size >= 1024) return `${(size / 1024).toFixed(0)} KB`
+  return `${size} B`
+}

@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { formatDateTime, formatNumber, formatNumberWithUnit } from '../format'
+import {
+  formatAttachmentSize,
+  formatDateTime,
+  formatNumber,
+  formatNumberWithUnit,
+} from '../format'
 
 describe('formatNumber 数字千分位规范化', () => {
   it('千位以上加分隔符，避免长数字难读', () => {
@@ -44,5 +49,24 @@ describe('formatDateTime 日期规范化', () => {
   it('空值返回空串', () => {
     expect(formatDateTime(null)).toBe('')
     expect(formatDateTime(undefined)).toBe('')
+  })
+})
+
+describe('formatAttachmentSize 附件体积', () => {
+  it('按量级选择 B / KB / MB', () => {
+    expect(formatAttachmentSize(0)).toBe('0 B')
+    expect(formatAttachmentSize(512)).toBe('512 B')
+    expect(formatAttachmentSize(1024)).toBe('1 KB')
+    expect(formatAttachmentSize(1536)).toBe('2 KB')
+    expect(formatAttachmentSize(1024 * 1024)).toBe('1.0 MB')
+    expect(formatAttachmentSize(3145728)).toBe('3.0 MB')
+  })
+
+  it('空值与负数统一兜底，不渲染成 "-1 B"', () => {
+    expect(formatAttachmentSize(null)).toBe('-')
+    expect(formatAttachmentSize(undefined)).toBe('-')
+    expect(formatAttachmentSize(-1)).toBe('-')
+    expect(formatAttachmentSize(Number.NaN)).toBe('-')
+    expect(formatAttachmentSize(null, '—')).toBe('—')
   })
 })

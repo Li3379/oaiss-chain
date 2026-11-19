@@ -50,7 +50,7 @@ import type {
   PriorPeriodParamsResponse,
 } from '../../types'
 import type { TemplatePreviewResponse, TemplateSuggestedMeta, TemplateType } from '../../types/carbonTemplate'
-import { formatDateTime, formatNumber } from '../../utils/format'
+import { formatAttachmentSize, formatDateTime, formatNumber } from '../../utils/format'
 import EmissionComposition from '../../components/EmissionComposition.vue'
 import EmissionDataPanel from '../../components/EmissionDataPanel.vue'
 import CarbonExactCalc from '../../components/CarbonExactCalc.vue'
@@ -619,12 +619,6 @@ const onAttachmentUpload = async (options: { file: File }) => {
 const removeAttachment = (index: number) => {
   attachmentList.value.splice(index, 1)
   syncAttachments()
-}
-
-const formatAttachmentSize = (size: number) => {
-  if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
-  if (size >= 1024) return `${(size / 1024).toFixed(0)} KB`
-  return `${size} B`
 }
 
 /* ---------- 模板驱动填报：导出模板 / 导入数据（D-02 / D-08，与既有编辑器并存） ---------- */

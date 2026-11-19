@@ -33,7 +33,7 @@ import {
 import { getReport, exportReportExcel } from '../../api/carbon'
 import { getPresignedUrl } from '../../api/file'
 import type { CarbonReportResponse } from '../../types'
-import { formatDateTime, formatNumber } from '../../utils/format'
+import { formatAttachmentSize, formatDateTime, formatNumber } from '../../utils/format'
 import PageHeader, { type PageHeaderAction } from '../../components/pen/PageHeader.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import StatusTag from '../../components/StatusTag.vue'
@@ -228,13 +228,6 @@ const parsedAttachments = computed<ReportAttachment[]>(() => {
     ]
   })
 })
-
-function formatAttachmentSize(size: number): string {
-  if (!size || size < 0) return '-'
-  if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
-  if (size >= 1024) return `${(size / 1024).toFixed(0)} KB`
-  return `${size} B`
-}
 
 /** 审核流转时间线 */
 const timelineActive = computed(() => {
