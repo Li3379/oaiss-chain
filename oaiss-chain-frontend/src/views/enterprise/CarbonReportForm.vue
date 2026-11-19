@@ -41,7 +41,12 @@ import EmissionComposition from '../../components/EmissionComposition.vue'
 import TermTip from '../../components/TermTip.vue'
 import ParameterSourceTag from '../../components/ParameterSourceTag.vue'
 import { PARAM_LAYER, systemPresetValue, type ParamLayer } from '../../config/systemPresets'
-import { buildTwoNumberEmissionData } from '../../config/reportPayload'
+import {
+  DATA_SOURCE_TYPE,
+  buildTwoNumberEmissionData,
+  type DataSourceDeclaration,
+  type DataSourceType,
+} from '../../config/reportPayload'
 import { METHOD_CODE, isUnlabeledMethod, methodLabel } from '../../config/reportMethod'
 
 const props = withDefaults(
@@ -345,21 +350,66 @@ const scope2Formula = computed<string>(() => {
   })
 })
 
+/* ---------- 数据来源声明（D-19-01 / REQ-S2-02） ---------- */
+
+/**
+ * 来源类型。空串 = 未声明（`el-select` clearable 的清空态）。
+ *
+ * 声明不是测量值（D-20-03），因此本块**不计入**「≤ 4 个排放与配额输入」；
+ * 它也是普通块而不是第四个折叠项——`COLLAPSE_GROUPS` 必须保持 3 项。
+ */
+const dataSourceType = ref<DataSourceType | ''>('')
+
+/**
+ * 凭证三字段。**不做任何格式校验**（D-19-01）：官方编号格式五花八门
+ * （`晋环核告〔2026〕-0123`、`京环核〔2025〕第 087 号`），任何正则都会误拒。
+ */
+const dataSourceVoucherNo = ref('')
+const dataSourceIssuer = ref('')
+const dataSourceIssuedOn = ref('')
+
+/** 选了来源类型才渲染凭证三字段：未选类型时只显示一个下拉（UI-SPEC §8） */
+const dataSourceEditing = computed<boolean>(() => dataSourceType.value !== '')
+
+/**
+ * 声明对象。未选类型时是 `null`——`buildDataSource` 收到 `null` 返回 `null`，
+ * 载荷里整把键都不出现（键一旦带非空 `type` 就会被后端追加进签名载荷）。
+ *
+ * 键序固定 `type → voucherNo → issuer → issuedOn`（D-19-01 的签名载荷键序）。
+ */
+const dataSourceDeclaration = computed<DataSourceDeclaration | null>(() => {
+  if (dataSourceType.value === '') return null
+  return {
+    type: dataSourceType.value as DataSourceType,
+    voucherNo: dataSourceVoucherNo.value || null,
+    issuer: dataSourceIssuer.value || null,
+    issuedOn: dataSourceIssuedOn.value || null,
+  }
+})
+
+/** 清空来源声明：类型与凭证三字段必须同批清空，否则换一种类型会带出上一次的凭证号 */
+function resetDataSourceDeclaration() {
+  dataSourceType.value = ''
+  dataSourceVoucherNo.value = ''
+  dataSourceIssuer.value = ''
+  dataSourceIssuedOn.value = ''
+}
+
 /**
  * 提交载荷（唯一构造器）。
  *
  * 构造器在 `fossilEmission <= 0` 时返回空串——
  * 提交前必须拦成行内错误（见 `onSubmitForm`），不得把空串 POST 出去（T-20-05）。
  *
- * `dataSource` 在本计划显式传 null：声明块的接线与真实取值由 20-03 交付，
- * 现在塞半成品只会让 20-03 的 diff 含糊。
+ * `dataSource` 传的是 `dataSourceDeclaration`（声明），不是手拼对象：
+ * 只有 `buildDataSource` 知道「未声明返回 null、键缺席」与固定键序这两条签名契约。
  */
 const twoNumberEmissionData = computed<string>(() =>
   buildTwoNumberEmissionData({
     fossilEmission: fossilEmission.value,
     purchasedElectricity: scope2Emission.value,
     electricityEmissionFactor: gridFactor.value,
-    dataSource: null,
+    dataSource: dataSourceDeclaration.value,
   }),
 )
 
@@ -399,6 +449,7 @@ function resetMeasuredLayer() {
   fossilEmission.value = null
   scope2Emission.value = null
   twoNumberTouched.value = false
+  resetDataSourceDeclaration()
   formModel.emissionData = ''
 }
 
@@ -794,6 +845,15 @@ defineExpose({
   twoNumberEmissionData,
   measuredFieldKeys,
   resetMeasuredLayer,
+  // 数据来源声明（REQ-S2-02 / D-19-01）
+  DATA_SOURCE_TYPE,
+  dataSourceType,
+  dataSourceVoucherNo,
+  dataSourceIssuer,
+  dataSourceIssuedOn,
+  dataSourceEditing,
+  dataSourceDeclaration,
+  resetDataSourceDeclaration,
   // 企业档案 / 基准值 / 类别
   enterpriseProfile,
   enterpriseProfileLoading,
@@ -1096,6 +1156,50 @@ defineExpose({
       </el-collapse>
 
       <!--
+        数据来源声明（UI-SPEC §8 / REQ-S2-02）：普通块，不是折叠项。
+        做成第四个折叠项会让 `COLLAPSE_GROUPS` 变 4，破坏 D-20-05 的判据。
+        默认只渲染一个 clearable 的来源类型下拉；未选类型时凭证三字段不渲染。
+      -->
+      <div class="data-source-block" data-testid="two-number-datasource">
+        <p class="data-source-block__title">{{ t('twoNumber.sourceSection') }}</p>
+
+        <el-form-item :label="t('twoNumber.sourceTypeLabel')">
+          <el-select
+            v-model="dataSourceType"
+            clearable
+            style="width: 320px"
+            data-testid="source-type"
+            @clear="resetDataSourceDeclaration"
+          >
+            <el-option :label="t('twoNumber.sourceTypeMetered')" :value="DATA_SOURCE_TYPE.METERED" />
+            <el-option :label="t('twoNumber.sourceTypeOfficialDefault')" :value="DATA_SOURCE_TYPE.OFFICIAL_DEFAULT" />
+            <el-option :label="t('twoNumber.sourceTypeThirdPartyReport')" :value="DATA_SOURCE_TYPE.THIRD_PARTY_REPORT" />
+          </el-select>
+        </el-form-item>
+
+        <!-- 凭证三字段：只决定「凭什么可信」，不参与任何格式校验（D-19-01） -->
+        <template v-if="dataSourceEditing">
+          <el-form-item :label="t('twoNumber.sourceVoucherNo')">
+            <el-input v-model="dataSourceVoucherNo" style="width: 320px" data-testid="source-voucher-no" />
+          </el-form-item>
+          <el-form-item :label="t('twoNumber.sourceIssuer')">
+            <el-input v-model="dataSourceIssuer" style="width: 320px" data-testid="source-issuer" />
+          </el-form-item>
+          <el-form-item :label="t('twoNumber.sourceIssuedOn')">
+            <el-date-picker
+              v-model="dataSourceIssuedOn"
+              type="date"
+              value-format="YYYY-MM-DD"
+              style="width: 320px"
+              data-testid="source-issued-on"
+            />
+          </el-form-item>
+        </template>
+
+        <p class="field-hint" data-testid="source-hint">{{ t('twoNumber.sourceHint') }}</p>
+      </div>
+
+      <!--
         报告口径：只读标签，不可手填（REQ-P-10 / 判据 7 / T-15-50）。
         口径由系统按「填数来源」写入：两数路径 = 国标参数法。
         原 textarea（data-testid="create-method"）已删除，用户不能再自称任何标准。
@@ -1304,6 +1408,21 @@ defineExpose({
 .two-number-category-alert {
   margin-bottom: 12px;
   white-space: normal;
+}
+
+/* ---------- 数据来源声明块（普通块，不是折叠项） ---------- */
+.data-source-block {
+  margin: 16px 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--pen-border);
+}
+
+.data-source-block__title {
+  margin: 0 0 8px;
+  color: var(--pen-ink);
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .field-hint {

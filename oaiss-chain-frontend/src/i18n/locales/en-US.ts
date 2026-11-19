@@ -2454,6 +2454,15 @@ export default {
     intensityLine: '{unitType} average emission intensity for {year}: {value} tCO₂/MWh',
     intensityPending: 'Select a unit type to see the average emission intensity of similar units',
     intensityUnavailable: 'Intensity reference is temporarily unavailable',
+    sourceSection: 'Data source declaration (optional)',
+    sourceTypeLabel: 'Source type',
+    sourceTypeMetered: 'Metered / lab report',
+    sourceTypeOfficialDefault: 'Official published default',
+    sourceTypeThirdPartyReport: 'Third-party verification report',
+    sourceVoucherNo: 'Voucher no.',
+    sourceIssuer: 'Issued by',
+    sourceIssuedOn: 'Issued on',
+    sourceHint: 'Explains why these two numbers can be trusted; drafts can be saved without it',
   },
   /* Parameter layering (Phase 15 / D-15-03 / criterion 1): six-layer badges + group titles + enterprise profile + benchmark table */
   paramLayer: {

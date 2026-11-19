@@ -2453,6 +2453,15 @@ export default {
     intensityLine: '{unitType} {year} 年平均排放强度：{value} tCO₂/MWh',
     intensityPending: '选择机组类型后显示同类机组平均排放强度',
     intensityUnavailable: '强度参考暂不可用',
+    sourceSection: '数据来源声明（可选）',
+    sourceTypeLabel: '来源类型',
+    sourceTypeMetered: '仪表/化验单实测',
+    sourceTypeOfficialDefault: '官方公布缺省值',
+    sourceTypeThirdPartyReport: '第三方核查报告',
+    sourceVoucherNo: '凭证编号',
+    sourceIssuer: '签发机构',
+    sourceIssuedOn: '签发日期',
+    sourceHint: '用于说明这两个数凭什么可信；不填也能保存草稿',
   },
   /* 参数分层（Phase 15 / D-15-03 / 判据 1）：六层徽标 + 组标题 + 企业档案 + 基准值表 */
   paramLayer: {

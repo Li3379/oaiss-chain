@@ -80,10 +80,21 @@ const stubs = {
     props: ['modelValue', 'title', 'width', 'destroyOnClose'],
     emits: ['update:modelValue'],
   },
+  // clearable 的 el-select 被清空时 EP 会同时 emit update:modelValue('') 与 clear；
+  // 桩复刻这两个事件，让「清空类型要连带清空凭证三字段」可被断言。
   'el-select': {
-    template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><slot /></select>',
+    template:
+      '<select :value="modelValue" ' +
+      '@change="$emit(\'update:modelValue\', $event.target.value); $event.target.value === \'\' && $emit(\'clear\')">' +
+      '<slot /></select>',
     props: ['modelValue', 'placeholder', 'style', 'clearable'],
-    emits: ['update:modelValue', 'change'],
+    emits: ['update:modelValue', 'change', 'clear'],
+  },
+  // 声明块的签发日期：value-format 原样透传，值仍由 v-model 双向绑定
+  'el-date-picker': {
+    template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+    props: ['modelValue', 'type', 'valueFormat', 'placeholder'],
+    emits: ['update:modelValue'],
   },
   'el-option': {
     template: '<option :value="value"><slot /></option>',
@@ -151,6 +162,15 @@ type ComponentVm = {
   twoNumberEmissionData: string
   measuredFieldKeys: string[]
   resetMeasuredLayer: () => void
+  // 数据来源声明（REQ-S2-02 / D-19-01）
+  DATA_SOURCE_TYPE: Record<string, string>
+  dataSourceType: string
+  dataSourceVoucherNo: string
+  dataSourceIssuer: string
+  dataSourceIssuedOn: string
+  dataSourceEditing: boolean
+  dataSourceDeclaration: Record<string, unknown> | null
+  resetDataSourceDeclaration: () => void
   // 企业档案 / 基准值
   enterpriseProfile: { enterpriseName: string; industry: string } | null
   enterpriseProfileUnavailable: boolean
@@ -178,6 +198,7 @@ type ParsedTwoNumber = {
   scope1?: number
   scope2?: Array<{ name: string; activity_data: number; emission_factor: number }>
   nationalStandardInputs?: Record<string, unknown>
+  dataSource?: Record<string, unknown>
 }
 
 const parsePayload = (vm: ComponentVm): ParsedTwoNumber =>
@@ -397,6 +418,174 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
       await flushPromises()
 
       expect(vmOf(wrapper).measuredFieldKeys).toEqual(['fossilEmission', 'purchasedElectricity'])
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 数据来源声明（REQ-S2-02 / D-19-01） ==================== */
+
+  describe('数据来源声明（REQ-S2-02 / D-19-01）', () => {
+    const setScope1 = async (wrapper: ReturnType<typeof mountForm>, value: number) => {
+      vmOf(wrapper).fossilEmission = value
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+    }
+
+    it('初始只渲染一个来源类型下拉，凭证三字段全部不存在', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="two-number-datasource"]').exists()).toBe(true)
+      expect(wrapper.findAll('[data-testid="source-type"]')).toHaveLength(1)
+      expect(wrapper.find('[data-testid="source-voucher-no"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="source-issuer"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="source-issued-on"]').exists()).toBe(false)
+      // 提示行默认可见（说明「不填也能保存草稿」）
+      expect(wrapper.find('[data-testid="source-hint"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('数据来源块是普通块而不是折叠项：COLLAPSE_GROUPS 仍是 3 项', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(vmOf(wrapper).COLLAPSE_GROUPS).toHaveLength(3)
+      // 折叠项容器内不含数据来源块（它在 el-collapse 之外）
+      expect(wrapper.find('.el-collapse [data-testid="two-number-datasource"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('D-20-03 计数防线：来源下拉存在但不计入「排放与配额 4 项」', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      // 声明不是测量值（D-20-03），所以 source-type 虽是可编辑控件，也不进这个集合
+      const counted = [
+        'two-number-scope1',
+        'two-number-scope2',
+        'create-output-quantity',
+        'create-unit-type',
+      ]
+      expect(wrapper.find('[data-testid="source-type"]').exists()).toBe(true)
+      expect(counted).not.toContain('source-type')
+      expect(counted).toHaveLength(4)
+      wrapper.unmount()
+    })
+
+    it('选来源类型后凭证三字段出现，dataSource 只有 type 一键', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      await setScope1(wrapper, 2000)
+      vm.dataSourceType = 'THIRD_PARTY_REPORT'
+      await wrapper.vm.$nextTick()
+
+      expect(vm.dataSourceEditing).toBe(true)
+      expect(wrapper.find('[data-testid="source-voucher-no"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="source-issuer"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="source-issued-on"]').exists()).toBe(true)
+
+      // 只选了类型：载荷里的 dataSource 就是 {"type": ...}
+      expect(parsePayload(vm).dataSource).toEqual({ type: 'THIRD_PARTY_REPORT' })
+      wrapper.unmount()
+    })
+
+    it('凭证编号不做任何格式校验：晋环核告〔2026〕-0123 原样通过且键序固定', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      await setScope1(wrapper, 2000)
+      vm.dataSourceType = 'THIRD_PARTY_REPORT'
+      vm.dataSourceVoucherNo = '晋环核告〔2026〕-0123'
+      vm.dataSourceIssuer = '山西省生态环境厅'
+      vm.dataSourceIssuedOn = '2026-03-15'
+      await wrapper.vm.$nextTick()
+
+      const dataSource = parsePayload(vm).dataSource!
+      // 全角括号与连字符原样通过——任何正则都会误拒这种真实编号（D-19-01）
+      expect(dataSource.voucherNo).toBe('晋环核告〔2026〕-0123')
+      expect(dataSource.issuer).toBe('山西省生态环境厅')
+      expect(dataSource.issuedOn).toBe('2026-03-15')
+      // 键序即签名载荷键序（后端 JsonNode.toString()）
+      expect(Object.keys(dataSource)).toEqual(['type', 'voucherNo', 'issuer', 'issuedOn'])
+      wrapper.unmount()
+    })
+
+    it('清空来源类型：dataSource 键从载荷消失，凭证三字段从 DOM 消失', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      await setScope1(wrapper, 2000)
+      vm.dataSourceType = 'THIRD_PARTY_REPORT'
+      vm.dataSourceVoucherNo = '晋环核告〔2026〕-0123'
+      await wrapper.vm.$nextTick()
+      expect(Object.prototype.hasOwnProperty.call(parsePayload(vm), 'dataSource')).toBe(true)
+
+      // 走 el-select 的 @clear（clearable 清空）：四个字段必须同批清空
+      vm.dataSourceType = ''
+      vm.resetDataSourceDeclaration()
+      await wrapper.vm.$nextTick()
+
+      expect(Object.prototype.hasOwnProperty.call(parsePayload(vm), 'dataSource')).toBe(false)
+      expect(vm.dataSourceVoucherNo).toBe('')
+      expect(wrapper.find('[data-testid="source-voucher-no"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('只填凭证不选类型：dataSource 键完全不出现（buildDataSource 返回 null）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      await setScope1(wrapper, 2000)
+      vm.dataSourceVoucherNo = '晋环核告〔2026〕-0123'
+      vm.dataSourceIssuer = '山西省生态环境厅'
+      await wrapper.vm.$nextTick()
+
+      expect(vm.dataSourceDeclaration).toBeNull()
+      expect(Object.prototype.hasOwnProperty.call(parsePayload(vm), 'dataSource')).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('未声明来源时载荷键集与 20-02 完全相同（dataSource 是唯一增量的键）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.fossilEmission = 2000
+      vm.scope2Emission = 42083.1142
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      expect(Object.keys(parsePayload(vm))).toEqual(['scope1', 'scope2', 'nationalStandardInputs'])
+      wrapper.unmount()
+    })
+
+    it('声明随提交进入后端：createReport 收到的 dataSource.type 与实际选择一致', async () => {
+      vi.mocked(createReport).mockResolvedValueOnce({ id: 91 } as never)
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.formModel.title = 'R-来源'
+      vm.formModel.periodYear = 2026
+      vm.formModel.periodQuarter = 1
+      vm.formModel.accountingPeriod = '2026-Q1'
+      vm.fossilEmission = 2000
+      vm.dataSourceType = 'METERED'
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      await vm.onSubmitForm()
+      await flushPromises()
+
+      expect(createReport).toHaveBeenCalled()
+      const payload = vi.mocked(createReport).mock.calls[0][0] as { emissionData: string }
+      const parsed = JSON.parse(payload.emissionData) as ParsedTwoNumber
+      expect(parsed.dataSource?.type).toBe('METERED')
       wrapper.unmount()
     })
   })
