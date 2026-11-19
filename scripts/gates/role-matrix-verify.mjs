@@ -178,7 +178,8 @@ const SELF_SERVICE_WRITE_HINTS = [
   'UserController.java /profile',
   'UserController.java /password',
   'AuthController.java /password',
-  'WebVitalsController.java /report', // 前端性能埋点，仅写指标日志，无业务状态
+  // 2026-11-19 死重切除：'WebVitalsController.java /report' 已移除——
+  // 该控制器与前端唯一的调用方（src/utils/webVitals.ts）一并删除。
 ]
 
 // 服务层兜底豁免：授权由 Service 的归属校验强制，而非注解。
