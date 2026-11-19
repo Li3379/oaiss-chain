@@ -121,29 +121,56 @@ const groupTitle = (group: ParamLayer): string => t(`paramLayer.${group}`)
 
 /* ==================== 企业档案（只读层，REQ-P-01 / REQ-P-02） ==================== */
 
-const enterpriseProfile = ref<{ enterpriseName: string; industry: string } | null>(null)
+const enterpriseProfile = ref<{
+  enterpriseName: string
+  industry: string
+  enterpriseCategory: string | null
+} | null>(null)
 const enterpriseProfileLoading = ref(false)
 const enterpriseProfileUnavailable = ref(false)
 
 /**
  * 企业类别（D-20-00 / D-20-01）。
  *
- * 本计划（20-02 Task 1）先落「未知即 null」的占位：数据的真实来源
- * （企业档案响应里的 `enterpriseCategory` 字段，经签发准入证书时写入）由同一计划的
- * Task 3 接入档案响应；此处不提前猜测字段，避免半成品数据通路。
+ * 唯一来源是企业档案响应里的 `enterpriseCategory`（管理员签发准入证书时写入）。
+ * `null` 分两种语义——制造业「不适用」与未分类「待补全」——但两者走
+ * **同一条**降级路径（不阻断 + 顶部横幅），只有文案不同。
  */
-const enterpriseCategory = computed<string | null>(() => null)
+const enterpriseCategory = computed<string | null>(
+  () => enterpriseProfile.value?.enterpriseCategory ?? null,
+)
 
-/** 类别缺失 = 档案可用但类别未标注。档案接口失败时不渲染横幅（避免两条矛盾提示） */
+/**
+ * 类别缺失 = 档案可用但类别未标注。
+ *
+ * 档案接口失败时不渲染横幅：档案层自己的 alert 已经说了「档案暂不可用」，
+ * 再叠一条「未标注类别」就是两条互相矛盾的提示（一条说不知道你是谁，
+ * 另一条却断言你没标类别）。
+ */
 const enterpriseCategoryMissing = computed(
   () => !enterpriseProfileUnavailable.value && !enterpriseCategory.value,
 )
 
 /**
- * 横幅文案。Task 3 会把它替换成按 `industry` 是否含「制造」分叉的双语义版本
- * （D-20-00：制造业「不适用」/ 未分类「待补全」，同一降级路径、仅文案不同）。
+ * 横幅文案按 `industry` 是否含「制造」分叉（D-20-00）。
+ *
+ * 判据只用一个子串，**不引入行业白名单或枚举**：`industry` 是自由文本
+ * （实测值「新能源 / 制造业 / 清洁能源」），白名单会在任何一条新数据上误判。
+ * `includes` 对空串安全返回 false，自然落到「未分类」分支。
  */
-const categoryMissingText = computed(() => t('twoNumber.categoryMissingUnclassified'))
+const categoryMissingText = computed(() => {
+  const industry = enterpriseProfile.value?.industry ?? ''
+  return industry.includes('制造')
+    ? t('twoNumber.categoryMissingManufacturing')
+    : t('twoNumber.categoryMissingUnclassified')
+})
+
+/** 核算口径的只读文案（POWER_GEN / POWER_GRID / 未标注为空串，由 v-if 控制渲染） */
+const enterpriseCategoryLabel = computed(() => {
+  if (enterpriseCategory.value === 'POWER_GRID') return t('twoNumber.categoryPowerGrid')
+  if (enterpriseCategory.value === 'POWER_GEN') return t('twoNumber.categoryPowerGen')
+  return ''
+})
 
 /** 基准值三年 × 四类机组（REQ-P-02）；接口失败时只影响本组，不阻塞表单 */
 const benchmarks = ref<IndustryBenchmarkResponse[]>([])
@@ -191,6 +218,41 @@ const unitTypeLabel = computed(
 )
 
 /**
+ * 「同类机组平均排放强度」一行（UI-SPEC §7：强度参考前移到配额参数层）。
+ *
+ * 这一行是本阶段唯一回答「我排得算不算多」的地方——它必须与机组类型下拉
+ * 同屏，而不是埋在一个默认收起的只读层里。
+ *
+ * 四态（顺序即判定优先级）：
+ *   1. 基准值接口失败 → 「强度参考暂不可用」（不阻塞填报）；
+ *   2. 未选机组类型 → 引导语（绝不渲染空表/空串）；
+ *   3. 命中该机型 × 该年度 → 完整一行（含 I/II/III/IV 原文、年度、数值）；
+ *   4. 该年度无值 / 年度未选 → `null`，整行不渲染（避免「未录入」噪声）。
+ *
+ * 数据源沿用既有 `benchmarks` ref（不新增接口）；完整的 4×3 表仍留在企业档案层。
+ */
+const intensityLine = computed<string | null>(() => {
+  if (benchmarksUnavailable.value) return t('twoNumber.intensityUnavailable')
+
+  const unitType = (formModel.unitType || '').trim()
+  if (!unitType) return t('twoNumber.intensityPending')
+
+  const year = formModel.periodYear
+  if (!year) return null
+
+  const hit = benchmarks.value.find(
+    (b) => b.unitType === unitType && b.benchmarkYear === year,
+  )
+  if (!hit || typeof hit.benchmarkValue !== 'number') return null
+
+  return t('twoNumber.intensityLine', {
+    unitType,
+    year: hit.benchmarkYear,
+    value: formatNumber(hit.benchmarkValue, '-', 4),
+  })
+})
+
+/**
  * 加载企业档案。
  *
  * 只取 `enterpriseName` / `industry`——机组类型**必须**来自
@@ -204,6 +266,9 @@ async function fetchEnterpriseProfile() {
     enterpriseProfile.value = {
       enterpriseName: info?.enterpriseName ?? '',
       industry: info?.industry ?? '',
+      // 未标注为 null（不是空串）：横幅判断与口径行都用真值判定，
+      // 空串会让「已标注但值为空」与「未标注」看起来一样。
+      enterpriseCategory: info?.enterpriseCategory ?? null,
     }
     enterpriseProfileUnavailable.value = false
   } catch {
@@ -735,7 +800,9 @@ defineExpose({
   enterpriseProfileUnavailable,
   enterpriseCategory,
   enterpriseCategoryMissing,
+  enterpriseCategoryLabel,
   categoryMissingText,
+  intensityLine,
   benchmarks,
   benchmarksUnavailable,
   benchmarkRows,
@@ -940,6 +1007,17 @@ defineExpose({
               </span>
             </div>
 
+            <!--
+              核算口径（D-20-01）：已标注时在档案层可见，未标注时不出这一行
+              （顶层横幅已经解释了「暂按发电口径」，两处同时说会重复）。
+            -->
+            <div v-if="enterpriseCategory" class="profile-row">
+              <span class="profile-row__label">{{ t('twoNumber.categoryLabel') }}</span>
+              <span class="profile-row__value" data-testid="profile-enterprise-category">
+                {{ enterpriseCategoryLabel }}
+              </span>
+            </div>
+
             <div class="benchmark-block">
               <p class="benchmark-block__title">{{ t('paramLayer.enterprise.benchmarksTitle') }}</p>
               <el-alert
@@ -1004,6 +1082,15 @@ defineExpose({
                 <el-option v-for="u in unitTypeOptions" :key="u.value" :label="u.label" :value="u.value" />
               </el-select>
             </el-form-item>
+            <!--
+              强度参考（UI-SPEC §7）：机组类型正下方一行，回答「我排得算不算多」。
+              该年度无值时整行不渲染，而不是显示「未录入」噪声。
+            -->
+            <p
+              v-if="intensityLine !== null"
+              class="intensity-line"
+              data-testid="quota-intensity-line"
+            >{{ intensityLine }}</p>
           </div>
         </el-collapse-item>
       </el-collapse>
@@ -1292,6 +1379,16 @@ defineExpose({
 .quota-layer {
   display: flex;
   flex-direction: column;
+}
+
+/* 强度参考：机组类型正下方的一行只读 Label，数值等宽对齐 */
+.intensity-line {
+  margin: 0;
+  padding-left: 120px;
+  color: var(--pen-muted);
+  font-size: var(--fs-sub);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
 }
 
 /* 实测层底部的构成清单：保存前最终核对 */

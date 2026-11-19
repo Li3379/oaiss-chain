@@ -71,6 +71,17 @@ export interface EnterpriseResponse {
   certStatus: number
   createdAt: string
   updatedAt: string
+  /**
+   * 企业核算类别（Phase 20 / D-20-00 / D-20-01）。
+   *
+   * 由管理员签发准入证书时写入；`null` 表示未标注——界面按发电口径降级
+   * **并**在填报页顶部出一条不可关闭的横幅说明口径来源（两条文案按 `industry`
+   * 是否含「制造」分叉，但走同一条不阻断路径）。
+   *
+   * 三值语义：`POWER_GEN` 发电 / `POWER_GRID` 电网 / `null` 未标注。
+   * 后端只接受前两值，未知值在签发时即被拒绝，因此这里不必再兜未知字符串。
+   */
+  enterpriseCategory?: 'POWER_GEN' | 'POWER_GRID' | null
 }
 
 /** Enterprise quota summary returned by `/enterprise/quota`. */

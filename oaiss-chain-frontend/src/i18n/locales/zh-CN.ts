@@ -2446,6 +2446,13 @@ export default {
     scope1Required: '请填写大于 0 的化石燃料燃烧排放量',
     quarterForcedAnnual: '全年',
     categoryMissingUnclassified: '未标注企业类别，暂按发电口径；请联系管理员在签发准入证书时补全',
+    categoryMissingManufacturing: '当前行业不在发电 / 电网两套口径内，两数填报可能不适用；如需调整请联系管理员',
+    categoryLabel: '核算口径',
+    categoryPowerGen: '发电企业',
+    categoryPowerGrid: '电网企业',
+    intensityLine: '{unitType} {year} 年平均排放强度：{value} tCO₂/MWh',
+    intensityPending: '选择机组类型后显示同类机组平均排放强度',
+    intensityUnavailable: '强度参考暂不可用',
   },
   /* 参数分层（Phase 15 / D-15-03 / 判据 1）：六层徽标 + 组标题 + 企业档案 + 基准值表 */
   paramLayer: {

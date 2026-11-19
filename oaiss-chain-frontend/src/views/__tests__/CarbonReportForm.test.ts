@@ -90,7 +90,10 @@ const stubs = {
     props: ['label', 'value'],
   },
   'el-alert': {
-    template: '<div class="el-alert" :data-testid="$attrs[\'data-testid\']">{{ title }}|{{ description }}</div>',
+    // description 未给时不渲染分隔符，让「文案逐字等于」可以直接断言 DOM 文本
+    template:
+      '<div class="el-alert" :data-testid="$attrs[\'data-testid\']" :data-closable="String(closable)">' +
+      '{{ description ? title + "|" + description : title }}</div>',
     props: ['title', 'description', 'type', 'closable', 'showIcon'],
     inheritAttrs: false,
   },
@@ -153,7 +156,9 @@ type ComponentVm = {
   enterpriseProfileUnavailable: boolean
   enterpriseCategory: string | null
   enterpriseCategoryMissing: boolean
+  enterpriseCategoryLabel: string
   categoryMissingText: string
+  intensityLine: string | null
   benchmarks: Array<Record<string, unknown>>
   benchmarksUnavailable: boolean
   benchmarkRows: Array<{ unitType: string; cells: Array<{ year: number; value: number | null; unit: string }> }>
@@ -801,6 +806,204 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
       expect(createReport).not.toHaveBeenCalled()
       expect(ElMessage.error).toHaveBeenCalledWith('请输入核算周期')
       wrapper.unmount()
+    })
+  })
+
+  /* ==================== 类别缺失横幅与核算口径（D-20-00 / D-20-01） ==================== */
+
+  describe('类别缺失横幅与核算口径（D-20-00 / D-20-01）', () => {
+    it('未标注类别 + industry 不含「制造」→ 未分类文案，档案层不出口径行', async () => {
+      vi.mocked(getEnterpriseInfo).mockResolvedValueOnce({
+        enterpriseName: '某发电公司',
+        industry: '电力生产',
+        enterpriseCategory: null,
+      } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+
+      const banner = wrapper.find('[data-testid="two-number-category-missing"]')
+      expect(banner.exists()).toBe(true)
+      expect(banner.text()).toBe('未标注企业类别，暂按发电口径；请联系管理员在签发准入证书时补全')
+      // 不可关闭（closable=false）：关掉后用户再也看不到口径来源
+      expect(banner.attributes('data-closable')).toBe('false')
+      // 未标注时档案层不出口径行（顶层横幅已经解释了降级，两处同说会重复）
+      expect(wrapper.find('[data-testid="profile-enterprise-category"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('未标注类别 + industry 含「制造」→ 制造业文案，且同一降级路径仍可提交', async () => {
+      vi.mocked(getEnterpriseInfo).mockResolvedValueOnce({
+        enterpriseName: '某制造公司',
+        industry: '制造业',
+        enterpriseCategory: null,
+      } as never)
+      vi.mocked(createReport).mockResolvedValueOnce({ id: 95 } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      const banner = wrapper.find('[data-testid="two-number-category-missing"]')
+      expect(banner.exists()).toBe(true)
+      expect(banner.text()).toBe('当前行业不在发电 / 电网两套口径内，两数填报可能不适用；如需调整请联系管理员')
+
+      // 同一降级路径：不阻断。两数填上后提交照常发生
+      vm.formModel.title = 'R1'
+      vm.formModel.periodYear = 2026
+      vm.formModel.periodQuarter = 1
+      vm.formModel.accountingPeriod = '2026-Q1'
+      vm.fossilEmission = 2000
+      await flushPromises()
+      await vm.onSubmitForm()
+      await flushPromises()
+
+      expect(createReport).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
+
+    it('已标注 POWER_GRID → 横幅消失，档案层口径行显示「电网企业」', async () => {
+      vi.mocked(getEnterpriseInfo).mockResolvedValueOnce({
+        enterpriseName: '某电网公司',
+        industry: '电网',
+        enterpriseCategory: 'POWER_GRID',
+      } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="two-number-category-missing"]').exists()).toBe(false)
+      const row = wrapper.find('[data-testid="profile-enterprise-category"]')
+      expect(row.exists()).toBe(true)
+      expect(row.text()).toBe('电网企业')
+      wrapper.unmount()
+    })
+
+    it('已标注 POWER_GEN → 口径行显示「发电企业」', async () => {
+      vi.mocked(getEnterpriseInfo).mockResolvedValueOnce({
+        enterpriseName: '某发电公司',
+        industry: '电力生产',
+        enterpriseCategory: 'POWER_GEN',
+      } as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="two-number-category-missing"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="profile-enterprise-category"]').text()).toBe('发电企业')
+      wrapper.unmount()
+    })
+
+    it('档案接口失败时不渲染横幅（避免与「档案暂不可用」互相矛盾）', async () => {
+      vi.mocked(getEnterpriseInfo).mockRejectedValueOnce(new Error('boom'))
+
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="profile-unavailable"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="two-number-category-missing"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('横幅位于 el-form 之前（口径说明在表单上方，不在表单内）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      const banner = wrapper.find('[data-testid="two-number-category-missing"]')
+      const form = wrapper.find('form')
+      expect(banner.exists()).toBe(true)
+      expect(form.exists()).toBe(true)
+      // DOM 顺序：横幅节点不能出现在 form 内部
+      expect(banner.element.closest('form')).toBeNull()
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 强度参考前移（UI-SPEC §7） ==================== */
+
+  describe('配额层强度参考（UI-SPEC §7）', () => {
+    const bench = (unitType: string, year: number, value: number) => ({
+      industryCode: 'POWER',
+      unitType,
+      benchmarkYear: year,
+      benchmarkKind: 'GENERATION_BENCHMARK',
+      benchmarkValue: value,
+      benchmarkUnit: 'tCO2/MWh',
+    })
+
+    it('未选机组类型 → 引导语（不渲染空表/空串）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      const line = wrapper.find('[data-testid="quota-intensity-line"]')
+      expect(line.exists()).toBe(true)
+      expect(line.text()).toBe('选择机组类型后显示同类机组平均排放强度')
+      wrapper.unmount()
+    })
+
+    it('已选机组类型且该年度有值 → 含机型、年度、数值与 tCO₂/MWh', async () => {
+      vi.mocked(getIndustryBenchmarks).mockResolvedValueOnce([
+        bench('I', 2026, 0.7902),
+      ] as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.formModel.periodYear = 2026
+      vm.formModel.unitType = 'I'
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      const line = wrapper.find('[data-testid="quota-intensity-line"]')
+      expect(line.exists()).toBe(true)
+      expect(line.text()).toContain('I')
+      expect(line.text()).toContain('2026')
+      expect(line.text()).toContain('0.7902')
+      expect(line.text()).toContain('tCO₂/MWh')
+      wrapper.unmount()
+    })
+
+    it('强度参考接口失败 → 「强度参考暂不可用」，不阻塞填报', async () => {
+      vi.mocked(getIndustryBenchmarks).mockRejectedValueOnce(new Error('boom'))
+
+      const wrapper = mountForm()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="quota-intensity-line"]').text()).toBe('强度参考暂不可用')
+      // 其余表单照常可用
+      expect(wrapper.find('[data-testid="two-number-scope1"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('该年度无值 → 整行不渲染（不显示「未录入」噪声）', async () => {
+      vi.mocked(getIndustryBenchmarks).mockResolvedValueOnce([
+        bench('I', 2025, 0.78),
+      ] as never)
+
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.formModel.periodYear = 2026
+      vm.formModel.unitType = 'I'
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.find('[data-testid="quota-intensity-line"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('强度行位于机组类型之下（配额层内，不是企业档案层）', async () => {
+      const source = readFileSync(
+        resolve(process.cwd(), 'src/views/enterprise/CarbonReportForm.vue'),
+        'utf-8',
+      )
+      const lines = source.split('\n')
+      const unitTypeLine = lines.findIndex((line) => line.includes('data-testid="create-unit-type"'))
+      const intensityLineNo = lines.findIndex((line) => line.includes('data-testid="quota-intensity-line"'))
+      expect(unitTypeLine).toBeGreaterThan(-1)
+      expect(intensityLineNo).toBeGreaterThan(unitTypeLine)
     })
   })
 

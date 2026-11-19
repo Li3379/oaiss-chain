@@ -2447,6 +2447,13 @@ export default {
     scope1Required: 'Enter a fossil fuel combustion emission value greater than 0',
     quarterForcedAnnual: 'Full year',
     categoryMissingUnclassified: 'Enterprise category is not set; power generation scope is assumed. Ask an administrator to complete it when issuing the admission certificate',
+    categoryMissingManufacturing: 'The current industry is outside the power generation / power grid scopes, so the two-number form may not apply. Contact an administrator if it needs adjusting',
+    categoryLabel: 'Accounting scope',
+    categoryPowerGen: 'Power generation enterprise',
+    categoryPowerGrid: 'Power grid enterprise',
+    intensityLine: '{unitType} average emission intensity for {year}: {value} tCO₂/MWh',
+    intensityPending: 'Select a unit type to see the average emission intensity of similar units',
+    intensityUnavailable: 'Intensity reference is temporarily unavailable',
   },
   /* Parameter layering (Phase 15 / D-15-03 / criterion 1): six-layer badges + group titles + enterprise profile + benchmark table */
   paramLayer: {
