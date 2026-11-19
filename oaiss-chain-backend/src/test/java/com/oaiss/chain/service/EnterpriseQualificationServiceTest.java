@@ -112,6 +112,57 @@ class EnterpriseQualificationServiceTest {
         verify(enterpriseQualificationRepository, never()).save(any());
     }
 
+    // ==================== D-20-01：企业类别随签发写入 ====================
+
+    @Test
+    @DisplayName("签发准入证书-带 POWER_GEN 时把类别写进企业档案")
+    void testIssueCertificate_withCategory_writesEnterpriseCategory() {
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
+                .thenReturn(Optional.empty());
+        when(enterpriseQualificationRepository.existsByCertificateNoAndDeletedFalse(anyString())).thenReturn(false);
+        when(enterpriseQualificationRepository.save(any(EnterpriseQualification.class))).thenReturn(testAdmission);
+        when(enterpriseRepository.save(any(Enterprise.class))).thenReturn(testEnterprise);
+
+        enterpriseQualificationService.issueCertificate(1L, "POWER_GEN");
+
+        assertEquals("POWER_GEN", testEnterprise.getEnterpriseCategory(),
+                "签发时选择的类别必须落到企业档案（D-20-01）");
+        verify(enterpriseRepository).save(testEnterprise);
+    }
+
+    @Test
+    @DisplayName("签发准入证书-不带类别时完全不碰企业表（企业类别保持原值）")
+    void testIssueCertificate_withoutCategory_doesNotTouchEnterprise() {
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
+                .thenReturn(Optional.empty());
+        when(enterpriseQualificationRepository.existsByCertificateNoAndDeletedFalse(anyString())).thenReturn(false);
+        when(enterpriseQualificationRepository.save(any(EnterpriseQualification.class))).thenReturn(testAdmission);
+
+        enterpriseQualificationService.issueCertificate(1L, null);
+
+        assertNull(testEnterprise.getEnterpriseCategory(), "未传类别时不得改写企业类别");
+        verify(enterpriseRepository, never()).save(any(Enterprise.class));
+    }
+
+    @Test
+    @DisplayName("签发准入证书-非法类别在证书落库之前抛错（不留半张证书）")
+    void testIssueCertificate_invalidCategory_throwsBeforeCertificateSaved() {
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
+        when(enterpriseQualificationRepository.findFirstByEnterpriseIdAndStatusAndDeletedFalse(1L, 1))
+                .thenReturn(Optional.empty());
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> enterpriseQualificationService.issueCertificate(1L, "WIND"));
+
+        assertEquals(ErrorCode.PARAM_ERROR, ex.getCode());
+        // 顺序铁律（T-20-03）：非法值必须在证书保存之前抛错，否则「签发失败但证书已落库」
+        verify(enterpriseQualificationRepository, never()).save(any(EnterpriseQualification.class));
+        verify(enterpriseRepository, never()).save(any(Enterprise.class));
+        assertNull(testEnterprise.getEnterpriseCategory());
+    }
+
     @Test
     @DisplayName("吊销准入证书-成功")
     void testRevokeCertificate_success() {

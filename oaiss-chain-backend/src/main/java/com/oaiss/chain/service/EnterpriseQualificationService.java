@@ -2,6 +2,7 @@ package com.oaiss.chain.service;
 
 import com.oaiss.chain.annotation.DistributedLock;
 import com.oaiss.chain.constant.ErrorCode;
+import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.enums.QualificationStatusEnum;
 import com.oaiss.chain.exception.BusinessException;
@@ -29,6 +30,11 @@ import java.util.List;
  * {@code revokeCertificate} / {@code getMyCertificate} / {@code listCertificates}）——
  * 它们表达业务语义，与表名无关；改名会波及 controller 与测试却无收益。</p>
  *
+ * <p>{@code issueCertificate} 有两处 D-20-01 口径：签发准入证书时可以同时确定
+ * 企业的核算类别（POWER_GEN / POWER_GRID）。类别跟着签发走而不是独立入口，
+ * 是因为「发证即确定口径」与准入证书语义一致，且能避免企业信息页与签发页
+ * 两个真相源。</p>
+ *
  * @author OAISS Team
  */
 @Slf4j
@@ -48,16 +54,42 @@ public class EnterpriseQualificationService {
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     /**
-     * 签发准入证书
+     * 签发准入证书（不带企业类别）。
+     *
+     * <p>纯委托重载，<b>刻意不携带任何注解</b>——见
+     * {@link #issueCertificate(Long, String)} 的注解归属说明。</p>
      *
      * @param enterpriseId 企业ID
      * @return 签发的资格档案
      */
+    public EnterpriseQualification issueCertificate(Long enterpriseId) {
+        return issueCertificate(enterpriseId, null);
+    }
+
+    /**
+     * 签发准入证书，并可选地把企业类别一并写入企业档案。
+     *
+     * <p><b>为什么类别跟着签发走</b>：发证即确定该企业按哪套口径核算（D-20-01），
+     * 避免「企业信息页可改 / 签发时可选」形成两个真相源。</p>
+     *
+     * <p><b>注解为什么必须在两参方法上</b>（T-20-05）：</p>
+     * <ul>
+     *   <li>{@code AdminController} 直接调用两参方法，一参重载完全不在调用链上——
+     *       注解若留在一参上，两参路径就在无事务、无证书号并发锁的情况下运行；</li>
+     *   <li>反过来「一参带注解、内部自调用两参」同样无效：Spring AOP 代理不拦截
+     *       类内自调用，事务与锁都会静默失效。</li>
+     * </ul>
+     *
+     * @param enterpriseId      企业ID
+     * @param enterpriseCategory 企业类别，可为 null/空串（表示保持原值）；
+     *                           合法值仅 POWER_GEN / POWER_GRID
+     * @return 签发的资格档案
+     */
     @DistributedLock(key = "'cert:enterprise:' + #enterpriseId")
     @Transactional
-    public EnterpriseQualification issueCertificate(Long enterpriseId) {
-        // 1. Verify enterprise exists
-        enterpriseRepository.findById(enterpriseId)
+    public EnterpriseQualification issueCertificate(Long enterpriseId, String enterpriseCategory) {
+        // 1. Verify enterprise exists（保留实体引用：类别写入要用）
+        Enterprise enterprise = enterpriseRepository.findById(enterpriseId)
                 .orElseThrow(() -> BusinessException.notFound("error.enterprise.notFound"));
 
         // 2. Check duplicate ACTIVE (D-07)
@@ -66,10 +98,14 @@ public class EnterpriseQualificationService {
                     throw BusinessException.of(ErrorCode.PARAM_ERROR, "error.admission.alreadyActive");
                 });
 
-        // 3. Generate certificateNo with collision retry (D-04)
+        // 3. 类别合法性判定必须在证书落库之前（T-20-03）：
+        //    否则会出现「签发失败但证书已落库」。null / 空白表示「不改类别」，合法。
+        String normalizedCategory = normalizeEnterpriseCategory(enterpriseCategory);
+
+        // 4. Generate certificateNo with collision retry (D-04)
         String certNo = generateUniqueCertificateNo();
 
-        // 4. Build and save
+        // 5. Build and save
         EnterpriseQualification qualification = EnterpriseQualification.builder()
                 .enterpriseId(enterpriseId)
                 .certificateNo(certNo)
@@ -80,8 +116,42 @@ public class EnterpriseQualificationService {
                 .status(QualificationStatusEnum.ACTIVE.getCode())
                 .build();
         qualification = enterpriseQualificationRepository.save(qualification);
-        log.info("Enterprise admission issued: {} for enterprise {}", certNo, enterpriseId);
+
+        // 6. 证书已落库之后再写类别：调用方不传类别时完全不碰企业表
+        if (normalizedCategory != null) {
+            enterprise.setEnterpriseCategory(normalizedCategory);
+            enterpriseRepository.save(enterprise);
+        }
+
+        log.info("Enterprise admission issued: {} for enterprise {} (category={})",
+                certNo, enterpriseId, normalizedCategory);
         return qualification;
+    }
+
+    /**
+     * 归一化并校验企业类别。
+     *
+     * <p>null / 空白（含只含空格的输入）返回 {@code null}，表示「保持原有类别」——
+     * 这是存量调用方的路径。其余取值只接受 POWER_GEN / POWER_GRID（大小写不敏感，
+     * trim 后比较），落库时使用规范化后的全大写形式；任何其他值抛
+     * {@code error.admission.invalidCategory}。</p>
+     *
+     * @param enterpriseCategory 原始输入
+     * @return 规范化类别（POWER_GEN / POWER_GRID）或 null
+     * @throws BusinessException 取值不在白名单内
+     */
+    private static String normalizeEnterpriseCategory(String enterpriseCategory) {
+        if (enterpriseCategory == null) {
+            return null;
+        }
+        String trimmed = enterpriseCategory.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if ("POWER_GEN".equalsIgnoreCase(trimmed) || "POWER_GRID".equalsIgnoreCase(trimmed)) {
+            return trimmed.toUpperCase(java.util.Locale.ROOT);
+        }
+        throw BusinessException.of(ErrorCode.PARAM_ERROR, "error.admission.invalidCategory");
     }
 
     /**

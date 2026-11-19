@@ -3,6 +3,7 @@ package com.oaiss.chain.controller;
 import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.constant.ErrorMessage;
 import com.oaiss.chain.dto.ApiResponse;
+import com.oaiss.chain.dto.EnterpriseAdmissionIssueRequest;
 import com.oaiss.chain.entity.AccountPermissionList;
 import com.oaiss.chain.entity.EnterpriseQualification;
 import com.oaiss.chain.entity.OperationLog;
@@ -363,24 +364,33 @@ public class AdminController {
      * 【对应前端页面】：views/admin/CertificateManage.vue (/admin/certificates)
      * 【对应前端API】：api/admin.ts -> issueEnterpriseAdmission()
      * 【可见UI操作】：在企业准入列表操作列点击【签发准入证书】按钮
+     *
+     * <p>请求体可选：{@code {"enterpriseCategory":"POWER_GEN"|"POWER_GRID"}}。
+     * 类别随签发一并写入企业档案（D-20-01）；缺省（不传请求体或类别为 null）
+     * 时保持企业原有类别不变，存量调用方行为逐字不变。</p>
      */
     @AuditLog(module = "系统管理", action = "ISSUEADMISSION", description = "系统管理 ISSUEADMISSION")
     @PostMapping("/enterprise-admission/{enterpriseId}/issue")
     @Operation(
         summary = "签发企业准入证书",
-        description = "为指定企业签发准入证书。同一企业已有有效证书时拒绝重复签发。",
+        description = "为指定企业签发准入证书。同一企业已有有效证书时拒绝重复签发。"
+                + "可选请求体可同时指定企业类别（POWER_GEN / POWER_GRID）；缺省时不改动原有类别。",
         security = @SecurityRequirement(name = "Bearer Authentication")
     )
     @ApiResponses(value = {
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "签发成功"),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "无权限"),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "企业不存在"),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "已有有效证书")
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "已有有效证书或企业类别非法")
     })
     public ApiResponse<EnterpriseQualification> issueAdmission(
             @Parameter(description = "企业ID", required = true, example = "1")
-            @PathVariable Long enterpriseId) {
-        EnterpriseQualification admission = enterpriseQualificationService.issueCertificate(enterpriseId);
+            @PathVariable Long enterpriseId,
+            @Parameter(description = "可选的签发请求体，仅承载企业类别")
+            @RequestBody(required = false) EnterpriseAdmissionIssueRequest request) {
+        String enterpriseCategory = request == null ? null : request.getEnterpriseCategory();
+        EnterpriseQualification admission =
+                enterpriseQualificationService.issueCertificate(enterpriseId, enterpriseCategory);
         return ApiResponse.success(admission);
     }
 

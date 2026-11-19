@@ -98,16 +98,31 @@ class AdminControllerAdmissionTest {
     }
 
     @Test
-    @DisplayName("签发准入证书-管理员成功签发")
+    @DisplayName("签发准入证书-管理员成功签发（不带请求体，类别为 null）")
     void testIssueAdmission_asAdmin_returns200() throws Exception {
-        when(enterpriseQualificationService.issueCertificate(1L)).thenReturn(testAdmission);
+        when(enterpriseQualificationService.issueCertificate(eq(1L), isNull())).thenReturn(testAdmission);
 
         mockMvc.perform(post("/admin/enterprise-admission/1/issue"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.certificateNo").value("EA-20260515-123456"));
 
-        verify(enterpriseQualificationService).issueCertificate(1L);
+        verify(enterpriseQualificationService).issueCertificate(1L, null);
+    }
+
+    @Test
+    @DisplayName("签发准入证书-带 enterpriseCategory 请求体时透传给服务层")
+    void testIssueAdmission_withEnterpriseCategory_passesCategoryThrough() throws Exception {
+        when(enterpriseQualificationService.issueCertificate(eq(1L), eq("POWER_GRID")))
+                .thenReturn(testAdmission);
+
+        mockMvc.perform(post("/admin/enterprise-admission/1/issue")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"enterpriseCategory\":\"POWER_GRID\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.certificateNo").value("EA-20260515-123456"));
+
+        verify(enterpriseQualificationService).issueCertificate(1L, "POWER_GRID");
     }
 
     @Test

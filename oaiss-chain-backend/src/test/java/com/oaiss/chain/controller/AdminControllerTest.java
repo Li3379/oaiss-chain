@@ -473,7 +473,7 @@ class AdminControllerTest {
                 .enterpriseId(1L)
                 .certificateNo("EA-001")
                 .build();
-        when(enterpriseQualificationService.issueCertificate(1L)).thenReturn(admission);
+        when(enterpriseQualificationService.issueCertificate(1L, null)).thenReturn(admission);
 
         mockMvc.perform(post("/admin/enterprise-admission/1/issue"))
                 .andExpect(status().isOk())
