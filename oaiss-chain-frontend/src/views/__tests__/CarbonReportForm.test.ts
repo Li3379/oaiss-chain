@@ -222,6 +222,8 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
 
     const vm = vmOf(wrapper)
     vm.formModel.title = '2026-Q1 报告'
+    vm.formModel.periodYear = 2026
+    vm.formModel.periodQuarter = 1
     vm.formModel.accountingPeriod = '2026-Q1'
     vm.fossilEmission = 2000
     vm.scope2Emission = 42083.1142
@@ -246,6 +248,8 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
 
     const vm = vmOf(wrapper)
     vm.formModel.title = 'R1'
+    vm.formModel.periodYear = 2026
+    vm.formModel.periodQuarter = 1
     vm.formModel.accountingPeriod = '2026-Q1'
     vm.fossilEmission = 2000
     vm.scope2Emission = 100
@@ -471,7 +475,9 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
       const vm = vmOf(wrapper)
 
       vm.formModel.title = 'R1'
-      vm.formModel.accountingPeriod = '2026-Q1'
+      vm.formModel.periodYear = 2026
+    vm.formModel.periodQuarter = 1
+    vm.formModel.accountingPeriod = '2026-Q1'
       vm.fossilEmission = 0
       await flushPromises()
 
@@ -520,7 +526,9 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
 
       const vm = vmOf(wrapper)
       vm.formModel.title = 'R1'
-      vm.formModel.accountingPeriod = '2026-Q1'
+      vm.formModel.periodYear = 2026
+    vm.formModel.periodQuarter = 1
+    vm.formModel.accountingPeriod = '2026-Q1'
       vm.fossilEmission = 2000
       await flushPromises()
 
@@ -658,6 +666,140 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
         'enterpriseProfile',
         'quotaOptional',
       ])
+      wrapper.unmount()
+    })
+  })
+
+  /* ==================== 报告类型 ↔ 核算周期（REQ-S2-03 / UI-SPEC §5） ==================== */
+
+  describe('报告类型 ↔ 核算周期（REQ-S2-03）', () => {
+    it('季度 → 年度：季度 select 移除、同槽位渲染「全年」chip、periodQuarter 置 0', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      // 初始（类型=季度）：季度下拉可见，选项只有 Q1..Q4（不含 value 0）
+      expect(wrapper.find('[data-testid="create-period-quarter"]').exists()).toBe(true)
+      const quarterValues = wrapper
+        .findAll('[data-testid="create-period-quarter"] option')
+        .map((option) => (option.element as HTMLOptionElement).value)
+      expect(quarterValues).toEqual(['1', '2', '3', '4'])
+      expect(quarterValues).not.toContain('0')
+
+      vm.formModel.reportType = 2
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      // v-if 移除，不是 disabled —— 控件根本不存在
+      expect(wrapper.find('[data-testid="create-period-quarter"]').exists()).toBe(false)
+      const chip = wrapper.find('[data-testid="quarter-annual-chip"]')
+      expect(chip.exists()).toBe(true)
+      expect(chip.text()).toBe('全年')
+      expect(vm.formModel.periodQuarter).toBe(0)
+      // 年度模式只清季度、不动年份
+      expect(vm.formModel.periodYear).toBeNull()
+      wrapper.unmount()
+    })
+
+    it('年度 → 季度：季度下拉重新渲染，periodQuarter 清空为 null（不恢复上一次的 Q）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.formModel.periodYear = 2026
+      vm.formModel.periodQuarter = 3
+      await flushPromises()
+
+      vm.formModel.reportType = 2
+      await flushPromises()
+      expect(vm.formModel.periodQuarter).toBe(0)
+      expect(vm.formModel.accountingPeriod).toBe('2026')
+
+      vm.formModel.reportType = 1
+      await flushPromises()
+      await wrapper.vm.$nextTick()
+
+      expect(vm.formModel.periodQuarter).toBeNull()
+      expect(vm.formModel.accountingPeriod).toBe('')
+      expect(wrapper.find('[data-testid="create-period-quarter"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="quarter-annual-chip"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('年度 + 年份：accountingPeriod 拼成 2026（syncAccountingPeriod 的年度分支）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.formModel.periodYear = 2026
+      vm.formModel.periodQuarter = 3
+      await flushPromises()
+      expect(vm.formModel.accountingPeriod).toBe('')
+
+      // 切到年度：watcher 置 quarter=0 并调 syncAccountingPeriod，产出纯年份
+      vm.formModel.reportType = 2
+      await flushPromises()
+
+      expect(vm.formModel.periodQuarter).toBe(0)
+      expect(vm.formModel.accountingPeriod).toBe('2026')
+      wrapper.unmount()
+    })
+
+    it('「年度 + Q2」不可达：手工把 periodQuarter 置 2 后提交被拦截', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.formModel.title = 'R1'
+      vm.formModel.reportType = 2
+      await flushPromises()
+      vm.formModel.periodYear = 2026
+      vm.formModel.accountingPeriod = '2026'
+      vm.fossilEmission = 2000
+      await flushPromises()
+
+      // 绕过 UI 直接造非法组合（模拟草稿回填/未来快捷入口）
+      vm.formModel.periodQuarter = 2
+      await flushPromises()
+
+      await vm.onSubmitForm()
+      await flushPromises()
+
+      expect(createReport).not.toHaveBeenCalled()
+      expect(ElMessage.error).toHaveBeenCalledWith('请输入核算周期')
+      wrapper.unmount()
+    })
+
+    it('「季度 + 全年」不可达：季度下拉的选项集合里没有 value=0', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+
+      const values = wrapper
+        .findAll('[data-testid="create-period-quarter"] option')
+        .map((option) => (option.element as HTMLOptionElement).value)
+      expect(values).not.toContain('0')
+      expect(values).toHaveLength(4)
+      wrapper.unmount()
+    })
+
+    it('季度 + 未选季度时提交被拦截（accountingPeriod 与 periodQuarter 双层口径一致）', async () => {
+      const wrapper = mountForm()
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      vm.formModel.title = 'R1'
+      vm.formModel.reportType = 1
+      vm.formModel.periodYear = 2026
+      vm.formModel.accountingPeriod = '2026'
+      vm.formModel.periodQuarter = null
+      vm.fossilEmission = 2000
+      await flushPromises()
+
+      await vm.onSubmitForm()
+      await flushPromises()
+
+      expect(createReport).not.toHaveBeenCalled()
+      expect(ElMessage.error).toHaveBeenCalledWith('请输入核算周期')
       wrapper.unmount()
     })
   })
@@ -835,7 +977,9 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
 
       // 提交照常可用（两数即全部排放输入）
       vm.formModel.title = '测试报告'
-      vm.formModel.accountingPeriod = '2026-Q1'
+      vm.formModel.periodYear = 2026
+    vm.formModel.periodQuarter = 1
+    vm.formModel.accountingPeriod = '2026-Q1'
       vm.fossilEmission = 2000
       vm.scope2Emission = 100
       await flushPromises()
@@ -877,7 +1021,9 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
       const vm = vmOf(wrapper)
 
       vm.formModel.title = '2026 Q1 报告'
-      vm.formModel.accountingPeriod = '2026-Q1'
+      vm.formModel.periodYear = 2026
+    vm.formModel.periodQuarter = 1
+    vm.formModel.accountingPeriod = '2026-Q1'
       vm.fossilEmission = 2000
       vm.scope2Emission = 42083.1142
       await flushPromises()
@@ -902,7 +1048,9 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
       const vm = vmOf(wrapper)
 
       vm.formModel.title = 'R1'
-      vm.formModel.accountingPeriod = '2026-Q1'
+      vm.formModel.periodYear = 2026
+    vm.formModel.periodQuarter = 1
+    vm.formModel.accountingPeriod = '2026-Q1'
       vm.fossilEmission = 2000
       await flushPromises()
 

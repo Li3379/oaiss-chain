@@ -445,11 +445,67 @@ const syncAccountingPeriod = () => {
   formModel.accountingPeriod = q && q > 0 ? `${y}-Q${q}` : String(y)
 }
 
+/**
+ * 回填期间抑制「报告类型 → 核算周期」状态转移。
+ *
+ * 没有这个守卫时，编辑态回填会互相踩：先打开一份年度报告（reportType=2），
+ * 再打开一份季度报告（reportType=1）——回填刚写好 `periodQuarter`，
+ * 同步 watcher 就会把它清成 null，用户看到自己填过的季度凭空消失。
+ * watcher 用 `flush: 'sync'`（状态转移必须在当次赋值内完成，不能等渲染前），
+ * 因此这个布尔值足以覆盖整个 `hydrateFromProps` 的执行窗口。
+ */
+let hydrating = false
+
+/**
+ * 报告类型 → 核算周期的可见状态转移（REQ-S2-03 / UI-SPEC §5）。
+ *
+ * 年度模式下 `periodQuarter` 被强制置 0（季度控件同时被 `v-if` 移除），
+ * 因此「年度 + Q2」在 UI 与校验两层都不可达。季度模式切回来时清空为 null
+ * 而不是恢复上一次的 Q——用户必须重选，避免「看起来选过了」的假状态。
+ *
+ * 年度模式只清季度、不动年份：`syncAccountingPeriod` 会把它拼成 `2026`。
+ */
+watch(() => formModel.reportType, (type) => {
+  if (hydrating) return
+  if (type === 2) {
+    formModel.periodQuarter = 0
+    syncAccountingPeriod()
+    return
+  }
+  formModel.periodQuarter = null
+  formModel.accountingPeriod = ''
+}, { flush: 'sync' })
+
+/**
+ * 核算周期与报告类型的组合校验（兜底 watcher 之上再兜一次）。
+ *
+ * 控件被移除不等于数据不可能错——程序化赋值（测试、草稿回填、未来快捷入口）
+ * 仍可能造出「年度 + Q2」。这里把它变成一条可解释的行内错误，而不是
+ * 让非法组合静默提交。
+ */
+const validatePeriodQuarter = (_rule: unknown, value: unknown, callback: (error?: Error) => void) => {
+  const quarter = typeof value === 'number' ? value : Number(value)
+  if (formModel.reportType === 2) {
+    if (quarter === 0) {
+      callback()
+      return
+    }
+    callback(new Error(t('carbonUpload.enterAccountingPeriod')))
+    return
+  }
+  if (Number.isInteger(quarter) && quarter >= 1 && quarter <= 4) {
+    callback()
+    return
+  }
+  callback(new Error(t('carbonUpload.enterAccountingPeriod')))
+}
+
 const formRules = {
   accountingPeriod: [{ required: true, message: t('carbonUpload.enterAccountingPeriod'), trigger: 'change' }],
   title: [{ required: true, message: t('carbonUpload.enterReportTitle'), trigger: 'blur' }],
   reportType: [{ required: true, message: t('carbonUpload.selectReportType'), trigger: 'change' }],
   emissionData: [{ validator: validateEmissionData, trigger: 'blur' }],
+  periodQuarter: [{ validator: validatePeriodQuarter, trigger: 'change' }],
   // D-15-09：outputQuantity / unitType 不是必填——配额参数不阻塞草稿。
   // 配额算不出来是审核阶段的事，不该让企业在填报阶段就被拦住。
 }
@@ -472,6 +528,18 @@ function hydrateFromProps() {
   activeGroups.value = [PARAM_LAYER.measured]
   resetMeasuredLayer()
 
+  // 整个回填窗口内屏蔽「类型 → 周期」状态转移：回填的是既有值，
+  // 不是用户对类型的切换，不该触发「年度置 0 / 季度清空」。
+  hydrating = true
+  try {
+    applyInitial(init)
+  } finally {
+    hydrating = false
+  }
+}
+
+/** 回填本体（不含重置逻辑），与 `hydrateFromProps` 拆开只为让抑制窗口边界清晰 */
+function applyInitial(init: Partial<CarbonReportResponse> | null | undefined) {
   if (editingReportId.value === null) {
     // 创建态：先做 openAddDialog 的全量清空
     formModel.accountingPeriod = ''
@@ -515,6 +583,12 @@ function hydrateFromProps() {
   const derivedPeriod = parseAccountingPeriod(init?.accountingPeriod)
   formModel.periodYear = init?.periodYear ?? derivedPeriod.year
   formModel.periodQuarter = init?.periodQuarter ?? derivedPeriod.quarter
+  // 年度报告的存量行往往 periodQuarter 为 NULL（后端按 quarter <= 0 归一）。
+  // 回填时必须把它归一到 0，否则打开编辑弹窗就带着一个「年度 + null」的
+  // 非法组合，用户什么都没动却会在提交时被 periodQuarter 校验拦住。
+  if (formModel.reportType === 2 && !(typeof formModel.periodQuarter === 'number' && formModel.periodQuarter > 0)) {
+    formModel.periodQuarter = 0
+  }
   formModel.outputQuantity = init?.outputQuantity ?? null
   formModel.outputUnit = init?.outputUnit || 'MWh'
   formModel.unitType = init?.unitType || ''
@@ -573,6 +647,19 @@ const onSubmitForm = async () => {
   // 空串绝不能 POST 出去，必须在提交前拦成一条明确的提示。
   if (!formModel.emissionData) {
     ElMessage.error(t('twoNumber.scope1Required'))
+    return
+  }
+  // 「年度 + Q2」「季度 + 全年」的兜底拦截（REQ-S2-03）。
+  //
+  // 控件被 v-if 移除只防住用户点击，防不住程序化赋值（草稿回填、测试、未来
+  // 快捷入口）。这里在提交前再判一次，让非法组合永远到不了后端——与
+  // formRules 的 periodQuarter 校验器是同一口径的两道防线。
+  const quarter = formModel.periodQuarter
+  const illegalAnnual = formModel.reportType === 2 && quarter !== 0
+  const illegalQuarterly =
+    formModel.reportType === 1 && !(typeof quarter === 'number' && quarter >= 1 && quarter <= 4)
+  if (illegalAnnual || illegalQuarterly) {
+    ElMessage.error(t('carbonUpload.enterAccountingPeriod'))
     return
   }
   submitting.value = true
@@ -706,10 +793,26 @@ defineExpose({
           <el-select v-model="formModel.periodYear" :placeholder="t('carbonUpload.placeholderYear')" style="width:120px" data-testid="create-period-year" @change="syncAccountingPeriod">
             <el-option v-for="y in periodYearOptions" :key="y" :label="String(y)" :value="y" />
           </el-select>
-          <el-select v-model="formModel.periodQuarter" :placeholder="t('carbonUpload.placeholderQuarter')" style="width:140px" data-testid="create-period-quarter" @change="syncAccountingPeriod">
-            <el-option :label="t('carbonUpload.quarterAnnual')" :value="0" />
-            <el-option v-for="q in [1, 2, 3, 4]" :key="q" :label="`Q${q}`" :value="q" />
-          </el-select>
+          <!--
+            季度控件与「全年」chip 同槽位（都占 .period-slot），切换时行高不跳动。
+            年度模式下是 v-if 移除而不是 disabled——「可见但灰掉」仍会让人以为能选。
+            选项集里没有 value: 0，因此「季度 + 全年」从此不可达（REQ-S2-03）。
+          -->
+          <span class="period-slot" data-testid="period-slot">
+            <el-select
+              v-if="formModel.reportType === 1"
+              v-model="formModel.periodQuarter"
+              :placeholder="t('carbonUpload.placeholderQuarter')"
+              class="period-slot__control"
+              data-testid="create-period-quarter"
+              @change="syncAccountingPeriod"
+            >
+              <el-option v-for="q in [1, 2, 3, 4]" :key="q" :label="`Q${q}`" :value="q" />
+            </el-select>
+            <span v-else class="quarter-annual-chip period-slot__control" data-testid="quarter-annual-chip">
+              {{ t('twoNumber.quarterForcedAnnual') }}
+            </span>
+          </span>
           <span class="period-preview">{{ formModel.accountingPeriod || t('carbonUpload.periodNotSelected') }}</span>
         </div>
       </el-form-item>
@@ -995,6 +1098,31 @@ defineExpose({
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+/* 季度槽位：下拉与「全年」chip 共用同一 140×34 的盒子，切换时行高不跳动 */
+.period-slot {
+  display: inline-flex;
+  align-items: center;
+  width: 140px;
+  height: 34px;
+}
+
+.period-slot__control {
+  width: 140px;
+}
+
+/* 年度模式下的静态 chip：不是可交互控件，故不加边框强调 */
+.quarter-annual-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 12px;
+  border: 1px solid var(--pen-border);
+  border-radius: var(--radius-card);
+  background: var(--pen-sunken);
+  color: var(--pen-muted);
+  font-size: var(--fs-body);
+  line-height: 32px;
 }
 
 .period-preview {
