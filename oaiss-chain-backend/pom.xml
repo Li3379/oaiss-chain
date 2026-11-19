@@ -416,7 +416,10 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
                 <configuration>
-                    <forkCount>1</forkCount>
+                    <!-- 每个测试类独立 fork（隔离 Spring 上下文与静态状态），并并行跑 3 个
+                         fork：串行时 200+ 个类在本机要跑 30 分钟以上，会撞上构建检查的
+                         超时上限；并行后测试内容与断言完全不变。 -->
+                    <forkCount>3</forkCount>
                     <reuseForks>false</reuseForks>
                     <argLine>${argLine}</argLine>
                     <includes>

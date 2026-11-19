@@ -66,6 +66,7 @@ const statusOptions = computed(() => [
 
 const userList = ref<UserRow[]>([])
 const loading = ref(false)
+const loadFailed = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -79,6 +80,7 @@ const userTypeMap = computed<Record<number, string>>(() => ({
 
 const fetchData = async () => {
   loading.value = true
+  loadFailed.value = false
   try {
     const params = {
       page: currentPage.value,
@@ -91,6 +93,7 @@ const fetchData = async () => {
     userList.value = response.items || []
     total.value = response.total || 0
   } catch {
+    loadFailed.value = true
     ElMessage.error(t('systemUsers.loadFailed'))
   } finally {
     loading.value = false
@@ -412,6 +415,8 @@ onMounted(() => {
     <DataPanel
       :title="t('systemUsers.panelTitle')"
       :meta="t('systemUsers.panelMeta', { total })"
+      :error="loadFailed"
+      @retry="fetchData"
     >
       <el-table :data="userList" v-loading="loading">
         <el-table-column prop="username" :label="t('systemUsers.colUsername')" min-width="120" />

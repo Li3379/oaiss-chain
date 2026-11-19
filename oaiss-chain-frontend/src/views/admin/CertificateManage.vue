@@ -52,15 +52,18 @@ const activeTab = ref<'admission' | 'qualification' | 'restricted'>('admission')
 
 const admissionList = ref<EnterpriseAdmissionResponse[]>([])
 const admissionLoading = ref(false)
+const admissionLoadFailed = ref(false)
 const admissionPage = ref(1)
 const admissionPageSize = ref(10)
 const admissionTotal = ref(0)
 
 const restrictedList = ref<CreditScoreResponse[]>([])
 const restrictedLoading = ref(false)
+const restrictedLoadFailed = ref(false)
 
 const qualificationList = ref<ReviewerQualificationResponse[]>([])
 const qualificationLoading = ref(false)
+const qualificationLoadFailed = ref(false)
 const qualificationPage = ref(1)
 const qualificationPageSize = ref(10)
 const qualificationTotal = ref(0)
@@ -94,11 +97,13 @@ watch(issueType, () => {
 
 async function fetchAdmissionData(): Promise<void> {
   admissionLoading.value = true
+  admissionLoadFailed.value = false
   try {
     const res = await getEnterpriseAdmissionList({ pageNum: admissionPage.value, pageSize: admissionPageSize.value })
     admissionList.value = res.items
     admissionTotal.value = res.total
   } catch {
+    admissionLoadFailed.value = true
     ElMessage.error(t('certificateManage.loadFailed'))
   } finally {
     admissionLoading.value = false
@@ -107,11 +112,13 @@ async function fetchAdmissionData(): Promise<void> {
 
 async function fetchQualificationData(): Promise<void> {
   qualificationLoading.value = true
+  qualificationLoadFailed.value = false
   try {
     const res = await getReviewerQualificationList({ pageNum: qualificationPage.value, pageSize: qualificationPageSize.value })
     qualificationList.value = res.items
     qualificationTotal.value = res.total
   } catch {
+    qualificationLoadFailed.value = true
     ElMessage.error(t('certificateManage.loadFailed'))
   } finally {
     qualificationLoading.value = false
@@ -137,9 +144,11 @@ function onTabChange(tab: 'admission' | 'qualification' | 'restricted'): void {
 /** 交易受限名单（R-03 公示载体）：含阈值自动限制与管理员下市企业 */
 async function fetchRestrictedData(): Promise<void> {
   restrictedLoading.value = true
+  restrictedLoadFailed.value = false
   try {
     restrictedList.value = await getRestrictedEnterprises() || []
   } catch {
+    restrictedLoadFailed.value = true
     ElMessage.error(t('certificateManage.restrictedLoadFailed'))
   } finally {
     restrictedLoading.value = false
@@ -343,6 +352,8 @@ onMounted(() => {
         <DataPanel
           :title="t('certificateManage.panelAdmissionTitle')"
           :meta="t('certificateManage.panelAdmissionMeta', { total: admissionTotal })"
+          :error="admissionLoadFailed"
+          @retry="fetchAdmissionData"
         >
           <template #actions>
             <el-button type="primary" @click="openIssueDialog('admission')">
@@ -400,6 +411,8 @@ onMounted(() => {
         <DataPanel
           :title="t('certificateManage.panelQualificationTitle')"
           :meta="t('certificateManage.panelQualificationMeta', { total: qualificationTotal })"
+          :error="qualificationLoadFailed"
+          @retry="fetchQualificationData"
         >
           <template #actions>
             <el-button type="primary" @click="issueDialogVisible = true; issueType = 'qualification'">
@@ -458,6 +471,8 @@ onMounted(() => {
         <DataPanel
           :title="t('certificateManage.panelRestrictedTitle')"
           :meta="t('certificateManage.panelRestrictedMeta', { total: restrictedList.length })"
+          :error="restrictedLoadFailed"
+          @retry="fetchRestrictedData"
         >
           <el-table :data="restrictedList" v-loading="restrictedLoading">
             <el-table-column prop="enterpriseName" :label="t('certificateManage.colEnterpriseName')" min-width="140" />

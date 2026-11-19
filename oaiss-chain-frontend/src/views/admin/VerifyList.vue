@@ -40,6 +40,8 @@
     <DataPanel
       :title="t('verifyList.panelTitle')"
       :meta="t('verifyList.panelMeta', { total })"
+      :error="loadFailed"
+      @retry="loadReports"
     >
       <template #actions>
         <span class="stats-row">
@@ -201,6 +203,7 @@ type VerifyActionError = Error & {
 
 const reports = ref<ReportRow[]>([])
 const loading = ref(false)
+const loadFailed = ref(false)
 const selectedReports = ref<ReportRow[]>([])
 const batchCertifying = ref(false)
 const currentPage = ref(1)
@@ -313,6 +316,7 @@ const overviewStats = computed(() => {
 
 async function loadReports(): Promise<void> {
   loading.value = true
+  loadFailed.value = false
   try {
     const result = await getReportList({
       pageNum: currentPage.value,
@@ -325,6 +329,7 @@ async function loadReports(): Promise<void> {
     total.value = result.total
     recomputeStats(reports.value)
   } catch {
+    loadFailed.value = true
     ElMessage.error(t('verifyList.loadFailed'))
   } finally {
     loading.value = false

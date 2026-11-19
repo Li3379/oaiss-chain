@@ -64,12 +64,15 @@ const evaluateSubmitting = ref(false)
 /** 两个处置名单 */
 const restrictedList = ref<CreditScoreResponse[]>([])
 const restrictedLoading = ref(false)
+const restrictedLoadFailed = ref(false)
 const frozenList = ref<CreditScoreResponse[]>([])
 const frozenLoading = ref(false)
+const frozenLoadFailed = ref(false)
 
 /** 信誉明细分页 */
 const historyList = ref<CreditEventResponse[]>([])
 const historyLoading = ref(false)
+const historyLoadFailed = ref(false)
 const historyEnterpriseId = ref<string | number>('')
 const page = ref(1)
 const pageSize = ref(10)
@@ -93,9 +96,11 @@ async function loadEnterpriseOptions(): Promise<void> {
 /** 交易受限名单（阈值判定在后端，前端只呈现 tradeRestricted 布尔字段） */
 async function fetchRestricted(): Promise<void> {
   restrictedLoading.value = true
+  restrictedLoadFailed.value = false
   try {
     restrictedList.value = await getRestrictedEnterprises() || []
   } catch {
+    restrictedLoadFailed.value = true
     ElMessage.error(t('creditManage.loadFailed'))
   } finally {
     restrictedLoading.value = false
@@ -105,9 +110,11 @@ async function fetchRestricted(): Promise<void> {
 /** 账户冻结名单 */
 async function fetchFrozen(): Promise<void> {
   frozenLoading.value = true
+  frozenLoadFailed.value = false
   try {
     frozenList.value = await getFrozenEnterprises() || []
   } catch {
+    frozenLoadFailed.value = true
     ElMessage.error(t('creditManage.loadFailed'))
   } finally {
     frozenLoading.value = false
@@ -197,6 +204,7 @@ async function loadHistory(): Promise<void> {
   if (!enterpriseId) return
 
   historyLoading.value = true
+  historyLoadFailed.value = false
   try {
     const res = await getEnterpriseCreditHistory(enterpriseId, {
       pageNum: page.value,
@@ -513,6 +521,4 @@ onMounted(() => {
 
 /* 同一单元格内的多个处置徽标之间留出间距 */
 .restrict-tag + .restrict-tag {
-  margin-left: var(--space-1);
-}
-</style>
+  margin
