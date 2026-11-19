@@ -130,8 +130,8 @@ CREATE TABLE `industry_benchmark` (
 
 -- 6. 企业表
 --    删除 carbon_quota/carbon_used/carbon_tradable/carbon_frozen 四列 —— 余额唯一继承者
---    是 quota_account；新增 region_code（电网排放因子区域代码）与 enterprise_category。
---    region_code 必须可空：存量企业无此值，回填在 Phase 18。
+--    是 quota_account；enterprise_category 是 Phase 20 的核算口径分流依据（D-20-00），
+--    由管理员签发准入证书时一并写入。region_code 按 D-19-04 裁定不落地（只落定全国因子）。
 CREATE TABLE `enterprise` (
     `id`                  BIGINT        NOT NULL AUTO_INCREMENT,
     `created_at`          DATETIME      NOT NULL,
@@ -147,6 +147,7 @@ CREATE TABLE `enterprise` (
     `scale`               VARCHAR(50)   NULL,
     `license_url`         VARCHAR(500)  NULL,
     `cert_status`         INT           NOT NULL DEFAULT 0,
+    `enterprise_category` VARCHAR(32)   NULL COMMENT '企业类别：POWER_GEN（发电）/ POWER_GRID（电网）；NULL 表示制造业不适用或未标注待补全',
     `version`             BIGINT        NOT NULL DEFAULT 0 COMMENT '乐观锁（V5 终态）',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_enterprise_user_id` (`user_id`),

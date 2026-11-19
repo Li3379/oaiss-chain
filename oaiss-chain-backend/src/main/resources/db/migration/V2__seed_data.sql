@@ -49,10 +49,11 @@ VALUES
 -- =============================================
 -- 3. 示例企业用户与企业主体
 --
--- （历史注记）region_code 与 enterprise_category 已于 2026-11-19 随死重切除移除；原取值依据：
+-- （历史注记）region_code 已于 2026-11-19 随死重切除移除；enterprise_category 同日
+-- 按 D-20-00 加回（Phase 20 的核算口径分流依据）。原取值依据：
 --   * region_code = '110000' —— 三家企业注册地址均在北京（海淀 / 朝阳 / 丰台），
 --     '110000' 是 GB/T 2260 中华人民共和国行政区划代码中的北京市省级码。
---     该列语义是「电网排放因子区域代码」，V1 允许为 NULL（存量企业待 Phase 18 回填）。
+--     该列语义是「电网排放因子区域代码」；D-19-04 已裁定只落定全国因子，不再恢复该列。
 --   * enterprise_category —— 只有「绿色能源科技（新能源）」与「清洁能源发展
 --     （清洁能源）」的业务形态落在发电 / 电网两类，分别取 POWER_GRID / POWER_GEN；
 --     「低碳制造（制造业）」不属于这两类，故取 NULL 表示「不适用」。
@@ -68,12 +69,13 @@ VALUES
 
 -- 企业表已不再承载任何配额余额列（余额唯一继承者是 quota_account），
 -- 故本段列清单只有企业档案字段。
--- 2026-11-19 死重切除：region_code / enterprise_category 全仓零读写，已随列删除。
-INSERT INTO `enterprise` (`id`, `user_id`, `enterprise_name`, `credit_code`, `address`, `industry`, `scale`, `contact_person`, `contact_phone`, `cert_status`, `created_at`, `updated_at`)
+-- 2026-11-19 死重切除：region_code 全仓零读写，已随列删除；enterprise_category 已按
+-- D-20-00 加回（Phase 20 的核算口径分流依据），见下表。
+INSERT INTO `enterprise` (`id`, `user_id`, `enterprise_name`, `credit_code`, `address`, `industry`, `scale`, `contact_person`, `contact_phone`, `cert_status`, `enterprise_category`, `created_at`, `updated_at`)
 VALUES
-(1, 2, '绿色能源科技有限公司', '91110000MA001AABCD', '北京市海淀区中关村大街1号', '新能源', '中型', '张三', '13800138001', 2, NOW(), NOW()),
-(2, 3, '低碳制造股份有限公司', '91110000MA002AABCD', '北京市朝阳区建国路100号', '制造业', '大型', '李四', '13800138002', 2, NOW(), NOW()),
-(3, 7, '清洁能源发展有限公司', '91110000MA003AABCD', '北京市丰台区科技园南路8号', '清洁能源', '中型', '孙六', '13800138006', 2, NOW(), NOW());
+(1, 2, '绿色能源科技有限公司', '91110000MA001AABCD', '北京市海淀区中关村大街1号', '新能源', '中型', '张三', '13800138001', 2, 'POWER_GRID', NOW(), NOW()),
+(2, 3, '低碳制造股份有限公司', '91110000MA002AABCD', '北京市朝阳区建国路100号', '制造业', '大型', '李四', '13800138002', 2, NULL, NOW(), NOW()),
+(3, 7, '清洁能源发展有限公司', '91110000MA003AABCD', '北京市丰台区科技园南路8号', '清洁能源', '中型', '孙六', '13800138006', 2, 'POWER_GEN', NOW(), NOW());
 
 -- =============================================
 -- 5b. 配额账户（REQ-D1-06 的核心）

@@ -92,6 +92,13 @@ public class Enterprise extends BaseEntity {
     private Integer certStatus = 0;
 
     /**
+     * 企业类别：POWER_GEN（发电）/ POWER_GRID（电网）；null 表示未标注。
+     * 由管理员签发准入证书时一并写入（D-20-00 / D-20-01），企业侧只读。
+     */
+    @Column(name = "enterprise_category", length = 32)
+    private String enterpriseCategory;
+
+    /**
      * 乐观锁版本号
      */
     @Version
