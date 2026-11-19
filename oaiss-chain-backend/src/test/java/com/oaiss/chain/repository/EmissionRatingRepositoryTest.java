@@ -53,7 +53,6 @@ class EmissionRatingRepositoryTest {
                 .ratingLevel(ratingLevel)
                 .ratingScore(ratingScore)
                 .percentileRank(10)
-                .reductionRatio(new BigDecimal("5.00"))
                 .build();
         rating.setCreatedAt(LocalDateTime.now());
         rating.setUpdatedAt(LocalDateTime.now());

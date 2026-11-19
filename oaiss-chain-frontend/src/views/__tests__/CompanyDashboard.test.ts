@@ -66,7 +66,7 @@ import { getMyReports, getMyTodoCount } from '../../api/carbon'
 import { getMyTrades } from '../../api/trade'
 import { getMyScore } from '../../api/credit'
 import { getMyAccount } from '../../api/carbonCoin'
-import { getQuotaInfo } from '../../api/enterprise'
+import { getMyEnterpriseAdmission, getQuotaInfo } from '../../api/enterprise'
 import { ElMessage } from 'element-plus'
 import echarts from '../../utils/echarts'
 
@@ -413,6 +413,33 @@ describe('CompanyDashboard.vue', () => {
 
     expect(cardValue(wrapper, 'todo')).toBe('—')
     expect(cardValue(wrapper, 'todo')).not.toBe('0')
+    wrapper.unmount()
+  })
+
+  it('card ③ shows an em dash (never 0) when the carbon coin balance fails to load', async () => {
+    vi.mocked(getMyAccount).mockRejectedValueOnce(new Error('network error'))
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(cardValue(wrapper, 'assets')).toBe('—')
+    expect(cardValue(wrapper, 'assets')).not.toBe('0')
+    wrapper.unmount()
+  })
+
+  it('secondary stats show an em dash when quota / credit / admission fail to load', async () => {
+    vi.mocked(getQuotaInfo).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(getMyScore).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(getMyEnterpriseAdmission).mockRejectedValueOnce(new Error('500'))
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const stats = wrapper.findAll('.pen-stat')
+    expect(stats).toHaveLength(3)
+    stats.forEach((stat) => expect(stat.find('.pen-stat__value').text()).toBe('—'))
+    // 准入失败必须与「确实未签发」区分：卡片下方给出失败原因，而不是「尚未获得准入证书」
+    expect(stats[2].find('.pen-stat__delta').text()).toBe('companyDashboard.loadAdmissionFailed')
     wrapper.unmount()
   })
 

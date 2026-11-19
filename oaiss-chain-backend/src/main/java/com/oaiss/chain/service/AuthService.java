@@ -127,7 +127,6 @@ public class AuthService {
 
         // 11. 记录登录成功指标
         metricsService.incrementUserLogin(UserTypeEnum.fromCode(user.getUserType()).getDescription(), true);
-        metricsService.incrementActiveUsers();
 
         return LoginResponse.builder()
                 .accessToken(accessToken)

@@ -45,16 +45,6 @@ export function register(data: RegisterRequest): Promise<LoginResponse> {
 }
 
 /**
- * 【业务功能】：客户端网络 IP 安全检查与白名单/风控验证
- * 【对应前端页面】：Login.vue (/login)
- * 【界面触发操作】：登录前置网络安全探针检查
- * 【后端对应端点】：AuthController -> GET /auth/check-ip
- */
-export function checkIp(): Promise<boolean> {
-  return request.get('/auth/check-ip')
-}
-
-/**
  * 【业务功能】：获取当前登录用户的上下文身份、权限与主体资料
  * 【对应前端页面】：全局初始化、stores/user.ts (恢复登录态)
  * 【界面触发操作】：页面刷新或登录成功后自动触发拉取当前用户信息

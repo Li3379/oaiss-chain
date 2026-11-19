@@ -163,7 +163,6 @@ BUSINESS_TABLES=(
     emission_rating
     enterprise
     enterprise_qualification
-    entry_permission
     industry_benchmark
     matching_result
     notification
@@ -173,7 +172,6 @@ BUSINESS_TABLES=(
     quota_transaction
     regulatory_finding
     report_chain_record
-    report_review_history
     reviewer
     reviewer_qualification
     rsa_key_pair
@@ -181,10 +179,9 @@ BUSINESS_TABLES=(
     trade_audit
     transaction
     user
-    user_type_list
 )
 
-# ── 清单：30 个实体类名（与 EntityTableMappingGuardTest 逐字一致）──────────
+# ── 清单：27 个实体类名（与 EntityTableMappingGuardTest 逐字一致）──────────
 ENTITY_CLASSES=(
     AccountPermissionList
     AuctionOrder
@@ -197,7 +194,6 @@ ENTITY_CLASSES=(
     EmissionRating
     Enterprise
     EnterpriseQualification
-    EntryPermission
     IndustryBenchmark
     MatchingResult
     Notification
@@ -207,7 +203,6 @@ ENTITY_CLASSES=(
     QuotaTransaction
     RegulatoryFinding
     ReportChainRecord
-    ReportReviewHistory
     Reviewer
     ReviewerQualification
     RsaKeyPair
@@ -215,11 +210,10 @@ ENTITY_CLASSES=(
     TradeAudit
     Transaction
     User
-    UserTypeList
 )
 
-EXPECTED_TABLE_COUNT=30
-EXPECTED_ENTITY_COUNT=30
+EXPECTED_TABLE_COUNT=27
+EXPECTED_ENTITY_COUNT=27
 
 # 实体类名 → 表名。规则：驼峰转下划线小写。
 # User 的 @Table 写作 "`user`"（反引号），去引号后即 user，规则无需特例。
@@ -251,6 +245,9 @@ echo
 echo "【组 2】死表缺席"
 # ══════════════════════════════════════════════════════════════════════════
 
+check_table_absent "user_type_list" "2026-11-19 死重切除"
+check_table_absent "report_review_history" "2026-11-19 死重切除"
+check_table_absent "entry_permission" "2026-11-19 死重切除"
 check_table_absent "certificate" "D-18-03（Certificate 实体已删）"
 check_table_absent "enterprise_admission" "D-18-02（改名为 enterprise_qualification）"
 check_table_absent "carbon_report_title_bak_20260910" "Phase 17 判据 5"
@@ -265,7 +262,6 @@ check_eq "enterprise 的 carbon_quota/carbon_used/carbon_tradable/carbon_frozen 
     "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='$DB_NAME' AND table_name='enterprise' AND column_name IN ('carbon_quota','carbon_used','carbon_tradable','carbon_frozen')")" \
     "D-18-01（余额迁至 quota_account）"
 
-check_column_absent "entry_permission" "is_allowed" "Phase 17 判据 5"
 check_column_absent "user" "last_login_time" "Phase 17 判据 5"
 
 # ══════════════════════════════════════════════════════════════════════════

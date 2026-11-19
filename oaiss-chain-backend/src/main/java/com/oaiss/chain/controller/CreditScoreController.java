@@ -22,7 +22,6 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import com.oaiss.chain.annotation.AuditLog;
-import com.oaiss.chain.annotation.DataIsolation;
 
 /**
  * ==============================================================================
@@ -71,7 +70,6 @@ public class CreditScoreController {
         )
     })
     @PreAuthorize("hasRole('ENTERPRISE')")
-    @DataIsolation
     public ApiResponse<CreditScoreResponse> getMyScore(
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser) {
         return ApiResponse.success(creditScoreService.getScoreByUserId(currentUser.getUserId()));
@@ -101,7 +99,6 @@ public class CreditScoreController {
         )
     })
     @PreAuthorize("hasRole('ENTERPRISE')")
-    @DataIsolation
     public ApiResponse<Page<CreditEventResponse>> getMyCreditHistory(
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
             @Parameter(description = "事件类型筛选", example = "1")

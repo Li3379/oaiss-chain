@@ -72,12 +72,6 @@ public class ReportChainRecord extends BaseEntity {
     private String txHash;
 
     /**
-     * 区块高度
-     */
-    @Column(name = "block_number")
-    private Long blockNumber;
-
-    /**
      * 存证标记：{@code CONFIRMED}（真实链） / {@code HISTORICAL_MOCK}（历史模拟）
      */
     @Column(name = "chain_mark", length = 32)

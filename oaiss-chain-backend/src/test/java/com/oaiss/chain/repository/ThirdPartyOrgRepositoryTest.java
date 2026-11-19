@@ -31,8 +31,8 @@ class ThirdPartyOrgRepositoryTest {
 
     @BeforeEach
     void setUp() {
-        org1 = createOrg(1L, "环保局", "ORG-001", 1);
-        deletedOrg = createOrg(2L, "已删除机构", "ORG-002", 1);
+        org1 = createOrg(1L, "环保局");
+        deletedOrg = createOrg(2L, "已删除机构");
         deletedOrg.setDeleted(true);
 
         entityManager.persist(org1);
@@ -40,12 +40,10 @@ class ThirdPartyOrgRepositoryTest {
         entityManager.flush();
     }
 
-    private ThirdPartyOrg createOrg(Long userId, String orgName, String orgCode, Integer orgType) {
+    private ThirdPartyOrg createOrg(Long userId, String orgName) {
         ThirdPartyOrg org = ThirdPartyOrg.builder()
                 .userId(userId)
                 .orgName(orgName)
-                .orgCode(orgCode)
-                .orgType(orgType)
                 .contactPerson("张三")
                 .contactPhone("13800138000")
                 .accessLevel(1)
@@ -68,20 +66,6 @@ class ThirdPartyOrgRepositoryTest {
     @DisplayName("findByUserIdAndDeletedFalse should return empty for deleted")
     void findByUserId_shouldReturnEmptyForDeleted() {
         Optional<ThirdPartyOrg> result = repository.findByUserIdAndDeletedFalse(2L);
-        assertThat(result).isEmpty();
-    }
-
-    @Test
-    @DisplayName("findByOrgCode should return matching org")
-    void findByOrgCode_shouldReturnMatching() {
-        Optional<ThirdPartyOrg> result = repository.findByOrgCode("ORG-001");
-        assertThat(result).isPresent();
-    }
-
-    @Test
-    @DisplayName("findByOrgCode should return empty for non-existing")
-    void findByOrgCode_shouldReturnEmptyForNonExisting() {
-        Optional<ThirdPartyOrg> result = repository.findByOrgCode("NON-EXIST");
         assertThat(result).isEmpty();
     }
 

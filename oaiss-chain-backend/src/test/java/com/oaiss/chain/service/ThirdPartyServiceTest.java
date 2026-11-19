@@ -60,8 +60,8 @@ class ThirdPartyServiceTest {
                 .enabled(true).build();
 
         testOrg = ThirdPartyOrg.builder()
-                .userId(1L).orgName("测试机构").orgCode("ORG001")
-                .orgType(3).accessLevel(2).status(1)
+                .userId(1L).orgName("测试机构")
+                .accessLevel(2).status(1)
                 .contactPerson("张三").contactPhone("13800138000")
                 .build();
         testOrg.setId(1L);

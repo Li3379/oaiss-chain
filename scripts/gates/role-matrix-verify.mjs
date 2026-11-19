@@ -169,7 +169,8 @@ const PUBLIC_ENDPOINTS = [
   '/register',
   '/captcha',
   '/refresh',
-  '/check-ip',
+  // '/check-ip' 已于 2026-11-19 删除：该端点长期硬编码 return true（假实现），
+  // 前端 checkIp() 亦无任何页面调用，仅由测试断言「已定义」。
 ]
 
 // 自助端点（仅操作当前登录者的本人资源，无跨账号影响面）——按控制器+路径片段豁免。

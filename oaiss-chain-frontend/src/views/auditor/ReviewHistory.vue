@@ -40,6 +40,7 @@ type ReviewHistoryRow = CarbonReportResponse & {
 
 const tableData = ref<ReviewHistoryRow[]>([])
 const loading = ref(false)
+const loadFailed = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -52,6 +53,7 @@ function normalizeReviewResult(status?: number) {
 
 const fetchData = async () => {
   loading.value = true
+  loadFailed.value = false
   try {
     const response = await getReviewHistory({
       pageNum: currentPage.value,
@@ -64,6 +66,7 @@ const fetchData = async () => {
     }))
     total.value = response.total
   } catch {
+    loadFailed.value = true
     ElMessage.error(t('reviewHistory.loadFailed'))
   } finally {
     loading.value = false
@@ -157,6 +160,8 @@ onUnmounted(() => clearAiContext())
     <DataPanel
       :title="t('reviewHistory.panelTitle')"
       :meta="t('reviewHistory.panelMeta', { total })"
+      :error="loadFailed"
+      @retry="fetchData"
     >
       <el-table :data="tableData" v-loading="loading" @row-click="onRowClick">
         <el-table-column prop="reportNo" :label="t('reviewHistory.colReportNo')" min-width="180" show-overflow-tooltip />

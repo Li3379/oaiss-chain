@@ -31,6 +31,11 @@ const tradeId = computed(() => Number(route.params.id))
 
 const loading = ref(false)
 const trade = ref<TradeResponse | null>(null)
+/**
+ * 是否是「没加载出来」而不是「确实没有这笔交易」。
+ * 网络中断或 5xx 时说「未找到该交易」等于替服务器下了结论。
+ */
+const loadFailed = ref(false)
 
 /** 交易类型文案走前端 i18n（后端 tradeTypeText 为中文，en 界面下会混语言） */
 const tradeTypeLabel = (tradeType: number | null | undefined) => {
@@ -100,14 +105,18 @@ const timelineActive = computed(() => {
 const loadTrade = async () => {
   if (!tradeId.value) {
     trade.value = null
+    loadFailed.value = false
     return
   }
   try {
     loading.value = true
     trade.value = await getTrade(tradeId.value)
-  } catch {
-    // 404/403 的提示由 axios 拦截器统一弹出，这里只负责页面级空态
+    loadFailed.value = false
+  } catch (error: unknown) {
+    // 404/403 的提示由 axios 拦截器统一弹出；这里只区分「服务端明确说没有」与「没拿到答复」
     trade.value = null
+    const status = (error as { response?: { status?: number } })?.response?.status
+    loadFailed.value = status === undefined || status >= 500
   } finally {
     loading.value = false
   }
@@ -184,7 +193,11 @@ watch(tradeId, () => { void loadTrade() }, { immediate: true })
       </div>
     </template>
 
-    <el-empty v-else-if="!loading" :description="t('tradeDetail.notFound')">
+    <!-- 404 / 空态：加载失败不能伪装成「交易不存在」 -->
+    <el-empty
+      v-else-if="!loading"
+      :description="loadFailed ? t('tradeDetail.loadFailed') : t('tradeDetail.notFound')"
+    >
       <router-link :to="'/enterprise/orders/manage'">
         <el-button type="primary">{{ t('tradeDetail.backToList') }}</el-button>
       </router-link>

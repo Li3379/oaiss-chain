@@ -22,11 +22,6 @@ public interface ThirdPartyOrgRepository extends JpaRepository<ThirdPartyOrg, Lo
     Optional<ThirdPartyOrg> findByUserIdAndDeletedFalse(Long userId);
 
     /**
-     * 根据机构编码查找
-     */
-    Optional<ThirdPartyOrg> findByOrgCode(String orgCode);
-
-    /**
      * 查询所有未删除的机构
      */
     Page<ThirdPartyOrg> findByDeletedFalse(Pageable pageable);

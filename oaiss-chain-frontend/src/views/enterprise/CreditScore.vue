@@ -36,8 +36,20 @@ import PageHint from '../../components/PageHint.vue'
 const { t } = useI18n()
 const router = useRouter()
 
+/** 数值缺省占位：与「0 分」严格区分——`—` 表示没取到，不是「分数清零」 */
+const NO_DATA = '—'
+
 const scoreData = ref<CreditScoreResponse | null>(null)
 const scoreLoading = ref(false)
+/**
+ * 三个数据源各自的失败标记。
+ * 「加载失败」与「确实没有数据」必须分开：前者渲染 `—` / 失败文案，
+ * 后者才是「暂无评分数据」。把接口故障显示成 0 分或「暂无记录」，
+ * 会让企业以为自己信誉清白或已被清零。
+ */
+const scoreLoadFailed = ref(false)
+const historyLoadFailed = ref(false)
+const rankingLoadFailed = ref(false)
 
 const historyData = ref<CreditEventResponse[]>([])
 const historyLoading = ref(false)
@@ -53,8 +65,10 @@ const loadScore = async () => {
     scoreLoading.value = true
     const result = await getMyScore()
     scoreData.value = result
+    scoreLoadFailed.value = false
   } catch {
     ElMessage.error(t('creditScore.loadScoreFailed'))
+    scoreLoadFailed.value = true
   } finally {
     scoreLoading.value = false
   }
@@ -69,8 +83,10 @@ const loadHistory = async () => {
     })
     historyData.value = result?.items || []
     total.value = result?.total || 0
+    historyLoadFailed.value = false
   } catch {
     ElMessage.error(t('creditScore.loadHistoryFailed'))
+    historyLoadFailed.value = true
   } finally {
     historyLoading.value = false
   }
@@ -84,8 +100,10 @@ const loadRanking = async () => {
       pageSize: 10,
     })
     rankingData.value = result?.items || []
+    rankingLoadFailed.value = false
   } catch {
     ElMessage.error(t('creditScore.loadRankingFailed'))
+    rankingLoadFailed.value = true
   } finally {
     rankingLoading.value = false
   }
@@ -163,17 +181,19 @@ const overviewStats = computed(() => {
   return [
     {
       label: t('creditScore.statCurrentScore'),
-      value: Number(scoreData.value?.score) || 0,
+      value: scoreData.value ? Number(scoreData.value.score ?? 0) : NO_DATA,
       unit: t('creditScore.statScoreUnit'),
       delta: scoreData.value
         ? t('creditScore.updateTime') + ': ' + (formatDateTime(scoreData.value.lastEvaluatedAt) || '-')
-        : t('creditScore.emptyText'),
+        : scoreLoadFailed.value
+          ? t('creditScore.loadScoreFailed')
+          : t('creditScore.emptyText'),
       tone: 'neu' as const,
       icon: Odometer,
     },
     {
       label: t('creditScore.statLevel'),
-      value: getScoreLevelText(scoreData.value?.level),
+      value: scoreData.value ? getScoreLevelText(scoreData.value.level) : NO_DATA,
       delta: scoreData.value?.accountFrozen
         ? t('creditScore.statAccountFrozen')
         : t('creditScore.statLevelHint'),
@@ -182,17 +202,23 @@ const overviewStats = computed(() => {
     },
     {
       label: t('creditScore.statHistoryChange'),
-      value: totalChange > 0 ? `+${totalChange}` : String(totalChange),
+      value: historyLoadFailed.value ? NO_DATA : totalChange > 0 ? `+${totalChange}` : String(totalChange),
       unit: t('creditScore.statScoreUnit'),
-      delta: t('creditScore.statHistoryHint', { total: total.value, bonus }),
-      tone: totalChange > 0 ? ('pos' as const) : totalChange < 0 ? ('neg' as const) : ('neu' as const),
+      delta: historyLoadFailed.value
+        ? t('creditScore.loadHistoryFailed')
+        : t('creditScore.statHistoryHint', { total: total.value, bonus }),
+      tone: historyLoadFailed.value
+        ? ('neu' as const)
+        : totalChange > 0 ? ('pos' as const) : totalChange < 0 ? ('neg' as const) : ('neu' as const),
       icon: TrendCharts,
     },
     {
       label: t('creditScore.statTopScore'),
-      value: topScore,
+      value: rankingLoadFailed.value ? NO_DATA : topScore,
       unit: t('creditScore.statScoreUnit'),
-      delta: t('creditScore.statRankingHint', { count: ranking.length, restricted }),
+      delta: rankingLoadFailed.value
+        ? t('creditScore.loadRankingFailed')
+        : t('creditScore.statRankingHint', { count: ranking.length, restricted }),
       tone: 'neu' as const,
       icon: Trophy,
     },
@@ -320,15 +346,19 @@ const goToTrading = () => {
         <div v-if="scoreData" class="score-meta">
           <span>{{ t('creditScore.updateTime') }}: {{ formatDateTime(scoreData.lastEvaluatedAt) || '-' }}</span>
         </div>
-        <el-empty v-else :description="t('creditScore.emptyText')" />
+        <el-empty v-else :description="scoreLoadFailed ? t('creditScore.loadScoreFailed') : t('creditScore.emptyText')" />
       </div>
     </DataPanel>
 
     <DataPanel
       :title="t('creditScore.scoreHistory')"
-      :meta="t('creditScore.panelHistoryMeta', { total })"
+      :meta="historyLoadFailed ? t('creditScore.loadHistoryFailed') : t('creditScore.panelHistoryMeta', { total })"
     >
-      <el-table :data="historyData" v-loading="historyLoading">
+      <el-table
+        :data="historyData"
+        :empty-text="historyLoadFailed ? t('creditScore.loadHistoryFailed') : undefined"
+        v-loading="historyLoading"
+      >
         <el-table-column :label="t('common.colIndex')" width="80">
           <template #default="scope">
             {{ (currentPage - 1) * pageSize + scope.$index + 1 }}
@@ -372,9 +402,14 @@ const goToTrading = () => {
 
     <DataPanel
       :title="t('creditScore.scoreRanking')"
-      :meta="t('creditScore.panelRankingMeta', { count: rankingData.length })"
+      :meta="rankingLoadFailed ? t('creditScore.loadRankingFailed') : t('creditScore.panelRankingMeta', { count: rankingData.length })"
     >
-      <el-table :data="rankingData" v-loading="rankingLoading" data-testid="credit-ranking-table">
+      <el-table
+        :data="rankingData"
+        v-loading="rankingLoading"
+        :empty-text="rankingLoadFailed ? t('creditScore.loadRankingFailed') : undefined"
+        data-testid="credit-ranking-table"
+      >
         <el-table-column :label="t('common.colIndex')" width="80">
           <template #default="scope">
             {{ scope.$index + 1 }}

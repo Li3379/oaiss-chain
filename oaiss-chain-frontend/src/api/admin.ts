@@ -292,3 +292,41 @@ export function delistUser(userId: number): Promise<{ enterpriseId: number; deli
 export function restoreUser(userId: number): Promise<{ enterpriseId: number; delisted: boolean }> {
   return request.delete(`/admin/users/${userId}/delist`)
 }
+
+/**
+ * 【业务功能】：查询平台操作审计日志（分页）
+ * 【对应前端页面】：SystemConfig.vue 审计日志 Tab
+ * 【后端对应端点】：AdminController -> GET /admin/audit-logs
+ *
+ * 该端点补齐了此前「179 处 @AuditLog 只写不读」的消费侧。
+ */
+export interface AuditLogQuery {
+  userId?: number
+  module?: string
+  /** ISO-8601，如 2026-11-01T00:00:00 */
+  startTime?: string
+  endTime?: string
+  page?: number
+  size?: number
+}
+
+export interface AuditLogRow {
+  id: number
+  userId: number
+  username?: string
+  userType: number
+  module: string
+  action: string
+  description?: string
+  httpMethod?: string
+  createdAt: string
+}
+
+export function getAuditLogs(params: AuditLogQuery = {}): Promise<{
+  items: AuditLogRow[]
+  total: number
+  page: number
+  size: number
+}> {
+  return request.get('/admin/audit-logs', { params })
+}

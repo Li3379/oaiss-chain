@@ -47,7 +47,6 @@ class ReviewerRepositoryTest {
     private Reviewer createReviewer(Long userId, String qualNo, Integer level, Integer status) {
         Reviewer r = Reviewer.builder()
                 .userId(userId)
-                .qualificationNo(qualNo)
                 .level(level)
                 .organization("Test Org")
                 .completedReviews(0)
@@ -63,7 +62,6 @@ class ReviewerRepositoryTest {
     void findByUserId_shouldReturnReviewer() {
         Optional<Reviewer> result = repository.findByUserIdAndDeletedFalse(1L);
         assertThat(result).isPresent();
-        assertThat(result.get().getQualificationNo()).isEqualTo("QUAL-001");
     }
 
     @Test
@@ -78,13 +76,6 @@ class ReviewerRepositoryTest {
     void findByUserIdIn_shouldReturnMatching() {
         List<Reviewer> result = repository.findByUserIdInAndDeletedFalse(List.of(1L, 2L));
         assertThat(result).hasSize(2);
-    }
-
-    @Test
-    @DisplayName("findByQualificationNo should return matching reviewer")
-    void findByQualificationNo_shouldReturnMatching() {
-        Optional<Reviewer> result = repository.findByQualificationNo("QUAL-001");
-        assertThat(result).isPresent();
     }
 
     @Test

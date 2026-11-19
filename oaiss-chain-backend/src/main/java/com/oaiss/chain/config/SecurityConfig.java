@@ -88,7 +88,6 @@ public class SecurityConfig {
                                 "/auth/register",
                                 "/auth/captcha",
                                 "/auth/refresh",
-                                "/auth/check-ip",
                                 "/captcha/**",
                                 "/search/market-overview"
                         ).permitAll()

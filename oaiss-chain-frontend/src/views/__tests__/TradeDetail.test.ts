@@ -91,7 +91,10 @@ describe('TradeDetail.vue', () => {
   })
 
   it('未找到交易时渲染空态且不抛出未捕获异常', async () => {
-    vi.mocked(getTrade).mockRejectedValueOnce(new Error('not found'))
+    // 4xx：服务器明确答复「没有 / 无权查看」
+    vi.mocked(getTrade).mockRejectedValueOnce(Object.assign(new Error('not found'), {
+      response: { status: 400 },
+    }))
 
     const wrapper = mountDetail()
     await flush()
@@ -99,6 +102,19 @@ describe('TradeDetail.vue', () => {
     expect(wrapper.find('.el-empty').exists()).toBe(true)
     expect(wrapper.text()).toContain('未找到该交易')
     expect(wrapper.text()).not.toContain('基本信息')
+
+    wrapper.unmount()
+  })
+
+  it('网络类失败不冒充「交易不存在」，而是提示加载失败', async () => {
+    vi.mocked(getTrade).mockRejectedValueOnce(new Error('Network Error'))
+
+    const wrapper = mountDetail()
+    await flush()
+
+    expect(wrapper.find('.el-empty').exists()).toBe(true)
+    expect(wrapper.text()).toContain('交易加载失败')
+    expect(wrapper.text()).not.toContain('未找到该交易')
 
     wrapper.unmount()
   })

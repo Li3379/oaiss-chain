@@ -539,12 +539,9 @@ check_index_present_by_name "idx_trade_audit_trade" \
 
 # ══════════════════════════════════════════════════════════════════════════
 echo
-echo "【组 4】三张新表的唯一键形态（判据 4）"
+echo "【组 4】新表的唯一键形态（判据 4）"
 # ══════════════════════════════════════════════════════════════════════════
 
-check_table_present "report_review_history" "report_review_history 存在" "判据 4"
-check_unique_key "report_review_history" "report_id,round" \
-    "report_review_history 唯一键列集合 = (report_id,round)" "判据 4（uk_report_round）"
 
 check_table_present "report_chain_record" "report_chain_record 存在" "判据 4"
 check_unique_key "report_chain_record" "entity_type,entity_id" \
@@ -573,7 +570,6 @@ check_column_absent "enterprise" "carbon_quota" "enterprise 无 carbon_quota 列
 check_column_absent "enterprise" "carbon_used" "enterprise 无 carbon_used 列" "判据 5"
 check_column_absent "enterprise" "carbon_tradable" "enterprise 无 carbon_tradable 列" "判据 5"
 check_column_absent "enterprise" "carbon_frozen" "enterprise 无 carbon_frozen 列" "判据 5"
-check_column_absent "entry_permission" "is_allowed" "entry_permission 无 is_allowed 列" "判据 5"
 check_column_absent "user" "last_login_time" "user 无 last_login_time 列" "判据 5"
 
 check_table_present "enterprise_qualification" "enterprise_qualification 存在（enterprise_admission 改名）" "判据 5"

@@ -5,10 +5,12 @@ import com.oaiss.chain.constant.ErrorMessage;
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.entity.AccountPermissionList;
 import com.oaiss.chain.entity.EnterpriseQualification;
+import com.oaiss.chain.entity.OperationLog;
 import com.oaiss.chain.entity.ReviewerQualification;
 import com.oaiss.chain.entity.User;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.AccountPermissionListRepository;
+import com.oaiss.chain.repository.OperationLogRepository;
 import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.AdminUserService;
@@ -54,6 +56,7 @@ public class AdminController {
 
     private final UserRepository userRepository;
     private final AccountPermissionListRepository permissionRepository;
+    private final OperationLogRepository operationLogRepository;
     private final EnterpriseQualificationService enterpriseQualificationService;
     private final ReviewerQualificationService reviewerQualificationService;
     private final AdminUserService adminUserService;
@@ -292,6 +295,65 @@ public class AdminController {
     public ApiResponse<java.util.List<AccountPermissionList>> getPermissions() {
         java.util.List<AccountPermissionList> permissions = permissionRepository.findByDeletedFalseOrderBySortOrderAsc();
         return ApiResponse.success(permissions);
+    }
+
+    /**
+     * 【业务功能】：查询平台操作审计日志（分页）
+     * 【对应前端页面】：views/admin/SystemConfig.vue 审计日志 Tab
+     * 【对应前端API】：api/admin.ts -> getAuditLogs()
+     * 【可见UI操作】：管理员按用户/模块/时间范围检索全站操作留痕
+     *
+     * <p><b>为什么需要这个端点</b>：全仓 179 处 {@code @AuditLog} 一直在往
+     * {@code operation_log} 表写入，但此前**没有任何读取入口**——
+     * 审计数据只进不出，既无法被监管查阅，也没有任何归档策略。
+     * 本端点让这批数据第一次可被消费。
+     *
+     * <p>四个过滤条件全部可选：不传则返回最近 100 条。
+     */
+    @AuditLog(module = "系统管理", action = "GETAUDITLOGS", description = "系统管理 GETAUDITLOGS")
+    @GetMapping("/audit-logs")
+    @Operation(
+        summary = "查询操作审计日志",
+        description = "按用户、模块、时间范围分页查询平台操作留痕。参数均可选。",
+        security = @SecurityRequirement(name = "Bearer Authentication")
+    )
+    @ApiResponses(value = {
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "查询成功"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "无权限")
+    })
+    public ApiResponse<Page<OperationLog>> getAuditLogs(
+            @Parameter(description = "操作人用户 ID") @RequestParam(required = false) Long userId,
+            @Parameter(description = "业务模块名") @RequestParam(required = false) String module,
+            @Parameter(description = "开始时间 ISO-8601，如 2026-11-01T00:00:00")
+            @RequestParam(required = false)
+            @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
+            java.time.LocalDateTime startTime,
+            @Parameter(description = "结束时间 ISO-8601")
+            @RequestParam(required = false)
+            @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
+            java.time.LocalDateTime endTime,
+            @Parameter(description = "页码，从 1 起") @RequestParam(defaultValue = "1") Integer page,
+            @Parameter(description = "每页条数") @RequestParam(defaultValue = "20") Integer size) {
+
+        // 与全站分页约定一致：接口页码从 1 起，Spring Data 从 0 起。
+        // 曾误用 sanitizePageSize（它校验的是「每页条数」）当页码，导致 page=1 实际请求第二页。
+        int safePage = Math.max(page == null ? 1 : page, 1);
+        int safeSize = Math.min(Math.max(size == null ? 20 : size, 1), 200);
+        Pageable pageable = PageRequest.of(safePage - 1, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"));
+
+        Page<OperationLog> result;
+        if (userId != null && startTime != null && endTime != null) {
+            result = operationLogRepository.findByUserIdAndCreatedAtBetween(userId, startTime, endTime, pageable);
+        } else if (startTime != null && endTime != null) {
+            result = operationLogRepository.findByCreatedAtBetween(startTime, endTime, pageable);
+        } else if (userId != null) {
+            result = operationLogRepository.findByUserIdAndDeletedFalse(userId, pageable);
+        } else if (module != null && !module.isBlank()) {
+            result = operationLogRepository.findByModuleAndDeletedFalse(module, pageable);
+        } else {
+            result = operationLogRepository.findByDeletedFalse(pageable);
+        }
+        return ApiResponse.success(result);
     }
 
     // ==================== 企业准入证书管理 ====================

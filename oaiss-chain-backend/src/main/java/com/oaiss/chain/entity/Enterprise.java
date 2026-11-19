@@ -92,20 +92,6 @@ public class Enterprise extends BaseEntity {
     private Integer certStatus = 0;
 
     /**
-     * 电网排放因子区域代码（GB/T 2260 省级区划）。
-     *
-     * <p>可空——存量企业无此值，回填在 Phase 19。
-     */
-    @Column(name = "region_code", length = 16)
-    private String regionCode;
-
-    /**
-     * 企业类别：{@code POWER_GEN}-发电 / {@code POWER_GRID}-电网。可空
-     */
-    @Column(name = "enterprise_category", length = 32)
-    private String enterpriseCategory;
-
-    /**
      * 乐观锁版本号
      */
     @Version

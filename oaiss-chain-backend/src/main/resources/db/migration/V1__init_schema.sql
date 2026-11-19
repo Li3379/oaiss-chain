@@ -57,21 +57,7 @@ CREATE TABLE `user` (
     UNIQUE KEY `uk_user_phone` (`phone`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 2. 用户类型表（AdminController 与权限体系的活数据源，不可删）
-CREATE TABLE `user_type_list` (
-    `id`           BIGINT       NOT NULL AUTO_INCREMENT,
-    `created_at`   DATETIME     NOT NULL,
-    `updated_at`   DATETIME     NOT NULL,
-    `is_deleted`   TINYINT(1)   NOT NULL DEFAULT 0,
-    `type_code`    VARCHAR(50)  NOT NULL,
-    `type_name`    VARCHAR(50)  NOT NULL,
-    `description`  VARCHAR(200) NULL,
-    `default_role` VARCHAR(50)  NULL,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_user_type_list_type_code` (`type_code`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- 3. 账户权限定义表（AdminController 权限清单的活数据源，不可删）
+-- 2. 账户权限定义表（AdminController 权限清单的活数据源，不可删）
 CREATE TABLE `account_permission_list` (
     `id`              BIGINT       NOT NULL AUTO_INCREMENT,
     `created_at`      DATETIME     NOT NULL,
@@ -86,41 +72,24 @@ CREATE TABLE `account_permission_list` (
     UNIQUE KEY `uk_account_permission_list_permission_code` (`permission_code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 4. API 权限表（PermissionAspect:121-125 方法级鉴权实时查库）
---    删除 is_allowed：全仓零读取，PermissionAspect 只读 user_type/api_path/http_method。
---    注意：V2__seed_data.sql 的 INSERT 列清单必须同步（由 17-03 处理）。
-CREATE TABLE `entry_permission` (
-    `id`          BIGINT       NOT NULL AUTO_INCREMENT,
-    `created_at`  DATETIME     NOT NULL,
-    `updated_at`  DATETIME     NOT NULL,
-    `is_deleted`  TINYINT(1)   NOT NULL DEFAULT 0,
-    `user_type`   INT          NOT NULL,
-    `api_path`    VARCHAR(255) NOT NULL,
-    `http_method` VARCHAR(10)  NOT NULL,
-    PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- 5. 审核员表
+-- 3. 审核员表
 CREATE TABLE `reviewer` (
     `id`                    BIGINT       NOT NULL AUTO_INCREMENT,
     `created_at`            DATETIME     NOT NULL,
     `updated_at`            DATETIME     NOT NULL,
     `is_deleted`            TINYINT(1)   NOT NULL DEFAULT 0,
     `user_id`               BIGINT       NOT NULL,
-    `qualification_no`      VARCHAR(50)  NOT NULL,
     `level`                 INT          NOT NULL DEFAULT 1,
     `organization`          VARCHAR(200) NULL,
-    `reviewable_industries` TEXT         NULL,
     `completed_reviews`     INT          NOT NULL DEFAULT 0,
     `status`                INT          NOT NULL DEFAULT 1,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_reviewer_user_id` (`user_id`),
-    UNIQUE KEY `uk_reviewer_qualification_no` (`qualification_no`),
     -- ===== 外键 1/25 =====
     CONSTRAINT `fk_reviewer_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 6. 第三方机构表
+-- 4. 第三方机构表
 CREATE TABLE `third_party_org` (
     `id`                BIGINT       NOT NULL AUTO_INCREMENT,
     `created_at`        DATETIME     NOT NULL,
@@ -128,9 +97,6 @@ CREATE TABLE `third_party_org` (
     `is_deleted`        TINYINT(1)   NOT NULL DEFAULT 0,
     `user_id`           BIGINT       NOT NULL,
     `org_name`          VARCHAR(200) NOT NULL,
-    `org_code`          VARCHAR(50)  NOT NULL,
-    `org_type`          INT          NOT NULL,
-    `supervision_scope` TEXT         NULL,
     `contact_person`    VARCHAR(50)  NULL,
     `contact_phone`     VARCHAR(20)  NULL,
     `address`           VARCHAR(500) NULL,
@@ -138,12 +104,11 @@ CREATE TABLE `third_party_org` (
     `status`            INT          NOT NULL DEFAULT 1,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_third_party_org_user_id` (`user_id`),
-    UNIQUE KEY `uk_third_party_org_org_code` (`org_code`),
     -- ===== 外键 2/25 =====
     CONSTRAINT `fk_tpo_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 7. 行业基准值表（V25 定义 bake；不建任何已废弃的认证机构表）
+-- 5. 行业基准值表（V25 定义 bake；不建任何已废弃的认证机构表）
 CREATE TABLE `industry_benchmark` (
     `id`              BIGINT        NOT NULL AUTO_INCREMENT,
     `created_at`      DATETIME      NOT NULL,
@@ -163,7 +128,7 @@ CREATE TABLE `industry_benchmark` (
 -- 第 2 批：一级业务主体（依赖第 1 批，5 张）
 -- ============================================================================
 
--- 8. 企业表
+-- 6. 企业表
 --    删除 carbon_quota/carbon_used/carbon_tradable/carbon_frozen 四列 —— 余额唯一继承者
 --    是 quota_account；新增 region_code（电网排放因子区域代码）与 enterprise_category。
 --    region_code 必须可空：存量企业无此值，回填在 Phase 18。
@@ -183,8 +148,6 @@ CREATE TABLE `enterprise` (
     `license_url`         VARCHAR(500)  NULL,
     `cert_status`         INT           NOT NULL DEFAULT 0,
     `version`             BIGINT        NOT NULL DEFAULT 0 COMMENT '乐观锁（V5 终态）',
-    `region_code`         VARCHAR(16)   NULL COMMENT '电网排放因子区域代码（GB/T 2260 省级区划）',
-    `enterprise_category` VARCHAR(32)   NULL COMMENT '企业类别：POWER_GEN-发电 / POWER_GRID-电网',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_enterprise_user_id` (`user_id`),
     UNIQUE KEY `uk_enterprise_credit_code` (`credit_code`),
@@ -192,7 +155,7 @@ CREATE TABLE `enterprise` (
     CONSTRAINT `fk_enterprise_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 9. 碳币账户表（含 V5 version / V12 frozen_balance / V28 total_issued 终态）
+-- 7. 碳币账户表（含 V5 version / V12 frozen_balance / V28 total_issued 终态）
 CREATE TABLE `carbon_coin_account` (
     `id`              BIGINT        NOT NULL AUTO_INCREMENT,
     `created_at`      DATETIME      NOT NULL,
@@ -210,7 +173,7 @@ CREATE TABLE `carbon_coin_account` (
     UNIQUE KEY `uk_carbon_coin_account_user_id` (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 10. RSA 密钥对表（含 V7 encrypted）
+-- 8. RSA 密钥对表（含 V7 encrypted）
 CREATE TABLE `rsa_key_pair` (
     `id`          BIGINT       NOT NULL AUTO_INCREMENT,
     `created_at`  DATETIME     NOT NULL,
@@ -233,7 +196,7 @@ CREATE TABLE `rsa_key_pair` (
     CONSTRAINT `fk_rsa_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 11. 企业资格档案表（原 enterprise_admission 改名，D-17-06）
+-- 9. 企业资格档案表（原 enterprise_admission 改名，D-17-06）
 --     **删除规则为 CASCADE，不是历史 V4 的 RESTRICT。**
 --     理由：改名后语义从「可独立存续的准入记录」变成「企业的资格档案」，属强归属级；
 --     企业不存在时资格记录没有主体可归属。且 RESTRICT 语义已由权威清单第 17 条
@@ -260,7 +223,7 @@ CREATE TABLE `enterprise_qualification` (
     CONSTRAINT `fk_eq_enterprise` FOREIGN KEY (`enterprise_id`) REFERENCES `enterprise` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 12. 审核员资质表（含 V4 唯一键与 V19 吊销留痕）
+-- 10. 审核员资质表（含 V4 唯一键与 V19 吊销留痕）
 CREATE TABLE `reviewer_qualification` (
     `id`                 BIGINT       NOT NULL AUTO_INCREMENT,
     `created_at`         DATETIME     NOT NULL,
@@ -287,7 +250,7 @@ CREATE TABLE `reviewer_qualification` (
 -- 第 3 批：核心业务（依赖第 2 批，11 张）
 -- ============================================================================
 
--- 13. 碳报告表 —— 终态恰为 38 列（D-17-04：全部保留，不瘦身）
+-- 11. 碳报告表 —— 终态恰为 38 列（D-17-04：全部保留，不瘦身）
 --     24 列原始 + V20 四列 + V25 九列 + V29 一列 = 38。
 --     索引恰为 10 条，见下方逐条枚举；A 组第 6/7 条（enterprise_id / reviewer_id
 --     单列索引）由前缀覆盖者替代，故不建。
@@ -357,7 +320,7 @@ CREATE TABLE `carbon_report` (
     CONSTRAINT `fk_cr_enterprise` FOREIGN KEY (`enterprise_id`) REFERENCES `enterprise` (`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 14. 碳中和项目表
+-- 12. 碳中和项目表
 --     索引恰为 5 条。不建三个单列索引：owner_id / verifier_id（A 组第 4/5 条，
 --     前缀覆盖者已建）、reviewer_id（C 组第 19 条，CarbonNeutralProjectRepository
 --     无 reviewer 查询）。
@@ -410,7 +373,7 @@ CREATE TABLE `carbon_neutral_project` (
     CONSTRAINT `fk_cnp_owner` FOREIGN KEY (`owner_id`) REFERENCES `enterprise` (`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 15. 配额账户表（REQ-D3-03，enterprise 四个余额列的唯一继承者）
+-- 13. 配额账户表（REQ-D3-03，enterprise 四个余额列的唯一继承者）
 --     列名 total/used/tradable/frozen 必须与 Phase 18 的实体字段对齐。
 CREATE TABLE `quota_account` (
     `id`            BIGINT        NOT NULL AUTO_INCREMENT,
@@ -430,7 +393,7 @@ CREATE TABLE `quota_account` (
     CONSTRAINT `fk_qa_enterprise` FOREIGN KEY (`enterprise_id`) REFERENCES `enterprise` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 16. 信誉评分表
+-- 14. 信誉评分表
 --     uk_credit_score_enterprise_id 是**业务约束**（一企业一分），不是索引冗余：
 --     它本身就是 enterprise_id 上的索引，满足外键 10 的列索引要求。
 --     不建 idx_cs_enterprise_deleted —— 被该唯一键前缀覆盖（见文件头「实际清理 21 条」）。
@@ -453,7 +416,7 @@ CREATE TABLE `credit_score` (
     CONSTRAINT `fk_cs_enterprise` FOREIGN KEY (`enterprise_id`) REFERENCES `enterprise` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 17. 信誉事件表
+-- 15. 信誉事件表
 --     idx_credit_event_enterprise_event 是 A 组第 8 条的**覆盖者**，必须显式建：
 --     不建则 enterprise_id 既无单列索引也无复合前缀，REQ-D1-03 直接失守。
 --     idx_ce_user_del 是 A 组第 9 条的覆盖者。
@@ -483,7 +446,7 @@ CREATE TABLE `credit_event` (
     CONSTRAINT `fk_ce_report` FOREIGN KEY (`related_report_id`) REFERENCES `carbon_report` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 18. 排放评级表（含 V15 source_report_count）
+-- 16. 排放评级表（含 V15 source_report_count）
 --     外键 13 的列索引必须显式建（服务 3 个 findByEnterpriseId*）。
 --     不建 idx_emission_rating_rated_by（C 组第 17 条：只有 setter，无 finder）。
 CREATE TABLE `emission_rating` (
@@ -499,7 +462,6 @@ CREATE TABLE `emission_rating` (
     `rating_score`        INT           NOT NULL,
     `source_report_count` INT           NULL COMMENT '本次评级汇总所依据的权威报告份数（NULL=旧数据，来源未知，V15）',
     `percentile_rank`     INT           NULL,
-    `reduction_ratio`     DECIMAL(5,2)  NULL,
     `rated_by`            BIGINT        NULL,
     `remark`              VARCHAR(1000) NULL,
     PRIMARY KEY (`id`),
@@ -508,7 +470,7 @@ CREATE TABLE `emission_rating` (
     CONSTRAINT `fk_er_enterprise` FOREIGN KEY (`enterprise_id`) REFERENCES `enterprise` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 19. 监管线索表（V18 定义，V21 把 deleted 改名为 is_deleted）
+-- 17. 监管线索表（V18 定义，V21 把 deleted 改名为 is_deleted）
 CREATE TABLE `regulatory_finding` (
     `id`            BIGINT       NOT NULL AUTO_INCREMENT,
     `created_at`    DATETIME     NOT NULL,
@@ -529,7 +491,7 @@ CREATE TABLE `regulatory_finding` (
     CONSTRAINT `fk_rf_enterprise` FOREIGN KEY (`enterprise_id`) REFERENCES `enterprise` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 20. 碳配额变动流水表 —— 终态恰为 21 列（V16 建表 16 列 + V25 五列；V21 改名不改列数）
+-- 18. 碳配额变动流水表 —— 终态恰为 21 列（V16 建表 16 列 + V25 五列；V21 改名不改列数）
 --     idx_quota_enterprise 复用 V16 的既有索引名，不另建 idx_quota_enterprise_created。
 CREATE TABLE `quota_transaction` (
     `id`                BIGINT        NOT NULL AUTO_INCREMENT,
@@ -566,7 +528,7 @@ CREATE TABLE `quota_transaction` (
     CONSTRAINT `fk_qt_report` FOREIGN KEY (`related_report_id`) REFERENCES `carbon_report` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 21. 碳币交易记录表（tx_type 为 TINYINT —— V17 终态，不是 INT）
+-- 19. 碳币交易记录表（tx_type 为 TINYINT —— V17 终态，不是 INT）
 --     不建 idx_carbon_coin_transaction_user_id / idx_coin_report /
 --     idx_carbon_coin_transaction_counterpart_id（A 组第 2/3 条 + C 组第 16 条）。
 CREATE TABLE `carbon_coin_transaction` (
@@ -596,7 +558,7 @@ CREATE TABLE `carbon_coin_transaction` (
     CONSTRAINT `fk_cct_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 22. 站内通知表（按 V9 列清单，但索引逐条裁定）
+-- 20. 站内通知表（按 V9 列清单，但索引逐条裁定）
 --     索引恰为三条。**不建 idx_notif_type**（C 组第 18 条：NotificationRepository
 --     无按类型查询；V9:17 的内联声明照抄就会创建一条被自己断言禁止的索引）。
 --     也不建 idx_notif_user_read_del（被 idx_notif_user_read 的 (user_id,is_read) 前缀覆盖）。
@@ -620,7 +582,7 @@ CREATE TABLE `notification` (
     CONSTRAINT `fk_notif_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 23. 操作日志表 —— 19 列（information_schema 实测；写成 17 会静默丢
+-- 21. 操作日志表 —— 19 列（information_schema 实测；写成 17 会静默丢
 --     execution_time 与 user_agent，且 V1 阶段不报错，要等 Phase 18 的
 --     ddl-auto: validate 才炸）。
 --     user_id **刻意不加外键**：见文件头「变更须知」。三条索引必须保留 ——
@@ -655,7 +617,7 @@ CREATE TABLE `operation_log` (
 -- 第 4 批：交易域（依赖第 3 批，4 张）
 -- ============================================================================
 
--- 24. 拍卖订单表（含 V5 version / V12 frozen_amount）
+-- 22. 拍卖订单表（含 V5 version / V12 frozen_amount）
 --     索引恰为 4 条。不建 idx_auction_order_user_id（A 组第 1 条）、
 --     不建 idx_auction_direction_status（B 组第 14 条，与 idx_ao_direction_status
 --     同列同序的手工重复项）。idx_ao_direction_status 是 AuctionOrderRepository
@@ -684,7 +646,7 @@ CREATE TABLE `auction_order` (
     INDEX `idx_auction_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 25. 交易记录表
+-- 23. 交易记录表
 --     索引恰为 9 条。idx_tx_status_del / idx_tx_trade_type_del 的唯一来源是
 --     V11:3 / V11:11 —— 归档后不在此重建即永久丢失，且无任何断言会变红。
 --     不建 idx_transaction_buyer_id / idx_transaction_seller_id（A 组第 12/13 条）、
@@ -726,7 +688,7 @@ CREATE TABLE `transaction` (
     CONSTRAINT `fk_tx_report` FOREIGN KEY (`report_id`) REFERENCES `carbon_report` (`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 26. 成交审核记录表（V17 定义，V21 把 deleted 改名为 is_deleted）
+-- 24. 成交审核记录表（V17 定义，V21 把 deleted 改名为 is_deleted）
 CREATE TABLE `trade_audit` (
     `id`               BIGINT      NOT NULL AUTO_INCREMENT,
     `created_at`       DATETIME    NOT NULL,
@@ -739,7 +701,6 @@ CREATE TABLE `trade_audit` (
     `audit_remark`     TEXT        NULL,
     `auditor_id`       BIGINT      NULL,
     `audited_at`       DATETIME    NULL,
-    `fallback_decided` TINYINT(1)  NOT NULL DEFAULT 0,
     PRIMARY KEY (`id`),
     INDEX `idx_trade_audit_trade` (`trade_id`),
     INDEX `idx_trade_audit_status` (`audit_status`, `created_at`),
@@ -747,7 +708,7 @@ CREATE TABLE `trade_audit` (
     CONSTRAINT `fk_ta_trade` FOREIGN KEY (`trade_id`) REFERENCES `transaction` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 27. 撮合结果表
+-- 25. 撮合结果表
 --     索引恰为 7 条。buy_order_id / sell_order_id 两条**必须保留**：
 --     它们是外键 21/22 的列索引，删掉外键创建失败（T-17-10）。
 --     不建 idx_matching_result_buyer_id / idx_matching_result_seller_id（A 组第 10/11 条）。
@@ -787,32 +748,7 @@ CREATE TABLE `matching_result` (
 -- 第 5 批：历史与外围（依赖第 3/4 批，3 张）
 -- ============================================================================
 
--- 28. 审核轮次表（REQ-D3-01）
---     外键**只加一条**：fk_rrh_report（权威清单第 16 条）。
---     设计稿 §3.1 的 DDL 还写了 reviewer_id 上的 RESTRICT 外键，本基线**不加** ——
---     它不在权威 25 条清单内，加了会让外键数变 26、分组变 16/6/4，与判据 2 冲突。
---     reviewer_id 上仍有单列索引，查询性能不受影响；代价是删审核员时该列会留
---     悬垂引用，与 carbon_report.reviewer_id 的处理方式一致（两者都是
---     「历史真值 + 快照」模型下的快照列）。
-CREATE TABLE `report_review_history` (
-    `id`          BIGINT      NOT NULL AUTO_INCREMENT,
-    `created_at`  DATETIME(6) NOT NULL,
-    `updated_at`  DATETIME(6) NOT NULL,
-    `is_deleted`  TINYINT(1)  NOT NULL DEFAULT 0,
-    `report_id`   BIGINT      NOT NULL,
-    `round`       INT         NOT NULL COMMENT '第几轮审核，从 1 起',
-    `reviewer_id` BIGINT      NOT NULL COMMENT '快照列，刻意不加外键（见上方说明）',
-    `decision`    TINYINT     NOT NULL COMMENT '1=通过 2=驳回 3=认证',
-    `comment`     TEXT        NULL,
-    `reviewed_at` DATETIME(6) NOT NULL,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_report_round` (`report_id`, `round`),
-    INDEX `idx_report_review_history_reviewer` (`reviewer_id`),
-    -- ===== 外键 24/25 =====
-    CONSTRAINT `fk_rrh_report` FOREIGN KEY (`report_id`) REFERENCES `carbon_report` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- 29. 链上存证记录表（REQ-D3-02，多态）
+-- 26. 链上存证记录表（REQ-D3-02，多态）
 --     entity_id **绝对不加外键**：多态列一旦加外键，本表立刻只能服务一张表。
 --     uk_entity 保证「一个实体一条链上记录」。
 CREATE TABLE `report_chain_record` (
@@ -823,7 +759,6 @@ CREATE TABLE `report_chain_record` (
     `entity_type`       VARCHAR(32) NOT NULL COMMENT 'REPORT / TRADE / PROJECT',
     `entity_id`         BIGINT      NOT NULL COMMENT '多态列，刻意不加外键',
     `tx_hash`           VARCHAR(128) NULL,
-    `block_number`      BIGINT      NULL,
     `chain_mark`        VARCHAR(32) NULL COMMENT 'CONFIRMED / HISTORICAL_MOCK',
     `chain_mark_reason` VARCHAR(255) NULL,
     `marked_at`         DATETIME(6) NULL,
@@ -836,7 +771,7 @@ CREATE TABLE `report_chain_record` (
     CONSTRAINT `fk_rcr_marked_by` FOREIGN KEY (`marked_by`) REFERENCES `user` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 30. 区块链事务发件箱表（V13 定义）
+-- 27. 区块链事务发件箱表（V13 定义）
 --     aggregate_id 是多态引用，不加外键。
 CREATE TABLE `outbox_message` (
     `id`             BIGINT      NOT NULL AUTO_INCREMENT,

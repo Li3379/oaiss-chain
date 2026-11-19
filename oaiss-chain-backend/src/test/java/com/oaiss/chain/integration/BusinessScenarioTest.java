@@ -91,7 +91,6 @@ class BusinessScenarioTest extends H2IntegrationTest {
         reviewerRecord = reviewerRepository.save(Reviewer.builder()
                 .userId(reviewerUser.getId())
                 .name(reviewerUser.getRealName() == null ? reviewerUser.getUsername() : reviewerUser.getRealName())
-                .qualificationNo("RQ-SEED-001")
                 .organization("OAISS管理中心")
                 .status(1)
                 .build());

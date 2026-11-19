@@ -157,6 +157,19 @@ describe('UserProfile.vue', () => {
     wrapper.unmount()
   })
 
+  it('准入证书取数失败时显示加载失败，而不是「未签发」', async () => {
+    vi.mocked(getMyEnterpriseAdmission).mockRejectedValueOnce(new Error('network error'))
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(vmOf(wrapper).admissionLoadFailed).toBe(true)
+    expect(vmOf(wrapper).admissionStatusText).toBe('userProfile.loadAdmissionFailed')
+    expect(wrapper.text()).not.toContain('certificateManage.notIssued')
+    expect(wrapper.text()).not.toContain('userProfile.statCertMissingHint')
+    wrapper.unmount()
+  })
+
   it('treats business code 5015 as an empty signature state without a duplicate error toast', async () => {
     const wrapper = mountComponent()
     await flushPromises()

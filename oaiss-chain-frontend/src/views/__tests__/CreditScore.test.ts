@@ -122,6 +122,23 @@ describe('CreditScore.vue', () => {
     wrapper.unmount()
   })
 
+  it('加载失败时统计条显示 — 并给出失败文案，而不是「暂无评分数据」', async () => {
+    vi.mocked(getMyScore).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(getScoreHistory).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(getScoreRanking).mockRejectedValueOnce(new Error('500'))
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const stats = wrapper.findAll('.pen-stat')
+    expect(stats).toHaveLength(4)
+    // 综合信誉分 / 信用等级 / 本页净变动 / 榜首得分：都应是「不知道」而不是 0
+    stats.forEach((stat) => expect(stat.find('.pen-stat__value').text()).toBe('—'))
+    expect(wrapper.text()).toContain('加载信誉评分失败')
+    expect(wrapper.text()).not.toContain('暂无评分数据')
+    wrapper.unmount()
+  })
+
   it('组件渲染数据', async () => {
     vi.mocked(getMyScore).mockResolvedValueOnce({ score: 85 } as never)
     const wrapper = mountComponent()

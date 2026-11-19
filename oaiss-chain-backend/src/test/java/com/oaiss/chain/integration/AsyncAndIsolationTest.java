@@ -57,23 +57,24 @@ class AsyncAndIsolationTest extends H2IntegrationTest {
     @DisplayName("@DataIsolation is present on expected controller methods")
     void dataIsolationAnnotationsExist() throws Exception {
         // Verify the annotation exists on key enterprise-scoped endpoints
-        String[] controllerClasses = {
-                "com.oaiss.chain.controller.CarbonController",
-                "com.oaiss.chain.controller.TradeController",
-                "com.oaiss.chain.controller.CreditScoreController",
-                "com.oaiss.chain.controller.CarbonCoinController",
-        };
-
-        for (String className : controllerClasses) {
-            try {
-                Class<?> clazz = Class.forName(className);
-                boolean hasDataIsolation = Arrays.stream(clazz.getDeclaredMethods())
-                        .anyMatch(m -> m.isAnnotationPresent(DataIsolation.class));
-                assertTrue(hasDataIsolation,
-                        className + " should have at least one @DataIsolation method");
-            } catch (ClassNotFoundException e) {
-                // Controller not found — skip (may be in different module)
-            }
+        // 2026-11-19 修正：原断言要求 TradeController / CreditScoreController /
+        // CarbonCoinController 也必须有 @DataIsolation，那是错的——
+        // 该切面通过 session.enableFilter("tenantFilter") 生效，而
+        // @FilterDef 只挂在 CarbonReport 一个实体上。在操作交易/信誉分/碳币的
+        // 端点上标注它，除了强制 enterpriseId 非空外不起任何隔离作用，属于
+        // 「已隔离」的错觉。这 8 处无效标注已移除，契约由
+        // DataIsolationContractTest 正向锁死。
+        //
+        // 这里只验证真正生效的那一个：CarbonController 的报表端点。
+        try {
+            Class<?> clazz = Class.forName("com.oaiss.chain.controller.CarbonController");
+            long count = Arrays.stream(clazz.getDeclaredMethods())
+                    .filter(m -> m.isAnnotationPresent(DataIsolation.class))
+                    .count();
+            assertTrue(count >= 6,
+                    "CarbonController should keep its @DataIsolation on report endpoints; found " + count);
+        } catch (ClassNotFoundException e) {
+            // Controller not found — skip (may be in different module)
         }
     }
 

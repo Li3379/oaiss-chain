@@ -1,7 +1,6 @@
 package com.oaiss.chain.controller;
 
 import com.oaiss.chain.annotation.AuditLog;
-import com.oaiss.chain.annotation.DataIsolation;
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.TradeRequest;
 import com.oaiss.chain.dto.TradeResponse;
@@ -70,7 +69,6 @@ public class TradeController {
         )
     })
     @PreAuthorize("hasRole('ENTERPRISE')")
-    @DataIsolation
     public ApiResponse<TradeResponse> createP2PTrade(
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
             @Parameter(description = "P2P交易请求", required = true)
@@ -149,7 +147,6 @@ public class TradeController {
         )
     })
     @PreAuthorize("hasRole('ENTERPRISE')")
-    @DataIsolation
     public ApiResponse<TradeResponse> cancelTrade(
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
             @Parameter(description = "交易ID", required = true, example = "1")
@@ -255,7 +252,6 @@ public class TradeController {
         )
     })
     @PreAuthorize("hasRole('ENTERPRISE')")
-    @DataIsolation
     public ApiResponse<Page<TradeResponse>> listMyTrades(
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
             @Parameter(description = "交易类型筛选", example = "1")

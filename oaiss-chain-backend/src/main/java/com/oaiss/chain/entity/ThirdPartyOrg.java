@@ -31,24 +31,6 @@ public class ThirdPartyOrg extends BaseEntity {
     private String orgName;
 
     /**
-     * 机构编码
-     */
-    @Column(name = "org_code", nullable = false, unique = true, length = 50)
-    private String orgCode;
-
-    /**
-     * 机构类型（1-政府部门, 2-行业协会, 3-认证机构, 4-研究机构）
-     */
-    @Column(name = "org_type", nullable = false)
-    private Integer orgType;
-
-    /**
-     * 监管范围（JSON数组）
-     */
-    @Column(name = "supervision_scope", columnDefinition = "TEXT")
-    private String supervisionScope;
-
-    /**
      * 联系人
      */
     @Column(name = "contact_person", length = 50)

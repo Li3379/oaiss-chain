@@ -375,7 +375,6 @@ class EnterpriseRepositoryTest {
 
         // Then
         assertThat(saved.getCertStatus()).isEqualTo(0);
-        assertThat(saved.getRegionCode()).isNull();
     }
 
     @Test

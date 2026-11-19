@@ -29,11 +29,6 @@ public interface ReviewerRepository extends JpaRepository<Reviewer, Long> {
     List<Reviewer> findByUserIdInAndDeletedFalse(Collection<Long> userIds);
 
     /**
-     * 根据资质编号查找
-     */
-    Optional<Reviewer> findByQualificationNo(String qualificationNo);
-
-    /**
      * 根据状态分页查询
      */
     Page<Reviewer> findByStatusAndDeletedFalse(Integer status, Pageable pageable);

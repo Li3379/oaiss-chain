@@ -177,33 +177,6 @@ public class AuthController {
     }
 
     /**
-     * 【业务功能】：客户端网络 IP 安全检查与访问受限检测
-     * 【对应前端页面】：views/Login.vue (/login)
-     * 【对应前端API】：api/auth.ts -> checkIp()
-     * 【可见UI操作】：登录前置网络安全探针，若在黑名单则弹出阻断提示
-     */
-    @AuditLog(module = "User Authentication", action = "IP访问检查", description = "User Authentication IP访问检查")
-    @GetMapping("/check-ip")
-    @RateLimit(key = "auth:check-ip", limit = 30, period = 60, limitType = RateLimit.LimitType.IP)
-    @Operation(
-        summary = "IP访问检查", 
-        description = "检查当前IP地址是否在允许访问的白名单中。"
-    )
-    @ApiResponses(value = {
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "200", 
-            description = "检查成功"
-        ),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "1003", 
-            description = "IP不在白名单中"
-        )
-    })
-    public ApiResponse<Boolean> checkIp() {
-        return ApiResponse.success(true);
-    }
-
-    /**
      * 【业务功能】：获取当前已登录用户的详细身份上下文与权限角色
      * 【对应前端页面】：layout/index.vue, stores/user.ts
      * 【对应前端API】：api/auth.ts -> getCurrentUser()

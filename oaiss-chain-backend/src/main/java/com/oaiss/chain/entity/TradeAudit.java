@@ -91,11 +91,4 @@ public class TradeAudit extends BaseEntity {
      */
     @Column(name = "audited_at")
     private LocalDateTime auditedAt;
-
-    /**
-     * 是否由管理员兜底裁决（区分主审与兜底，便于监管审计审核质量）
-     */
-    @Column(name = "fallback_decided", nullable = false)
-    @Builder.Default
-    private Boolean fallbackDecided = false;
 }

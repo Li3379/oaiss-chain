@@ -55,7 +55,6 @@ class ReviewerQualificationServiceTest {
     void setUp() {
         testReviewer = Reviewer.builder()
                 .userId(10L)
-                .qualificationNo("RQ-INIT-001")
                 .level(1)
                 .build();
         testReviewer.setId(1L);
@@ -466,7 +465,6 @@ class ReviewerQualificationServiceTest {
     void testMigrateLegacyCertificatesReviewerIdNull() {
         Reviewer reviewerWithNullId = Reviewer.builder()
                 .userId(10L)
-                .qualificationNo("RQ-INIT-002")
                 .level(1)
                 .build();
         reviewerWithNullId.setId(null); // reviewerId is null
@@ -501,7 +499,6 @@ class ReviewerQualificationServiceTest {
     @DisplayName("migrateLegacyCertificates-userId为null时跳过迁移")
     void testMigrateLegacyCertificatesUserIdNull() {
         Reviewer reviewerWithNullUserId = Reviewer.builder()
-                .qualificationNo("RQ-INIT-003")
                 .level(1)
                 .build();
         reviewerWithNullUserId.setId(5L);
@@ -526,7 +523,6 @@ class ReviewerQualificationServiceTest {
 
         Reviewer reviewerViaUser = Reviewer.builder()
                 .userId(20L)
-                .qualificationNo("RQ-USER-001")
                 .level(1)
                 .build();
         reviewerViaUser.setId(30L);
@@ -619,7 +615,6 @@ class ReviewerQualificationServiceTest {
 
         Reviewer reviewerViaUser = Reviewer.builder()
                 .userId(15L)
-                .qualificationNo("RQ-REV-001")
                 .level(1)
                 .build();
         reviewerViaUser.setId(25L);

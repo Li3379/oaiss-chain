@@ -138,6 +138,22 @@ describe('CarbonCoin.vue', () => {
     expect(ElMessage.error).toHaveBeenCalledWith('加载账户信息失败')
   })
 
+  it('加载账户失败时统计条显示 —，且不给出「去赚取」的业务结论', async () => {
+    vi.mocked(getMyAccount).mockRejectedValueOnce(new Error('network error'))
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const values = wrapper.findAll('.pen-stat__value').map((node) => node.text())
+    expect(values).toHaveLength(4)
+    // 余额 / 状态 / 累计发放 / 累计消费 全部是「不知道」：不能显示 0，更不能显示「受限」
+    expect(values.every((text) => text === '—')).toBe(true)
+    expect(wrapper.text()).not.toContain('受限')
+    expect(wrapper.text()).not.toContain('还没有碳币流水')
+    expect(wrapper.find('.empty-hint').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows an error when transaction loading fails', async () => {
     vi.mocked(getTransactions).mockRejectedValueOnce(new Error('network error'))
 

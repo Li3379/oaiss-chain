@@ -52,6 +52,11 @@ const { setAiContext, clearAiContext } = useAiContext()
 const reportId = computed(() => Number(route.params.id))
 const loading = ref(false)
 const report = ref<CarbonReportResponse | null>(null)
+/**
+ * 是否是「没加载出来」而不是「确实没有这份报告」。
+ * 网络中断或 5xx 时说「未找到该报告」等于替服务器下了结论。
+ */
+const loadFailed = ref(false)
 const exportingExcel = ref(false)
 const downloadingAttachment = ref('')
 
@@ -357,13 +362,19 @@ function onReviseReport() {
 const loadReport = async () => {
   if (!reportId.value) {
     report.value = null
+    loadFailed.value = false
     return
   }
   try {
     loading.value = true
     report.value = await getReport(reportId.value)
-  } catch {
+    loadFailed.value = false
+  } catch (error: unknown) {
     report.value = null
+    // 有响应（4xx 业务错误）说明服务器明确答复了「没有/无权」；
+    // 无响应（断网）或 5xx 只能说「没加载出来」。
+    const status = (error as { response?: { status?: number } })?.response?.status
+    loadFailed.value = status === undefined || status >= 500
   } finally {
     loading.value = false
   }
@@ -791,8 +802,11 @@ onUnmounted(() => clearAiContext())
       </div>
     </template>
 
-    <!-- 404 / 空态 -->
-    <el-empty v-else-if="!loading" :description="t('carbonReportDetail.notFound')">
+    <!-- 404 / 空态：加载失败不能伪装成「报告不存在」 -->
+    <el-empty
+      v-else-if="!loading"
+      :description="loadFailed ? t('carbonReportDetail.loadFailed') : t('carbonReportDetail.notFound')"
+    >
       <router-link to="/enterprise/carbon/upload">
         <el-button type="primary">{{ t('carbonReportDetail.backToList') }}</el-button>
       </router-link>

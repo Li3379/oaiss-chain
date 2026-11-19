@@ -182,7 +182,6 @@ class CarbonChainDoubleWriteTest {
         invokeSideEffects();
 
         ReportChainRecord saved = captureSavedRecord();
-        assertNull(saved.getBlockNumber(), "blockNumber 未知时必须为 null；填 0 等于谎报第 0 块");
         assertNull(saved.getChainMark(), "chainMark 归 ChainReconciliationService，正常上链不得写");
         assertNull(saved.getChainMarkReason(), "chainMarkReason 同上");
     }

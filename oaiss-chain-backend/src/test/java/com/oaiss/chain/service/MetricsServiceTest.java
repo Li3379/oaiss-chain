@@ -95,34 +95,6 @@ class MetricsServiceTest {
     }
 
     @Test
-    @DisplayName("更新活跃用户数")
-    void testUpdateActiveUsers() {
-        metricsService.updateActiveUsers(100);
-        metricsService.updateActiveUsers(50);
-
-        assertNotNull(metricsService);
-    }
-
-    @Test
-    @DisplayName("增加活跃用户")
-    void testIncrementActiveUsers() {
-        metricsService.incrementActiveUsers();
-        metricsService.incrementActiveUsers();
-        metricsService.incrementActiveUsers();
-
-        assertNotNull(metricsService);
-    }
-
-    @Test
-    @DisplayName("减少活跃用户")
-    void testDecrementActiveUsers() {
-        metricsService.decrementActiveUsers();
-        metricsService.decrementActiveUsers();
-
-        assertNotNull(metricsService);
-    }
-
-    @Test
     @DisplayName("更新待审核碳信用数量")
     void testUpdatePendingCarbonCredit() {
         metricsService.updatePendingCarbonCredit(10);

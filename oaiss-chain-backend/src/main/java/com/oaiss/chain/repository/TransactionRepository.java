@@ -50,6 +50,15 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
     Page<Transaction> findByStatusAndDeletedFalse(Integer status, Pageable pageable);
 
     /**
+     * 按状态计数（未删除）。
+     *
+     * <p>供 {@link com.oaiss.chain.service.BusinessMetricsCollector} 采集积压量：
+     * 对应 gauge {@code oaiss.trade.pending} 驱动的告警
+     * {@code HighPendingTrades (oaiss_trade_pending > 50)}。
+     */
+    long countByStatusAndDeletedFalse(Integer status);
+
+    /**
      * 查询未删除的交易（分页）
      */
     Page<Transaction> findByDeletedFalse(Pageable pageable);

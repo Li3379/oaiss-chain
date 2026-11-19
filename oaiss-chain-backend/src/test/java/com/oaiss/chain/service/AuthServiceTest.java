@@ -112,7 +112,6 @@ class AuthServiceTest {
         assertNotNull(response);
         assertEquals("access-token", response.getAccessToken());
         verify(metricsService, times(1)).incrementUserLogin(any(), eq(true));
-        verify(metricsService, times(1)).incrementActiveUsers();
     }
 
     @Test

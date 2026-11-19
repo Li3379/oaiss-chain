@@ -49,7 +49,7 @@ class EntityTableMappingGuardTest {
     private static final String V1_RESOURCE = "db/migration/V1__init_schema.sql";
 
     /**
-     * V1 声明的 30 张业务表。顺序保持与 V1 的文件顺序一致，便于人工核对。
+     * V1 声明的 27 张业务表。顺序保持与 V1 的文件顺序一致，便于人工核对。
      *
      * <p>清单即断言：漏写一张 → 表集合比实体集合多一张 → 红灯。
      */
@@ -65,7 +65,6 @@ class EntityTableMappingGuardTest {
             "EmissionRating",
             "Enterprise",
             "EnterpriseQualification",
-            "EntryPermission",
             "IndustryBenchmark",
             "MatchingResult",
             "Notification",
@@ -75,23 +74,21 @@ class EntityTableMappingGuardTest {
             "QuotaTransaction",
             "RegulatoryFinding",
             "ReportChainRecord",
-            "ReportReviewHistory",
             "Reviewer",
             "ReviewerQualification",
             "RsaKeyPair",
             "ThirdPartyOrg",
             "TradeAudit",
             "Transaction",
-            "User",
-            "UserTypeList");
+            "User");
 
-    private static final int EXPECTED_TABLE_COUNT = 30;
+    private static final int EXPECTED_TABLE_COUNT = 27;
 
     /** 只匹配 {@code CREATE TABLE `name`}——V1 用反引号包裹表名 */
     private static final Pattern CREATE_TABLE = Pattern.compile("CREATE TABLE `([^`]+)`");
 
     @Test
-    void v1DeclaresThirtyBusinessTables() throws IOException {
+    void v1DeclaresTwentySevenBusinessTables() throws IOException {
         Set<String> tables = tableNamesFromV1();
 
         assertThat(tables)
@@ -125,7 +122,7 @@ class EntityTableMappingGuardTest {
         assertThat(v1Tables).doesNotContain("flyway_schema_history");
         assertThat(entityTables).doesNotContain("flyway_schema_history");
         assertThat(entityTables)
-                .as("30 张业务表对应 30 个实体，没有额外实体")
+                .as("27 张业务表对应 27 个实体，没有额外实体")
                 .hasSize(EXPECTED_TABLE_COUNT);
     }
 
@@ -138,6 +135,12 @@ class EntityTableMappingGuardTest {
         assertThat(v1Tables)
                 .as("certificate 与 enterprise_admission 两张表应已删除")
                 .doesNotContain("certificate", "enterprise_admission");
+
+        // 2026-11-19 死重切除：三张零运行期访问的表（仓库零注入、零写入）
+        assertThat(v1Tables)
+                .as("user_type_list / report_review_history / entry_permission "
+                        + "三张表已确认零注入零写入，应从 V1 移除")
+                .doesNotContain("user_type_list", "report_review_history", "entry_permission");
 
         assertThrows(ClassNotFoundException.class,
                 () -> Class.forName(ENTITY_PACKAGE + "Certificate"),
@@ -165,7 +168,7 @@ class EntityTableMappingGuardTest {
     }
 
     /**
-     * 反射读取 30 个实体类的 {@code @Table(name)}，组成表名集合。
+     * 反射读取 27 个实体类的 {@code @Table(name)}，组成表名集合。
      *
      * <p>{@code User} 的注解写作 {@code @Table(name = "`user`")}，取 {@code name()}
      * 后必须剥离反引号，否则集合永不相等——这是本类最容易被忽略的一处。

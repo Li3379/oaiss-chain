@@ -37,12 +37,14 @@ const searchForm = reactive({
 
 const tableData = ref<CarbonReportResponse[]>([])
 const loading = ref(false)
+const loadFailed = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
 
 const fetchData = async () => {
   loading.value = true
+  loadFailed.value = false
   try {
     const params = {
       pageNum: currentPage.value,
@@ -53,6 +55,7 @@ const fetchData = async () => {
     tableData.value = response.items || []
     total.value = response.total || 0
   } catch {
+    loadFailed.value = true
     ElMessage.error(t('systemCarbon.loadFailed'))
   } finally {
     loading.value = false
@@ -152,6 +155,8 @@ onMounted(() => {
     <DataPanel
       :title="t('systemCarbon.panelTitle')"
       :meta="t('systemCarbon.panelMeta', { total })"
+      :error="loadFailed"
+      @retry="fetchData"
     >
       <el-table :data="tableData" v-loading="loading">
         <el-table-column prop="reportNo" :label="t('systemCarbon.colReportNo')" min-width="140" />

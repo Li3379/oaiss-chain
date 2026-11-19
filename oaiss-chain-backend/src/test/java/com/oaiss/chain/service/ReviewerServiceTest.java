@@ -67,7 +67,6 @@ class ReviewerServiceTest {
     void setUp() {
         reviewer = Reviewer.builder()
                 .userId(11L)
-                .qualificationNo("REV-001")
                 .completedReviews(3)
                 .level(2)
                 .organization("OAISS Review")

@@ -91,7 +91,7 @@ class ReviewerControllerTest {
     @DisplayName("GET /reviewer/info should return reviewer info")
     void getReviewerInfo_shouldReturnReviewerInfo() throws Exception {
         setAuthentication();
-        Reviewer reviewer = Reviewer.builder().userId(1L).qualificationNo("RV-001").name("审核员甲").build();
+        Reviewer reviewer = Reviewer.builder().userId(1L).name("审核员甲").build();
         when(reviewerService.getReviewerInfo(1L)).thenReturn(reviewer);
 
         mockMvc.perform(get("/reviewer/info")

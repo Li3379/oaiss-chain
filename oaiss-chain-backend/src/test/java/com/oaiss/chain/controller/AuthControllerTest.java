@@ -110,7 +110,6 @@ class AuthControllerTest {
         assertRateLimit("register", new Class[]{RegisterRequest.class}, "auth:register", 3, 300, RateLimit.LimitType.IP);
         assertRateLimit("getCaptcha", new Class[]{}, "auth:captcha", 20, 60, RateLimit.LimitType.IP);
         assertRateLimit("refreshToken", new Class[]{String.class}, "auth:refresh", 10, 60, RateLimit.LimitType.IP_USER);
-        assertRateLimit("checkIp", new Class[]{}, "auth:check-ip", 30, 60, RateLimit.LimitType.IP);
     }
 
     @Test
@@ -370,18 +369,6 @@ class AuthControllerTest {
                 .andExpect(status().isUnauthorized());
 
         verify(authService, times(1)).refreshToken("invalid-refresh-token");
-    }
-
-    // ==================== IP Check Tests ====================
-
-    @Test
-    @DisplayName("IP检查成功测试")
-    void testCheckIpSuccess() throws Exception {
-        // When & Then
-        mockMvc.perform(get("/auth/check-ip"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data").value(true));
     }
 
     // ==================== Current User Tests ====================

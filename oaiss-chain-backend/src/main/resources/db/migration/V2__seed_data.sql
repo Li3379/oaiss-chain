@@ -8,7 +8,8 @@
 -- Unknown column 失败，应用无法启动。
 --
 -- 插入顺序由外键决定（父表先于子表）：
---   user -> user_type_list / account_permission_list / entry_permission
+--   user -> account_permission_list
+--   （user_type_list / entry_permission 于 2026-11-19 随死重切除移除：两表零注入零写入）
 --        -> enterprise -> quota_account
 --        -> reviewer -> reviewer_qualification
 --        -> third_party_org
@@ -29,39 +30,7 @@ INSERT INTO `user` (`id`, `username`, `password`, `email`, `phone`, `real_name`,
 VALUES (1, 'admin', '$2a$10$hBOIu5glgwd4b8ohK/K/mOCFTZmHnDBskNnzr9ngA5J6jFCH57Vva', 'admin@oaiss.com', '13800138000', '系统管理员', 4, 1, NOW(), NOW());
 
 -- =============================================
--- 2. 用户类型列表（4角色体系）
--- =============================================
-
-INSERT INTO `user_type_list` (`id`, `type_name`, `type_code`, `description`, `default_role`, `created_at`, `updated_at`)
-VALUES
-(1, '企业用户', 'ENTERPRISE', '碳排放企业用户', 'ROLE_ENTERPRISE', NOW(), NOW()),
-(2, '审核员', 'REVIEWER', '碳报告审核员', 'ROLE_REVIEWER', NOW(), NOW()),
-(3, '第三方机构', 'THIRD_PARTY', '第三方监管机构', 'ROLE_THIRD_PARTY', NOW(), NOW()),
-(4, '管理员', 'ADMIN', '系统管理员', 'ROLE_ADMIN', NOW(), NOW());
-
--- =============================================
--- 3. API权限
--- V1 已从 entry_permission 删除「是否允许」这一布尔列（PermissionAspect
--- 只读 user_type / api_path / http_method，该列全仓零读取），因此本段
--- 列清单只保留真正被读取的四列 + 时间戳。
--- =============================================
-
-INSERT INTO `entry_permission` (`id`, `user_type`, `api_path`, `http_method`, `created_at`, `updated_at`)
-VALUES
-(1, 4, '/api/v1/admin/**', 'GET', NOW(), NOW()),
-(2, 4, '/api/v1/admin/**', 'POST', NOW(), NOW()),
-(3, 4, '/api/v1/admin/**', 'PUT', NOW(), NOW()),
-(4, 4, '/api/v1/admin/**', 'DELETE', NOW(), NOW()),
-(5, 1, '/api/v1/enterprise/**', 'GET', NOW(), NOW()),
-(6, 1, '/api/v1/enterprise/**', 'POST', NOW(), NOW()),
-(7, 1, '/api/v1/enterprise/**', 'PUT', NOW(), NOW()),
-(8, 2, '/api/v1/reviewer/**', 'GET', NOW(), NOW()),
-(9, 2, '/api/v1/reviewer/**', 'POST', NOW(), NOW()),
-(10, 3, '/api/v1/third-party/**', 'GET', NOW(), NOW()),
-(11, 3, '/api/v1/third-party/**', 'POST', NOW(), NOW());
-
--- =============================================
--- 4. 账户权限定义
+-- 2. 账户权限定义
 -- =============================================
 
 INSERT INTO `account_permission_list` (`id`, `permission_name`, `permission_code`, `description`, `module`, `sort_order`, `created_at`, `updated_at`)
@@ -78,9 +47,9 @@ VALUES
 (10, '碳币管理', 'CARBON_COIN', '碳币账户管理', 'carbon_coin', 10, NOW(), NOW());
 
 -- =============================================
--- 5. 示例企业用户与企业主体
+-- 3. 示例企业用户与企业主体
 --
--- 关于 region_code 与 enterprise_category 的取值依据（不是编造）：
+-- （历史注记）region_code 与 enterprise_category 已于 2026-11-19 随死重切除移除；原取值依据：
 --   * region_code = '110000' —— 三家企业注册地址均在北京（海淀 / 朝阳 / 丰台），
 --     '110000' 是 GB/T 2260 中华人民共和国行政区划代码中的北京市省级码。
 --     该列语义是「电网排放因子区域代码」，V1 允许为 NULL（存量企业待 Phase 18 回填）。
@@ -98,12 +67,13 @@ VALUES
 (7, 'enterprise003', '$2a$10$hBOIu5glgwd4b8ohK/K/mOCFTZmHnDBskNnzr9ngA5J6jFCH57Vva', 'enterprise003@example.com', '13800138006', '孙六', 1, 1, NOW(), NOW());
 
 -- 企业表已不再承载任何配额余额列（余额唯一继承者是 quota_account），
--- 故本段列清单只有企业档案字段 + region_code + enterprise_category。
-INSERT INTO `enterprise` (`id`, `user_id`, `enterprise_name`, `credit_code`, `address`, `industry`, `scale`, `contact_person`, `contact_phone`, `cert_status`, `region_code`, `enterprise_category`, `created_at`, `updated_at`)
+-- 故本段列清单只有企业档案字段。
+-- 2026-11-19 死重切除：region_code / enterprise_category 全仓零读写，已随列删除。
+INSERT INTO `enterprise` (`id`, `user_id`, `enterprise_name`, `credit_code`, `address`, `industry`, `scale`, `contact_person`, `contact_phone`, `cert_status`, `created_at`, `updated_at`)
 VALUES
-(1, 2, '绿色能源科技有限公司', '91110000MA001AABCD', '北京市海淀区中关村大街1号', '新能源', '中型', '张三', '13800138001', 2, '110000', 'POWER_GRID', NOW(), NOW()),
-(2, 3, '低碳制造股份有限公司', '91110000MA002AABCD', '北京市朝阳区建国路100号', '制造业', '大型', '李四', '13800138002', 2, '110000', NULL, NOW(), NOW()),
-(3, 7, '清洁能源发展有限公司', '91110000MA003AABCD', '北京市丰台区科技园南路8号', '清洁能源', '中型', '孙六', '13800138006', 2, '110000', 'POWER_GEN', NOW(), NOW());
+(1, 2, '绿色能源科技有限公司', '91110000MA001AABCD', '北京市海淀区中关村大街1号', '新能源', '中型', '张三', '13800138001', 2, NOW(), NOW()),
+(2, 3, '低碳制造股份有限公司', '91110000MA002AABCD', '北京市朝阳区建国路100号', '制造业', '大型', '李四', '13800138002', 2, NOW(), NOW()),
+(3, 7, '清洁能源发展有限公司', '91110000MA003AABCD', '北京市丰台区科技园南路8号', '清洁能源', '中型', '孙六', '13800138006', 2, NOW(), NOW());
 
 -- =============================================
 -- 5b. 配额账户（REQ-D1-06 的核心）
@@ -128,30 +98,30 @@ VALUES
 (3, 50000,     0, 50000, 0, 0, NOW(), NOW());
 
 -- =============================================
--- 6. 示例审核员
+-- 4. 示例审核员
 -- =============================================
 
 INSERT INTO `user` (`id`, `username`, `password`, `email`, `phone`, `real_name`, `user_type`, `status`, `created_at`, `updated_at`)
 VALUES (4, 'reviewer001', '$2a$10$hBOIu5glgwd4b8ohK/K/mOCFTZmHnDBskNnzr9ngA5J6jFCH57Vva', 'reviewer001@example.com', '13800138003', '王审核', 2, 1, NOW(), NOW());
 
-INSERT INTO `reviewer` (`id`, `user_id`, `qualification_no`, `level`, `organization`, `reviewable_industries`, `completed_reviews`, `status`, `created_at`, `updated_at`)
-VALUES (1, 4, 'REV20260001', 3, '碳核算审核中心', '["新能源","制造业","化工"]', 156, 1, NOW(), NOW());
+INSERT INTO `reviewer` (`id`, `user_id`, `level`, `organization`, `completed_reviews`, `status`, `created_at`, `updated_at`)
+VALUES (1, 4, 3, '碳核算审核中心', 156, 1, NOW(), NOW());
 
 INSERT INTO `reviewer_qualification` (`id`, `reviewer_id`, `qualification_type`, `certificate_no`, `issuing_authority`, `issued_date`, `expiry_date`, `status`, `created_at`, `updated_at`)
 VALUES (1, 1, '碳核算审核员', 'CERT-2026-001', '中国碳排放权交易协会', '2024-01-15', '2027-01-15', 1, NOW(), NOW());
 
 -- =============================================
--- 7. 示例第三方机构
+-- 5. 示例第三方机构
 -- =============================================
 
 INSERT INTO `user` (`id`, `username`, `password`, `email`, `phone`, `real_name`, `user_type`, `status`, `created_at`, `updated_at`)
 VALUES (5, 'thirdparty001', '$2a$10$hBOIu5glgwd4b8ohK/K/mOCFTZmHnDBskNnzr9ngA5J6jFCH57Vva', 'thirdparty001@example.com', '13800138004', '赵监管', 3, 1, NOW(), NOW());
 
-INSERT INTO `third_party_org` (`id`, `user_id`, `org_name`, `org_code`, `org_type`, `supervision_scope`, `contact_person`, `contact_phone`, `address`, `access_level`, `status`, `created_at`, `updated_at`)
-VALUES (1, 5, '中国碳排放权注册登记机构', 'ORG001', 1, '["全部行业"]', '赵监管', '13800138004', '北京市西城区金融大街15号', 3, 1, NOW(), NOW());
+INSERT INTO `third_party_org` (`id`, `user_id`, `org_name`, `contact_person`, `contact_phone`, `address`, `access_level`, `status`, `created_at`, `updated_at`)
+VALUES (1, 5, '中国碳排放权注册登记机构', '赵监管', '13800138004', '北京市西城区金融大街15号', 3, 1, NOW(), NOW());
 
 -- =============================================
--- 8. 初始信誉评分
+-- 6. 初始信誉评分
 -- =============================================
 
 INSERT INTO `credit_score` (`id`, `enterprise_id`, `score`, `level`, `trade_restricted`, `account_frozen`, `created_at`, `updated_at`)
@@ -161,7 +131,7 @@ VALUES
 (3, 3, 100, 'EXCELLENT', 0, 0, NOW(), NOW());
 
 -- =============================================
--- 9. 初始碳币账户
+-- 7. 初始碳币账户
 -- V1 新增的累计发放量、冻结余额、乐观锁版本三列均有 NOT NULL DEFAULT 0，
 -- 种子不显式写入——没有真实发行事实，就不该编一个发行量。
 -- =============================================
@@ -173,7 +143,7 @@ VALUES
 (7, 10000, 10000, 0, 1, NOW(), NOW());
 
 -- =============================================
--- 10. 发电行业碳排放基准值（2024 / 2025 / 2026）
+-- 8. 发电行业碳排放基准值（2024 / 2025 / 2026）
 --
 -- 本段由归档迁移 V26__seed_power_benchmarks.sql 并入：V26 属「种子而非结构」，
 -- 归档后若不在 V2 里重建这 12 行，配额发放引擎（IndustryBenchmarkService）

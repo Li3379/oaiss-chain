@@ -21,6 +21,14 @@ import java.util.List;
 public interface OperationLogRepository extends JpaRepository<OperationLog, Long> {
 
     /**
+     * 分页查询未删除的操作日志（审计检索的默认分支）。
+     *
+     * <p>刻意不用 {@code findAll}：那是软删除无感知的，会把已删除记录也带出来，
+     * 而审计检索恰恰必须只看仍有效的留痕。
+     */
+    Page<OperationLog> findByDeletedFalse(Pageable pageable);
+
+    /**
      * 根据用户ID查询操作日志
      */
     Page<OperationLog> findByUserIdAndDeletedFalse(Long userId, Pageable pageable);

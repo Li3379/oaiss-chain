@@ -150,8 +150,6 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
                 // 恰好 18 位且逐用例不同，满足 credit_code 的 length=18 + unique
                 .creditCode(String.format("%018d", n))
                 .certStatus(1)
-                .regionCode("140000")
-                .enterpriseCategory("POWER_GEN")
                 .industry("Power")
                 .build());
 

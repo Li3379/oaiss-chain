@@ -25,12 +25,6 @@ public class Reviewer extends BaseEntity {
     private Long userId;
 
     /**
-     * 审核员资质编号
-     */
-    @Column(name = "qualification_no", nullable = false, unique = true, length = 50)
-    private String qualificationNo;
-
-    /**
      * 审核员级别（1-初级, 2-中级, 3-高级）
      */
     @Column(name = "level", nullable = false)
@@ -42,12 +36,6 @@ public class Reviewer extends BaseEntity {
      */
     @Column(name = "organization", length = 200)
     private String organization;
-
-    /**
-     * 可审核行业（JSON数组）
-     */
-    @Column(name = "reviewable_industries", columnDefinition = "TEXT")
-    private String reviewableIndustries;
 
     /**
      * 已完成审核数

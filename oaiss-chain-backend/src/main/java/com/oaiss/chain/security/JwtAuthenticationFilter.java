@@ -61,7 +61,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             "/api/v1/auth/register",
             "/api/v1/auth/captcha",
             "/api/v1/auth/refresh",
-            "/api/v1/auth/check-ip",
             "/api/v1/captcha/**",
             "/api/v1/actuator/health/**",
             "/api/v1/search/market-overview"

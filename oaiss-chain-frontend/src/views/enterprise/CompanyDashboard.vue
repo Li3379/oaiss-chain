@@ -77,13 +77,24 @@ const appliedFilters = ref({
 const timeDimension = ref('month')
 
 const assetPool = ref<DashboardAsset[]>([])
-const creditScore = ref(0)
+/**
+ * 资产与信誉三数字：`null` = 未取到（加载失败），模板渲染 `—`。
+ * 与 `todoCount` 同一条诚信约束——「查不到」不能显示成 0，
+ * 否则企业会把接口故障读成「余额为零 / 配额已用尽 / 信誉清零」。
+ */
+const creditScore = ref<number | null>(null)
 const creditLevel = ref('')
-const quotaTotal = ref(0)
-const carbonCoinTotal = ref(0)
+const quotaTotal = ref<number | null>(null)
+const carbonCoinTotal = ref<number | null>(null)
 const tradeData = ref<TradeResponse[]>([])
 const carbonReports = ref<CarbonReportResponse[]>([])
 const admissionStatus = ref<EnterpriseAdmissionResponse | null>(null)
+/**
+ * 准入证书是否「取数失败」。`admissionStatus === null` 有两种含义：
+ * 真的没签发（空列表，正常业务结论）和 接口挂了（不知道）。
+ * 只有前者才能渲染「未签发」。
+ */
+const admissionLoadFailed = ref(false)
 /**
  * 待办计数。`null` = 未取到（加载中或失败），模板渲染 `—`。
  * **不要初始化成 0**：0 会被读成「今天没有待办」，而真相可能是接口挂了。
@@ -196,9 +207,11 @@ const currentData = computed(() => {
   )
 
   const creditTrendSource = tradeSeries.values.length ? tradeSeries.values : reportTrendSeries.values
+  // 图表只是趋势示意：取不到当前信誉分时按 0 起算，但卡片本身仍显示 `—`
+  const creditBase = creditScore.value ?? 0
   const creditTrend = creditTrendSource.map((_, index) => {
     const delta = (creditTrendSource.length - 1 - index) * 2
-    return Math.max(0, creditScore.value - delta)
+    return Math.max(0, creditBase - delta)
   })
 
   return {
@@ -302,10 +315,11 @@ const workbenchCards = computed(() => [
   {
     key: 'assets',
     label: t('workbench.cardAssets'),
-    value: formatNumber(carbonCoinTotal.value),
+    // 取不到余额显示 `—`：0 会被读成「碳币已花光」
+    value: carbonCoinTotal.value === null ? NO_DATA : formatNumber(carbonCoinTotal.value),
     unit: t('common.unit_coin'),
     delta: t('workbench.cardAssetsHint'),
-    tone: 'pos' as const,
+    tone: carbonCoinTotal.value === null ? ('neu' as const) : ('pos' as const),
     icon: Coin,
     actionLabel: t('workbench.btnTrade'),
     actionTarget: '/enterprise/trading/market',
@@ -319,38 +333,48 @@ const workbenchCards = computed(() => [
  * 怀疑哪个是准的）。信誉分用真实 `creditScore` 与 `creditLevel` 渲染，
  * 等级为空时只显示分数，不编造「AAA」（T-16-05）。
  */
-const secondaryStats = computed(() => [
-  {
-    label: t('companyDashboard.cardCarbonQuota'),
-    value: formatNumber(currentData.value.summary.carbonQuotaTotal),
-    unit: 'tCO2e',
-    delta: t('companyDashboard.statQuotaHint'),
-    tone: 'neu' as const,
-    icon: DataAnalysis,
-  },
-  {
-    label: t('companyDashboard.cardCreditScore'),
-    value: currentData.value.summary.creditScore,
-    unit: t('companyDashboard.statUnitScore'),
-    delta: creditLevel.value
-      ? t('companyDashboard.statCreditLevel', { level: creditLevel.value })
-      : t('companyDashboard.statCreditHint'),
-    tone: currentData.value.summary.creditScore > 0 ? ('pos' as const) : ('neu' as const),
-    icon: TrendCharts,
-  },
-  {
-    label: t('companyDashboard.admissionStatus'),
-    value: admissionStatus.value
-      ? (admissionStatus.value.status === 1 ? t('certificateManage.active') : t('certificateManage.revoked'))
-      : t('certificateManage.notIssued'),
-    unit: '',
-    delta: admissionStatus.value?.certificateNo
-      ? t('companyDashboard.statAdmissionHint', { certNo: admissionStatus.value.certificateNo })
-      : t('companyDashboard.statAdmissionMissing'),
-    tone: admissionStatus.value?.status === 1 ? ('pos' as const) : ('neu' as const),
-    icon: Tickets,
-  },
-])
+const secondaryStats = computed(() => {
+  const score = currentData.value.summary.creditScore
+  const quota = currentData.value.summary.carbonQuotaTotal
+
+  return [
+    {
+      label: t('companyDashboard.cardCarbonQuota'),
+      value: quota === null ? NO_DATA : formatNumber(quota),
+      unit: 'tCO2e',
+      delta: t('companyDashboard.statQuotaHint'),
+      tone: 'neu' as const,
+      icon: DataAnalysis,
+    },
+    {
+      label: t('companyDashboard.cardCreditScore'),
+      value: score === null ? NO_DATA : score,
+      unit: t('companyDashboard.statUnitScore'),
+      delta: creditLevel.value
+        ? t('companyDashboard.statCreditLevel', { level: creditLevel.value })
+        : t('companyDashboard.statCreditHint'),
+      tone: score !== null && score > 0 ? ('pos' as const) : ('neu' as const),
+      icon: TrendCharts,
+    },
+    {
+      label: t('companyDashboard.admissionStatus'),
+      // 取数失败 → `—`；取数成功且无证书 → 「未签发」。两者不能混为一谈
+      value: admissionLoadFailed.value
+        ? NO_DATA
+        : admissionStatus.value
+          ? (admissionStatus.value.status === 1 ? t('certificateManage.active') : t('certificateManage.revoked'))
+          : t('certificateManage.notIssued'),
+      unit: '',
+      delta: admissionLoadFailed.value
+        ? t('companyDashboard.loadAdmissionFailed')
+        : admissionStatus.value?.certificateNo
+          ? t('companyDashboard.statAdmissionHint', { certNo: admissionStatus.value.certificateNo })
+          : t('companyDashboard.statAdmissionMissing'),
+      tone: admissionStatus.value?.status === 1 ? ('pos' as const) : ('neu' as const),
+      icon: Tickets,
+    },
+  ]
+})
 
 const percentFormatter = (params: { name: string; value: number }, sourceArr: number[]) => {
   const total = sourceArr.reduce((sum, value) => sum + value, 0) || 1
@@ -497,11 +521,11 @@ const renderCharts = async () => {
 const fetchCreditScore = async () => {
   try {
     const result = await getMyScore()
-    creditScore.value = Number(result?.score || 0)
+    creditScore.value = result && result.score != null ? Number(result.score) : null
     creditLevel.value = result?.level || ''
   } catch {
     ElMessage.error(t('companyDashboard.loadUserFailed'))
-    creditScore.value = 0
+    creditScore.value = null
     creditLevel.value = ''
   }
 }
@@ -524,18 +548,18 @@ const fetchTodoCount = async () => {
 const fetchQuotaSummary = async () => {
   try {
     const result: EnterpriseQuotaResponse = await getQuotaInfo()
-    quotaTotal.value = Number(result.totalQuota || 0)
+    quotaTotal.value = result ? Number(result.totalQuota ?? 0) : null
   } catch {
-    quotaTotal.value = 0
+    quotaTotal.value = null
   }
 }
 
 const fetchCarbonCoinSummary = async () => {
   try {
     const result = await getMyAccount()
-    carbonCoinTotal.value = Number(result?.balance || 0)
+    carbonCoinTotal.value = result && result.balance != null ? Number(result.balance) : null
   } catch {
-    carbonCoinTotal.value = 0
+    carbonCoinTotal.value = null
   }
 }
 
@@ -577,8 +601,10 @@ const fetchAdmissionStatus = async () => {
   try {
     const list = await getMyEnterpriseAdmission()
     admissionStatus.value = list[0] || null
+    admissionLoadFailed.value = false
   } catch {
     admissionStatus.value = null
+    admissionLoadFailed.value = true
   }
 }
 

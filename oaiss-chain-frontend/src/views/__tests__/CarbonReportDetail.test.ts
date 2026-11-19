@@ -289,7 +289,10 @@ describe('CarbonReportDetail.vue', () => {
   })
 
   it('用例 5 (空态处理): 当报告接口报错或不存在时展示 el-empty 空态及返回按钮', async () => {
-    vi.mocked(getReport).mockRejectedValueOnce(new Error('Report not found'))
+    // 4xx：服务器明确答复「没有 / 无权查看」
+    vi.mocked(getReport).mockRejectedValueOnce(Object.assign(new Error('Report not found'), {
+      response: { status: 400 },
+    }))
 
     const wrapper = mountDetail()
     await flush()
@@ -297,6 +300,19 @@ describe('CarbonReportDetail.vue', () => {
     expect(wrapper.find('.el-empty').exists()).toBe(true)
     expect(wrapper.text()).toContain('未找到该报告')
     expect(wrapper.text()).not.toContain('核算结果概览')
+
+    wrapper.unmount()
+  })
+
+  it('网络类失败不冒充「报告不存在」，而是提示加载失败', async () => {
+    vi.mocked(getReport).mockRejectedValueOnce(new Error('Network Error'))
+
+    const wrapper = mountDetail()
+    await flush()
+
+    expect(wrapper.find('.el-empty').exists()).toBe(true)
+    expect(wrapper.text()).toContain('报告加载失败')
+    expect(wrapper.text()).not.toContain('未找到该报告')
 
     wrapper.unmount()
   })

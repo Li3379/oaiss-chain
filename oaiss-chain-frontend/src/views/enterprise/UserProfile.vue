@@ -185,6 +185,11 @@ const onChangePassword = async () => {
 
 const admissionStatus = ref<EnterpriseAdmissionResponse | null>(null)
 const admissionLoading = ref(false)
+/**
+ * 准入证书取数失败标记：失败时不能显示「未签发」——
+ * 那会让企业以为管理员还没给自己签证书。
+ */
+const admissionLoadFailed = ref(false)
 const signatureLoading = ref(false)
 const signatureActionLoading = ref(false)
 const signatureLoaded = ref(false)
@@ -195,8 +200,10 @@ const fetchAdmissionStatus = async () => {
   try {
     const list = await getMyEnterpriseAdmission()
     admissionStatus.value = list[0] || null
+    admissionLoadFailed.value = false
   } catch {
     admissionStatus.value = null
+    admissionLoadFailed.value = true
   } finally {
     admissionLoading.value = false
   }
@@ -208,6 +215,7 @@ const admissionStatusType = computed(() => {
 })
 
 const admissionStatusText = computed(() => {
+  if (admissionLoadFailed.value) return t('userProfile.loadAdmissionFailed')
   if (!admissionStatus.value) return t('certificateManage.notIssued')
   return admissionStatus.value.status === 1 ? t('certificateManage.active') : t('certificateManage.revoked')
 })
@@ -251,9 +259,11 @@ const securityStats = computed(() => {
       label: t('certificateManage.certStatus'),
       value: admissionStatusText.value,
       unit: '',
-      delta: admissionStatus.value?.certificateNo
-        ? t('userProfile.statCertHint', { certNo: admissionStatus.value.certificateNo })
-        : t('userProfile.statCertMissingHint'),
+      delta: admissionLoadFailed.value
+        ? t('userProfile.loadAdmissionFailed')
+        : admissionStatus.value?.certificateNo
+          ? t('userProfile.statCertHint', { certNo: admissionStatus.value.certificateNo })
+          : t('userProfile.statCertMissingHint'),
       tone: certActive ? ('pos' as const) : (admissionStatus.value ? ('neg' as const) : ('neu' as const)),
       icon: Tickets,
     },

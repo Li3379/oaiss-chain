@@ -18,7 +18,6 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import com.oaiss.chain.annotation.AuditLog;
-import com.oaiss.chain.annotation.DataIsolation;
 
 /**
  * ==============================================================================
@@ -55,7 +54,6 @@ public class CarbonCoinController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "用户不存在")
     })
     @SecurityRequirement(name = "Bearer Authentication")
-    @DataIsolation
     public ApiResponse<CarbonCoinAccountResponse> getAccount(
             @Parameter(description = "用户ID（不传则获取当前用户）", example = "1")
             @RequestParam(required = false) Long userId,
@@ -134,7 +132,6 @@ public class CarbonCoinController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "未授权访问")
     })
     @SecurityRequirement(name = "Bearer Authentication")
-    @DataIsolation
     public ApiResponse<Page<CarbonCoinTransaction>> getTransactions(
             @Parameter(description = "用户ID（不传则查询当前用户）", example = "1") @RequestParam(required = false) Long userId,
             @Parameter(description = "交易类型：1-充值, 2-购买配额, 3-出售配额, 4-历史转账遗留值（转账功能已下线）", example = "1") @RequestParam(required = false) Integer txType,

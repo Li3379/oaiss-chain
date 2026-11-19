@@ -30,8 +30,17 @@ import DataPanel from '../../components/pen/DataPanel.vue'
 
 const { t } = useI18n()
 
+/** 数值缺省占位：与「0」严格区分——0 是合法余额，`—` 是「没取到」 */
+const NO_DATA = '—'
+
 const accountData = ref<CarbonCoinAccountResponse | null>(null)
 const accountLoading = ref(false)
+/**
+ * 账户是否取数失败。`accountData === null` 有两种含义：加载中/失败（不知道）
+ * 与 响应确实为空。后端 getOrCreateAccount 会自动建户，所以成功响应必非空——
+ * 也就是说「没数据」只可能是失败了，不能渲染成「0 余额 / 未激活 / 去赚取」。
+ */
+const accountLoadFailed = ref(false)
 
 const transactionData = ref<CarbonCoinTransaction[]>([])
 const transactionLoading = ref(false)
@@ -44,8 +53,10 @@ const loadAccount = async () => {
     accountLoading.value = true
     const result = await getMyAccount()
     accountData.value = result
+    accountLoadFailed.value = false
   } catch (error) {
     ElMessage.error(t('carbonCoin.loadAccountFailed'))
+    accountLoadFailed.value = true
   } finally {
     accountLoading.value = false
   }
@@ -161,15 +172,15 @@ onMounted(() => {
   loadTransactions()
 })
 
-/** 首屏统计条：全部取自已加载的账户数据，不新增接口请求 */
+/** 首屏统计条：全部取自已加载的账户数据，不新增接口请求；未取到一律渲染 `—` */
 const accountStats = computed(() => {
   const acc = accountData.value
-  const statusText = getAccountStatusText(acc?.status)
+  const statusText = acc ? getAccountStatusText(acc.status) : NO_DATA
 
   return [
     {
       label: t('carbonCoin.balance'),
-      value: Number((acc?.balance || 0).toFixed(2)),
+      value: acc ? Number((acc.balance || 0).toFixed(2)) : NO_DATA,
       unit: t('carbonCoin.unit'),
       delta: t('carbonCoin.statBalanceHint'),
       tone: 'neu' as const,
@@ -180,14 +191,14 @@ const accountStats = computed(() => {
       value: statusText,
       unit: '',
       delta: t('carbonCoin.statStatusHint'),
-      tone: acc?.status === 1 ? ('pos' as const) : ('neg' as const),
+      tone: acc?.status === 1 ? ('pos' as const) : acc ? ('neg' as const) : ('neu' as const),
       icon: CircleCheck,
     },
     {
       // 2026-11-03：充值端点已下线，「累计充值」永远停在历史值，
       // 换成本轮新增的「累计发放」——它才是碳币模型的真实来源指标。
       label: t('carbonCoin.totalIssued'),
-      value: Number((acc?.totalIssued || 0).toFixed(2)),
+      value: acc ? Number((acc.totalIssued || 0).toFixed(2)) : NO_DATA,
       unit: t('carbonCoin.unit'),
       delta: t('carbonCoin.statIssuedHint'),
       tone: 'pos' as const,
@@ -195,7 +206,7 @@ const accountStats = computed(() => {
     },
     {
       label: t('carbonCoin.totalConsume'),
-      value: Number((acc?.totalSpent || 0).toFixed(2)),
+      value: acc ? Number((acc.totalSpent || 0).toFixed(2)) : NO_DATA,
       unit: t('carbonCoin.unit'),
       delta: t('carbonCoin.statConsumeHint'),
       tone: 'neu' as const,
@@ -233,8 +244,9 @@ const accountStats = computed(() => {
       </div>
     </div>
 
+    <!-- 只在「确实没有账户数据」时引导去赚取；加载失败时不能给出这个业务结论 -->
     <EmptyHint
-      v-if="!accountData && !accountLoading"
+      v-if="!accountData && !accountLoading && !accountLoadFailed"
       :description="t('nextSteps.emptyCoinTip')"
       :action-text="t('nextSteps.emptyCoinAction')"
       to="/enterprise/trading/market"

@@ -62,6 +62,10 @@ class AdminControllerTest {
     private com.oaiss.chain.repository.AccountPermissionListRepository permissionRepository;
 
     @MockBean
+    private com.oaiss.chain.repository.OperationLogRepository operationLogRepository;
+
+
+    @MockBean
     private com.oaiss.chain.service.EnterpriseQualificationService enterpriseQualificationService;
 
     @MockBean

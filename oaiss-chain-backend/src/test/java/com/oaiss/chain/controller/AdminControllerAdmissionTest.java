@@ -50,6 +50,10 @@ class AdminControllerAdmissionTest {
     private AccountPermissionListRepository permissionRepository;
 
     @MockBean
+    private com.oaiss.chain.repository.OperationLogRepository operationLogRepository;
+
+
+    @MockBean
     private JwtTokenProvider jwtTokenProvider;
 
     @MockBean

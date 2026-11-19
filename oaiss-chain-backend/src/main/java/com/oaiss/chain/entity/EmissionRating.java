@@ -66,12 +66,6 @@ public class EmissionRating extends BaseEntity {
     private Integer percentileRank;
 
     /**
-     * 减排比例（较上一年，百分比）
-     */
-    @Column(name = "reduction_ratio", precision = 5, scale = 2)
-    private BigDecimal reductionRatio;
-
-    /**
      * 评级机构/审核员ID
      */
     @Column(name = "rated_by")

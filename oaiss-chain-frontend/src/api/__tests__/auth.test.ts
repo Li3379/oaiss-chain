@@ -25,11 +25,6 @@ describe('Auth API', () => {
     expect(mod.logout).toBeDefined()
   })
 
-  it('checkIp endpoint should be defined', async () => {
-    const mod = await import('../../api/auth')
-    expect(mod.checkIp).toBeDefined()
-  })
-
   it('getCurrentUser endpoint should be defined', async () => {
     const mod = await import('../../api/auth')
     expect(mod.getCurrentUser).toBeDefined()

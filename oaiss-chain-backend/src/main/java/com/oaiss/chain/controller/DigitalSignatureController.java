@@ -1,6 +1,5 @@
 package com.oaiss.chain.controller;
 
-import com.oaiss.chain.annotation.DataIsolation;
 import com.oaiss.chain.annotation.AuditLog;
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.RsaKeyPairResponse;
@@ -188,7 +187,6 @@ public class DigitalSignatureController {
         )
     })
     @PreAuthorize("hasRole('ENTERPRISE')")
-    @DataIsolation
     public ApiResponse<SignatureResult> signReport(
             @Parameter(description = "报告数据（JSON字符串）", required = true)
             @RequestBody String reportData,

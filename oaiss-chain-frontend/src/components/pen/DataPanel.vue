@@ -7,6 +7,7 @@
  * 设计源规格：height 44、padding [0,16]、上下发丝线、标题与元信息 gap 9。
  */
 import { useSlots, type Component } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 defineProps<{
   /** 面板标题（已 i18n 化） */
@@ -17,7 +18,24 @@ defineProps<{
   icon?: Component
   /** 去掉面板头（纯内容容器场景） */
   bare?: boolean
+  /**
+   * 列表加载失败：面板顶部渲染失败占位（说明 + 原地重试）。
+   *
+   * 为什么必须占位而不是只弹 toast：toast 几秒后消失，表格只剩 Element Plus
+   * 自带的「暂无数据」，用户会误以为真的没有数据。占位把「加载失败」留在
+   * 页面上，并明确「暂无数据 ≠ 没有数据」。默认文案走 common.loadFailed /
+   * common.loadFailedHint，页面可用 errorTitle / errorHint 覆盖。
+   */
+  error?: boolean
+  /** 覆盖默认的失败标题 */
+  errorTitle?: string
+  /** 覆盖默认的失败说明 */
+  errorHint?: string
 }>()
+
+const emit = defineEmits<{ retry: [] }>()
+
+const { t } = useI18n()
 
 const slots = useSlots()
 </script>
@@ -39,6 +57,24 @@ const slots = useSlots()
     </header>
 
     <div class="pen-panel__body">
+      <!-- 不要给 el-alert 传 #default 插槽：它会取代 description 的渲染位置，
+           整句说明（暂无数据 ≠ 没有数据）会消失。刷新按钮因此放进 #title。 -->
+      <el-alert
+        v-if="error"
+        type="error"
+        :closable="false"
+        show-icon
+        class="pen-panel__error"
+        :title="errorTitle || t('common.loadFailed')"
+        :description="errorHint || t('common.loadFailedHint')"
+      >
+        <template #title>
+          <span class="pen-panel__error-title">
+            {{ errorTitle || t('common.loadFailed') }}
+            <el-button size="small" @click="emit('retry')">{{ t('common.refresh') }}</el-button>
+          </span>
+        </template>
+      </el-alert>
       <slot />
     </div>
 
@@ -103,6 +139,16 @@ const slots = useSlots()
 
 .pen-panel__body {
   min-width: 0;
+}
+
+.pen-panel__error {
+  margin: var(--space-3) var(--space-4) 0;
+}
+
+.pen-panel__error-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .pen-panel__foot {

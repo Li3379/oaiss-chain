@@ -68,8 +68,6 @@ class ThirdPartyControllerTest {
         testOrg = ThirdPartyOrg.builder()
                 .userId(4L)
                 .orgName("测试监管机构")
-                .orgCode("TP-001")
-                .orgType(1)
                 .contactPerson("张三")
                 .contactPhone("13800138000")
                 .accessLevel(1)
@@ -100,8 +98,7 @@ class ThirdPartyControllerTest {
         mockMvc.perform(get("/third-party/org-info"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.orgName").value("测试监管机构"))
-                .andExpect(jsonPath("$.data.orgCode").value("TP-001"));
+                .andExpect(jsonPath("$.data.orgName").value("测试监管机构"));
 
         verify(thirdPartyService, times(1)).getCurrentOrg(any(JwtUserDetails.class));
     }

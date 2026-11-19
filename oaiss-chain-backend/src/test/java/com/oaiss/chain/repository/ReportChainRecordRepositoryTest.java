@@ -50,7 +50,6 @@ class ReportChainRecordRepositoryTest {
                 .entityType(entityType)
                 .entityId(entityId)
                 .txHash(txHash)
-                .blockNumber(blockNumber)
                 .chainMark(chainMark)
                 .chainMarkReason("test fixture")
                 .markedAt(now)
@@ -77,7 +76,7 @@ class ReportChainRecordRepositoryTest {
         assertThat(found).isPresent();
         ReportChainRecord read = found.get();
         assertThat(read.getTxHash()).isEqualTo("0xabc123");
-        assertThat(read.getBlockNumber()).isEqualTo(880001L);
+        // blockNumber 已随 2026-11-19 死重切除移除（全仓零读写）
         assertThat(read.getChainMark()).isEqualTo("CONFIRMED");
         assertThat(read.getMarkedBy()).isEqualTo(42L);
     }

@@ -27,7 +27,6 @@ public class MetricsService {
     private final ConcurrentHashMap<String, Counter> counters = new ConcurrentHashMap<>();
     
     // 业务指标
-    private final AtomicLong activeUsers = new AtomicLong(0);
     private final AtomicLong pendingCarbonCredit = new AtomicLong(0);
     private final AtomicLong pendingTrade = new AtomicLong(0);
     /**
@@ -59,12 +58,6 @@ public class MetricsService {
                         + "(insufficient data + chain unreachable) over checkedGlobal")
                 .tag("type", "chain")
                 .register(meterRegistry);
-        // 活跃用户数
-        Gauge.builder("oaiss.active.users", activeUsers, AtomicLong::get)
-                .description("Current number of active users")
-                .tag("type", "business")
-                .register(meterRegistry);
-        
         // 待审核碳信用数量
         Gauge.builder("oaiss.carbon.pending", pendingCarbonCredit, AtomicLong::get)
                 .description("Number of pending carbon credits for review")
@@ -191,24 +184,6 @@ public class MetricsService {
         reconciliationInconclusiveRatio.set((long) Math.round(ratio * 10000));
         log.debug("Reconciliation metric recorded: inconclusive={}, checkedGlobal={}, ratio={}",
                 inconclusive, checkedGlobal, ratio);
-    }
-
-    public void updateActiveUsers(long count) {
-        activeUsers.set(count);
-    }
-
-    /**
-     * 增加活跃用户
-     */
-    public void incrementActiveUsers() {
-        activeUsers.incrementAndGet();
-    }
-
-    /**
-     * 减少活跃用户
-     */
-    public void decrementActiveUsers() {
-        activeUsers.decrementAndGet();
     }
 
     /**
