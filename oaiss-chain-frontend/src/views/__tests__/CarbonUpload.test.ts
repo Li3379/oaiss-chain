@@ -508,13 +508,16 @@ describe('CarbonUpload.vue（列表与送审编排）', () => {
   })
 
   /**
-   * 判据 5 的可执行回归锚（15-04 Task 3）。
+   * 判据 5 的可执行回归锚（15-04 Task 3，Phase 20 / D-20-05 改写）。
    *
-   * 四条填报路径已收敛为：折叠表单（主）/ 模板导入 / 裸 JSON（高级）。
-   * 三列估算器整体删除后，这条测试防止它被「重新加回来」——
-   * 一旦有人恢复 radio 或三列区块，这里立刻变红。
+   * 填报路径只剩折叠表单（主）。三列估算器与 25 参入口整体删除后，
+   * 这条测试防止它们被「重新加回来」——一旦有人恢复 radio、三列区块、
+   * JSON 文本区或模板导出/导入入口，这里立刻变红。
+   *
+   * 方向说明：模板导出/导入与裸 JSON 入口已按 D-20-05 移除，本条断言它们不复活
+   * （断言 `toBe(false)` 而不是删掉用例——删断言等于删掉防线）。
    */
-  it('填报路径收敛：无「按项目填写」、无三列估算、模板导出/导入仍在', async () => {
+  it('填报路径收敛：无「按项目填写」、无三列估算、25 参入口不再可见', async () => {
     const wrapper = mountComponent()
     await flushPromises()
 
@@ -529,11 +532,14 @@ describe('CarbonUpload.vue（列表与送审编排）', () => {
     // 2. 三列估算容器不存在
     expect(wrapper.find('[data-testid="structured-emission"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="structured-total"]').exists()).toBe(false)
-    // 3. 顶部模板导出/导入按钮仍是唯一批量入口
-    expect(wrapper.find('[data-testid="template-export"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="template-import"]').exists()).toBe(true)
-    // 4. JSON 文本区是高级组内唯一直接编辑入口
-    expect(wrapper.find('[data-testid="create-emission"]').exists()).toBe(true)
+    // 3. 模板导出/导入入口已按 D-20-05 移除，不得复活
+    expect(wrapper.find('[data-testid="template-export"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="template-import"]').exists()).toBe(false)
+    // 4. 裸 JSON 文本区同样已移除
+    expect(wrapper.find('[data-testid="create-emission"]').exists()).toBe(false)
+    // 5. 正向上场：唯一排放录入面是两个数字
+    expect(wrapper.find('[data-testid="two-number-scope1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="two-number-scope2"]').exists()).toBe(true)
 
     wrapper.unmount()
     localStorage.clear()

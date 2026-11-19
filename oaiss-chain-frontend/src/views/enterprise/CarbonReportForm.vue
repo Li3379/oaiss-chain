@@ -7,76 +7,42 @@
  *              弹窗内的一切表单逻辑收拢到这里，后续分层 UI 才有唯一落点。
  * 【访问权限】：ROLE_ENTERPRISE（由宿主页面与后端 @PreAuthorize 双重把关）
  * 【职责边界】：
- *   1. 填报表单（核算周期、标题、报告类型、排放数据）
- *   2. 六层参数折叠结构（Phase 15 / D-15-03 / 判据 1）
- *   3. 本期实测层 → emissionData 的唯一接线点（`config/reportPayload.ts`）
- *   4. 模板导出 / 导入与导入预览弹窗、导入确认（立刻建草稿）
+ *   1. 填报表单（报告标题、报告类型、核算周期、本期两数）
+ *   2. 三个折叠项（Phase 20 / D-20-05：本期两数 / 企业档案 / 配额参数）
+ *   3. 本期两数 → emissionData 的唯一接线点（`config/reportPayload.ts`）
+ *   4. 类别缺失横幅与核算口径只读行（D-20-00 / D-20-01）
  *   5. 附件上传与 SHA-256 存证指纹
  *   6. 创建 / 更新两条提交分支
  * 【不负责】：列表、筛选、分页、统计、批量送审、删除、详情跳转、AI 分析
  * 【对外契约】：props = visible / mode / reportId / initial；events = update:visible / saved
  * ==============================================================================
  *
- * ## 八组折叠（15-05 在 derived 之后插入 `exact`）
+ * ## 三个折叠项（Phase 20 / D-20-05：25 参入口整层不渲染，不是折叠）
  *
- *   measured（本期实测，默认展开）→ enterpriseProfile（企业档案，只读）
- *   → carriedOver（沿用上期）→ systemPreset（系统预置，只读）
- *   → derived（专业推导，只读）→ exact（精确核算，国标公式辅助）
- *   → quotaOptional（配额参数，可选）→ json（高级）
+ *   measured（本期两数，默认展开）→ enterpriseProfile（企业档案，只读）
+ *   → quotaOptional（配额参数，可选）
  *
- * 顺序不是随意的：`measured` 排第一是因为它是用户唯一必须动手的一层；
- * `enterpriseProfile` 必须紧随其后，它是「我是谁」的上下文，属于只读参考
- * （REQ-P-01 / REQ-P-02 的三年基准值表就在这里，删掉即回归）；
- * 两个只读层（systemPreset / derived）排在输入层之后，避免抢走注意力；
- * `exact` 排在 `derived` 之后、`quotaOptional` 之前：它是「想用国标公式精算」时的
- * 可选深水区，不是主路径；`quotaOptional` 倒数第二（D-15-09：不填也能存草稿）；`json` 最后。
+ * `carriedOver` / `systemPreset` / `derived` / `exact` / `json` 五层**整层不再渲染**：
+ * 「折叠收起」在视觉上仍是「存在但被藏起来」，用户展开就能看到 25 参，
+ * 没达到「两数表单」的目的。`CarbonExactCalc.vue` / `DerivationChain.vue` /
+ * `carbonFormula.ts` 保留不删：门禁统计组件数与端点引用，删除会让计数变红；
+ * Phase 21 的导出/下游可能复用其国标公式实现。挂载点已于 Phase 20 移除。
  */
 import { reactive, ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Lock, Paperclip } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
-import {
-  createReport,
-  updateReport,
-  getPriorPeriodParams,
-  getIndustryBenchmarks,
-} from '../../api/carbon'
-import { downloadTemplate, importTemplate } from '../../api/carbonTemplate'
+import { createReport, updateReport, getIndustryBenchmarks } from '../../api/carbon'
 import { getEnterpriseInfo } from '../../api/enterprise'
 import { uploadFile } from '../../api/file'
-import type {
-  CarbonReportResponse,
-  IndustryBenchmarkResponse,
-  PriorPeriodParamsResponse,
-} from '../../types'
-import type { TemplatePreviewResponse, TemplateSuggestedMeta, TemplateType } from '../../types/carbonTemplate'
-import { formatAttachmentSize, formatDateTime, formatNumber } from '../../utils/format'
+import type { CarbonReportResponse, IndustryBenchmarkResponse } from '../../types'
+import { formatAttachmentSize, formatNumber } from '../../utils/format'
 import EmissionComposition from '../../components/EmissionComposition.vue'
-import EmissionDataPanel from '../../components/EmissionDataPanel.vue'
-import CarbonExactCalc from '../../components/CarbonExactCalc.vue'
 import TermTip from '../../components/TermTip.vue'
 import ParameterSourceTag from '../../components/ParameterSourceTag.vue'
-import DerivationChain from '../../components/DerivationChain.vue'
-import type { FuelDocParams } from '../../config/fuelDocParams'
-import {
-  PARAM_LAYER,
-  PARAM_LAYER_ORDER,
-  SYSTEM_PRESETS,
-  systemPresetValue,
-  type ParamLayer,
-  type SystemPresetKey,
-} from '../../config/systemPresets'
-import {
-  buildEmissionData,
-  FUEL_PREFIXES,
-  type FuelPrefix,
-  type MeasuredInputs,
-} from '../../config/reportPayload'
-import {
-  METHOD_CODE,
-  isUnlabeledMethod,
-  methodLabel,
-} from '../../config/reportMethod'
+import { PARAM_LAYER, systemPresetValue, type ParamLayer } from '../../config/systemPresets'
+import { buildTwoNumberEmissionData } from '../../config/reportPayload'
+import { METHOD_CODE, isUnlabeledMethod, methodLabel } from '../../config/reportMethod'
 
 const props = withDefaults(
   defineProps<{
@@ -130,55 +96,54 @@ const formModel = reactive({
   unitType: '' as string,
 })
 
-/* ==================== 八层折叠结构（D-15-01 / D-15-02 / D-15-03 / D-15-13） ==================== */
-
-/** 折叠组名：六个参数层 + 「精确核算」+ 一个无徽标的「高级 JSON」 */
-type CollapseGroup = ParamLayer | 'exact' | 'json'
+/* ==================== 三个折叠项（D-20-05） ==================== */
 
 /**
- * 本计划的 8 个折叠项。
+ * 本表单只剩 3 个折叠项，全部是 `PARAM_LAYER` 成员。
  *
- * `exact` 不是 `PARAM_LAYER` 的成员：它不是一个「参数层」（参数层讲的是
- * 「这个数谁提供」），而是一个**可选的计算工具组**。放进 `PARAM_LAYER`
- * 会让 `ParameterSourceTag` 的六层徽标语义多出一层无意义的分类。
- *
- * 序列：measured → enterpriseProfile → carriedOver → systemPreset → derived
- *       → exact → quotaOptional → json
+ * 数量本身就是「减法生效」的可执行证据：8 → 3，且每一层都对应一个真实的
+ * 信息责任（本期两数 / 我是谁 / 配额依据），没有第四个位置留给 25 参工具。
  */
-const COLLAPSE_GROUPS: CollapseGroup[] = [
+const COLLAPSE_GROUPS: ParamLayer[] = [
   PARAM_LAYER.measured,
   PARAM_LAYER.enterpriseProfile,
-  PARAM_LAYER.carriedOver,
-  PARAM_LAYER.systemPreset,
-  PARAM_LAYER.derived,
-  'exact',
   PARAM_LAYER.quotaOptional,
-  'json',
 ]
 
-/**
- * 当前展开的组。默认只展开「本期实测」（D-15-02）：
- * 打开表单时用户的第一件事是填本期数，不该先看到八个组的目录。
- *
- * `exact` **不得**默认展开：它会把 30 多个专业参数一次性摊在用户面前，
- * 而主路径是「本期实测 + 系统预置」。
- */
-const activeGroups = ref<CollapseGroup[]>([PARAM_LAYER.measured])
+/** 当前展开的组。默认只展开「本期两数」（D-15-02 的默认展开态刻意保持不变） */
+const activeGroups = ref<ParamLayer[]>([PARAM_LAYER.measured])
 
-/** 有层徽标的组（`exact` 是工具组、`json` 是「高级」入口，都不是参数层，故无徽标） */
-const badgedGroups = computed(() =>
-  COLLAPSE_GROUPS.filter((g): g is ParamLayer => g !== 'json' && g !== 'exact'),
-)
+/** 有层徽标的组：三个折叠项都是参数层，故与 COLLAPSE_GROUPS 等长 */
+const badgedGroups = computed<ParamLayer[]>(() => [...COLLAPSE_GROUPS])
 
-/** 组标题文案：参数层走 `paramLayer.*`，exact / json 各走自己的键 */
-const groupTitle = (group: CollapseGroup): string =>
-  group === 'exact' ? t('paramLayer.exact') : t(`paramLayer.${group}`)
+/** 组标题文案：全部走 `paramLayer.*`（exact / json 两个非参数层已不存在） */
+const groupTitle = (group: ParamLayer): string => t(`paramLayer.${group}`)
 
 /* ==================== 企业档案（只读层，REQ-P-01 / REQ-P-02） ==================== */
 
 const enterpriseProfile = ref<{ enterpriseName: string; industry: string } | null>(null)
 const enterpriseProfileLoading = ref(false)
 const enterpriseProfileUnavailable = ref(false)
+
+/**
+ * 企业类别（D-20-00 / D-20-01）。
+ *
+ * 本计划（20-02 Task 1）先落「未知即 null」的占位：数据的真实来源
+ * （企业档案响应里的 `enterpriseCategory` 字段，经签发准入证书时写入）由同一计划的
+ * Task 3 接入档案响应；此处不提前猜测字段，避免半成品数据通路。
+ */
+const enterpriseCategory = computed<string | null>(() => null)
+
+/** 类别缺失 = 档案可用但类别未标注。档案接口失败时不渲染横幅（避免两条矛盾提示） */
+const enterpriseCategoryMissing = computed(
+  () => !enterpriseProfileUnavailable.value && !enterpriseCategory.value,
+)
+
+/**
+ * 横幅文案。Task 3 会把它替换成按 `industry` 是否含「制造」分叉的双语义版本
+ * （D-20-00：制造业「不适用」/ 未分类「待补全」，同一降级路径、仅文案不同）。
+ */
+const categoryMissingText = computed(() => t('twoNumber.categoryMissingUnclassified'))
 
 /** 基准值三年 × 四类机组（REQ-P-02）；接口失败时只影响本组，不阻塞表单 */
 const benchmarks = ref<IndustryBenchmarkResponse[]>([])
@@ -191,9 +156,9 @@ const BENCHMARK_UNIT_TYPES = ['I', 'II', 'III', 'IV'] as const
  *
  * 已选机组类型时只给该机型一行——其余三个机型的数值与该企业无关，铺满四行
  * 只会把用户真正要看的那一行埋在噪音里。未选时返回空数组，由界面提示
- * 「先选机组类型」，而不是默认铺四行（曾经的表现是无条件全量渲染）。
+ * 「先选机组类型」，而不是默认铺四行。
  *
- * 缺失格为 null，由界面渲染「该年度基准值未录入」——这是数据缺失，
+ * 缺失格为 null，由界面渲染「该年度强度值未录入」——这是数据缺失，
  * 与「机型未选」是两回事，不合并。
  */
 const benchmarkRows = computed(() => {
@@ -262,316 +227,115 @@ async function fetchBenchmarks() {
   }
 }
 
-/* ==================== 精确核算组（15-05 / D-15-13 第二步「再并」） ==================== */
+/* ==================== 本期两数（measured 层，判据 1 / 判据 2） ==================== */
 
 /**
- * 精确核算组算出的总量摘要（组标题右侧的「已算得 N tCO2e」）。
+ * 范围一：化石燃料燃烧排放量 (tCO₂e)。
  *
- * 只存父级从 `apply` 事件收到的 `totalEmission`——**不在表单里再算一次**。
- * 两套计算必然会在浮点尾数上分裂，而审核员复算的是后端那份。
+ * 企业从《核查报告》抄一个数，不再逐煤种录消耗量/碳含量/发热量——
+ * 那些是核查机构的取证工作，不是企业填报的输入（D-20-04）。
  */
-const exactSummary = ref<{ total: number; tab: 'powerGeneration' | 'powerGrid' } | null>(null)
+const fossilEmission = ref<number | null>(null)
+
+/** 净购入电量 (MWh)——来自电费结算单，与核查报告不是同一张凭证 */
+const scope2Emission = ref<number | null>(null)
 
 /**
- * 传给 `CarbonExactCalc` 的化验单值（五个煤种）。
+ * 编辑态守卫：用户动过任一数字后才允许覆盖存量载荷。
  *
- * 由实测层组装成 `FuelDocParams`：碳含量 / 发热量已在实测层填过时带过去，
- * 让「精确核算」组的输入与实测层不出现两份不同数字。
- * 消耗量 `fc` 也一并带——同一报告期的燃料消耗量是同一个数。
+ * ROADMAP 明令「本阶段不得引入改一次即清空」——打开编辑弹窗时若两数为空，
+ * 存量 `emissionData`（可能是 25 参形状的历史报告）必须原样保留到用户真的改数为止。
  */
-const exactInitialFuel = computed(() => {
-  const build = (prefix: FuelPrefix): FuelDocParams => ({
-    fc: measuredFuels[prefix].fc,
-    carbonPercent: measuredFuels[prefix].carbonPercent,
-    ncvMeasured: measuredFuels[prefix].ncv,
-    ashOf: null,
-    ccManual: null,
-    ofManual: null,
+const twoNumberTouched = ref(false)
+
+/** 电网因子唯一数字源（D-19-04）：经 systemPresetValue 取，不在标记里写字面量 */
+const gridFactor = computed(() => systemPresetValue('gridEmissionFactor'))
+
+/** 净购入电力的估算排放量：电量 × 因子，4 位小数；任一无效即为 null（不编造 0） */
+const scope2Computed = computed<number | null>(() => {
+  const quantity = scope2Emission.value
+  const factor = gridFactor.value
+  if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity <= 0) return null
+  if (typeof factor !== 'number' || !Number.isFinite(factor)) return null
+  return Number((quantity * factor).toFixed(4))
+})
+
+/**
+ * 同屏算式（判据 2 的硬要求）。
+ *
+ * 电量为空时显示「待填写」而不是 `= 0`：0 会被读成「本期无间接排放」，
+ * 那是替企业申报。因子取不到时同样不编造数字。
+ */
+const scope2Formula = computed<string>(() => {
+  const factor = gridFactor.value
+  if (typeof factor !== 'number' || !Number.isFinite(factor)) {
+    return t('twoNumber.factorUnavailable')
+  }
+  if (scope2Computed.value === null) {
+    return t('twoNumber.formulaPending', { factor })
+  }
+  return t('twoNumber.formula', {
+    factor,
+    scope2: formatNumber(scope2Computed.value, '-', 2),
   })
-  return Object.fromEntries(
-    FUEL_PREFIXES.map((prefix) => [prefix, build(prefix)]),
-  ) as Record<FuelPrefix, FuelDocParams>
 })
-
-/** 企业档案里的企业名（精确核算组件用它预填；为空时组件自行两级回退） */
-const exactEnterpriseName = computed(() => enterpriseProfile.value?.enterpriseName ?? '')
 
 /**
- * 接收精确核算组写回的载荷。
+ * 提交载荷（唯一构造器）。
  *
- * 三条约束（本任务最容易做错的地方）：
- *   1. `formModel.emissionData` **逐字**等于组件给的字符串——不重新序列化、
- *      不补 `nationalStandardInputs`。后端 `EmissionDataValidator` 认的就是这段文本。
- *   2. 口径写 `STANDARD_FORM`：精确核算走的就是国标参数法，与主路径同一口径标识。
- *   3. 不碰 `outputQuantity`：计算器没有发电量，凭排放量反推配额会造假（D-15-09）。
+ * 构造器在 `fossilEmission <= 0` 时返回空串——
+ * 提交前必须拦成行内错误（见 `onSubmitForm`），不得把空串 POST 出去（T-20-05）。
+ *
+ * `dataSource` 在本计划显式传 null：声明块的接线与真实取值由 20-03 交付，
+ * 现在塞半成品只会让 20-03 的 diff 含糊。
  */
-function onExactApply(payload: {
-  emissionData: string
-  totalEmission: number
-  tab: 'powerGeneration' | 'powerGrid'
-}) {
-  formModel.emissionData = payload.emissionData
-  formModel.calculationMethod = METHOD_CODE.STANDARD_FORM
-  exactSummary.value = { total: payload.totalEmission, tab: payload.tab }
-  // 组件算出的载荷是权威内容：实测层后续变化不得静默覆盖它
-  jsonManuallyEdited.value = true
-  ElMessage.success(t('paramLayer.exactApplied', { total: formatNumber(payload.totalEmission) }))
-}
-
-/* ==================== 本期实测层（唯一必须本期填写的层） ==================== */
-
-/** 煤种小节的状态：未选择 / 本期有消耗 / 本期无消耗（D-15-05） */
-type FuelState = 'on' | 'off' | null
-
-interface MeasuredFuel {
-  state: FuelState
-  fc: number | null
-  carbonPercent: number | null
-  ncv: number | null
-}
-
-const emptyMeasuredFuel = (): MeasuredFuel => ({
-  state: null,
-  fc: null,
-  carbonPercent: null,
-  ncv: null,
-})
-
-/** 五个煤种的实测输入（默认全部未选择，不预填任何消耗量——D-15-04） */
-const measuredFuels = reactive<Record<FuelPrefix, MeasuredFuel>>(
-  Object.fromEntries(FUEL_PREFIXES.map((p) => [p, emptyMeasuredFuel()])) as Record<
-    FuelPrefix,
-    MeasuredFuel
-  >,
-)
-
-/** 界面上展开的煤种小节。默认只显示原煤，保证单煤种企业可见项最少 */
-const activeFuelPrefixes = ref<FuelPrefix[]>(['rawCoal'])
-
-/** 净购入电量与（可覆盖的）电网因子 */
-const purchasedElectricity = ref<number | null>(null)
-const electricityEmissionFactorOverride = ref<number | null>(null)
-
-/** 煤种标签的静态 i18n 键（静态键才能被 i18n-verify 反向校验） */
-const FUEL_LABEL_KEYS: Record<FuelPrefix, string> = {
-  rawCoal: 'priorSource.fuelRawCoal',
-  cleanedCoal: 'priorSource.fuelCleanedCoal',
-  otherWashedCoal: 'priorSource.fuelOtherWashedCoal',
-  briquette: 'priorSource.fuelBriquette',
-  otherCoal: 'priorSource.fuelOtherCoal',
-}
-
-const fuelLabel = (prefix: FuelPrefix) => t(FUEL_LABEL_KEYS[prefix])
-
-/** 添加一个尚未展开的煤种小节 */
-function addFuelSection() {
-  const next = FUEL_PREFIXES.find((p) => !activeFuelPrefixes.value.includes(p))
-  if (next) activeFuelPrefixes.value = [...activeFuelPrefixes.value, next]
-}
-
-/** 移除煤种小节并清空其值（移除即「本期不计」，不能留下残留值） */
-function removeFuelSection(prefix: FuelPrefix) {
-  if (prefix === 'rawCoal') return // 原煤小节始终保留，避免表单变成空的
-  activeFuelPrefixes.value = activeFuelPrefixes.value.filter((p) => p !== prefix)
-  Object.assign(measuredFuels[prefix], emptyMeasuredFuel())
-}
-
-/** 有任意实测值的煤种（用于专业推导层渲染与载荷构造） */
-const measuredFuelPrefixesWithValues = computed<FuelPrefix[]>(() =>
-  activeFuelPrefixes.value.filter((p) => {
-    const f = measuredFuels[p]
-    return f.fc !== null || f.carbonPercent !== null || f.ncv !== null
+const twoNumberEmissionData = computed<string>(() =>
+  buildTwoNumberEmissionData({
+    fossilEmission: fossilEmission.value,
+    purchasedElectricity: scope2Emission.value,
+    electricityEmissionFactor: gridFactor.value,
+    dataSource: null,
   }),
 )
 
-/** 把实测层状态整理成 `buildEmissionData` 的入参 */
-function currentMeasuredInputs(): MeasuredInputs {
-  const inputs: Record<string, number | null> = {}
-  for (const prefix of FUEL_PREFIXES) {
-    const fuel = measuredFuels[prefix]
-    inputs[`${prefix}Fc`] = fuel.state === 'off' ? 0 : fuel.fc
-    inputs[`${prefix}Ncv`] = fuel.ncv
-    inputs[`${prefix}CarbonPercent`] = fuel.carbonPercent
-    // 碳氧化率只在用户明确「改为本期实测」时才带实测值，否则由国标表 1 回落
-    inputs[`${prefix}AshOf`] =
-      presetOverrides.coalOxidationRate ? presetOverrideValues.coalOxidationRate : null
-  }
-  inputs.purchasedElectricity = purchasedElectricity.value
-  inputs.electricityEmissionFactor = presetOverrides.gridEmissionFactor
-    ? presetOverrideValues.gridEmissionFactor
-    : (electricityEmissionFactorOverride.value ?? systemPresetValue('gridEmissionFactor') ?? null)
-  return inputs as MeasuredInputs
-}
-
 /**
- * 校验煤种二态选择：每个展开的煤种小节都必须明确「本期有/无消耗」（D-15-05）。
+ * 两数 → `formModel.emissionData` 的唯一写入点。
  *
- * 「未选择」必须阻断——它和「无消耗」在语义上完全不同：前者是漏填，
- * 后者是如实申报零消耗。混为一谈会让漏填伪装成零排放。
- */
-function validateFuelStates(): boolean {
-  // 已填了任一实测值却没声明「有/无消耗」→ 漏填，必须阻断（D-15-05）。
-  // 否则「未填」会被当成「本期无消耗」，静默变成零排放。
-  const engagedWithoutState = activeFuelPrefixes.value.some((prefix) => {
-    const f = measuredFuels[prefix]
-    const hasValue = f.fc !== null || f.carbonPercent !== null || f.ncv !== null
-    return hasValue && f.state === null
-  })
-  if (engagedWithoutState) return false
-
-  // 本期实测层已被使用（有值或有任一状态）时，展示中的每个煤种都必须明确声明，
-  // 否则「少点一下」的煤种会被漏掉。
-  const layerInUse = activeFuelPrefixes.value.some((prefix) => {
-    const f = measuredFuels[prefix]
-    return f.state !== null || f.fc !== null || f.carbonPercent !== null || f.ncv !== null
-  })
-  if (!layerInUse) return true
-  return activeFuelPrefixes.value.every((prefix) => measuredFuels[prefix].state !== null)
-}
-
-/* ==================== 系统预置（只读层 + 可改路径） ==================== */
-
-/**
- * 「改为本期实测」的状态。
- *
- * 只读预置值不是不能改——用户点击后转为本期实测输入，转换动作在界面上可见
- * （must_haves 明确要求）。覆盖后的值仍走同一个 `buildEmissionData`。
- */
-const presetOverrides = reactive<Record<SystemPresetKey, boolean>>({
-  gridEmissionFactor: false,
-  desulfEmissionFactor: false,
-  desulfConversionRate: false,
-  coalOxidationRate: false,
-})
-
-/** 覆盖后的实测值（点击「改为本期实测」时以预置值为初值） */
-const presetOverrideValues = reactive<Record<SystemPresetKey, number | null>>({
-  gridEmissionFactor: null,
-  desulfEmissionFactor: null,
-  desulfConversionRate: null,
-  coalOxidationRate: null,
-})
-
-function togglePresetOverride(key: SystemPresetKey) {
-  if (!presetOverrides[key]) {
-    presetOverrides[key] = true
-    presetOverrideValues[key] = systemPresetValue(key) ?? null
-    if (key === 'gridEmissionFactor') {
-      electricityEmissionFactorOverride.value = presetOverrideValues[key]
-    }
-    return
-  }
-  // 再点一次回到预置值（可逆，不留下「看起来像实测」的残留）
-  presetOverrides[key] = false
-  presetOverrideValues[key] = null
-  if (key === 'gridEmissionFactor') electricityEmissionFactorOverride.value = null
-}
-
-/* ==================== 排放数据：JSON 单一载体（15-04 收敛） ==================== */
-
-/**
- * JSON 文本区是否被用户手工编辑过。
- *
- * 一旦为真，实测层的变化**不得**静默覆盖用户写的内容——只提示「点击重新生成」。
- * 静默覆盖会让用户刚调好的载荷莫名消失，比不生成更糟。
- */
-const jsonManuallyEdited = ref(false)
-
-/**
- * emissionData 的唯一写入点（15-04 收敛后只剩两条来源）。
- *
- * 来源优先级（高 → 低）：
- *   1. 用户手工编辑过 JSON → 不覆盖（由 `jsonManuallyEdited` 保护）
- *   2. 本期实测层有值 → `buildEmissionData`（本阶段唯一构造器）
- *
- * 三列「排放源 × 活动 × 因子」估算器已按 D-15-08 整体删除，
- * 因此不再存在第三条来源；模板导入走 `onConfirmImport` 直接写载荷。
- *
- * 全部为空时写空串而不是 `{}`：空对象会让校验器的「非空」判断通过，
- * 产生一份零排放草稿。
- */
-function syncEmissionData() {
-  if (jsonManuallyEdited.value) return
-
-  const fromMeasured = buildEmissionData(currentMeasuredInputs())
-  if (fromMeasured) {
-    formModel.emissionData = fromMeasured
-    // 口径由来源写入（REQ-P-10）：本期实测层一旦产出载荷，口径就是国标参数法。
-    // 编辑态若用户没动实测层，上面的 jsonManuallyEdited 守卫已提前 return，
-    // 存量口径（可能是自由文本）不会被覆盖（T-15-51）。
-    formModel.calculationMethod = METHOD_CODE.STANDARD_FORM
-    return
-  }
-
-  formModel.emissionData = ''
-}
-
-/** 存量口径原文（未标注时详情/表单要如实展示，不改写） */
-const rawMethodText = computed(() => (formModel.calculationMethod || '').trim())
-
-/**
- * 是否展示「存量报告口径原文」。
- *
- * 必须同时满足两个条件：
- * 1. **编辑态**——创建态还没有任何落库口径，`calculationMethod` 为空是正常初始值，
- *    不是「未标注」。曾因漏判这一点，新建弹窗底部出现「该报告创建于口径标识规范之前，
- *    原始内容：无」，一个尚未创建的报告不可能创建于任何规范之前。
- * 2. **口径未标注**——避免未标注的存量值看起来像国标。
- */
-const showLegacyRaw = computed(
-  () => props.mode === 'edit' && isUnlabeledMethod(formModel.calculationMethod),
-)
-
-/** 用户点「重新生成」时强制用实测层覆盖已手改的 JSON */
-function regenerateEmissionData() {
-  jsonManuallyEdited.value = false
-  syncEmissionData()
-}
-
-/** JSON 文本区被用户输入：此后实测层只提示，不静默覆盖 */
-function onEmissionDataManualInput() {
-  jsonManuallyEdited.value = true
-}
-
-/**
- * 实测层接线：四个实测值 + 各煤种字段变化 → 重算 emissionData。
- *
- * `immediate: true` 保证打开弹窗时若有沿用预填值也能立刻产出载荷。
- *
- * 依赖必须显式取 `.value` / 逐字段展开：把 ref 对象本身放进依赖表达式时，
- * Vue 内部结构（`dep` → `ReactiveEffect`）会让任何序列化/比较陷入循环引用。
+ * 守卫口径（三条）：
+ *   1. **编辑态未触碰两数 → 直接返回**：打开编辑弹窗时若两数为空，存量
+ *      `emissionData`（可能是 25 参形状的历史报告）必须原样保留到用户真的改数为止。
+ *      这是 ROADMAP 明令「本阶段不得引入改一次即清空」的落点。
+ *   2. 创建态（含 localStorage 草稿）由 `hydrateFromProps` 直接写 `formModel.emissionData`；
+ *      本 watcher 只依赖 `twoNumberEmissionData`，写 `formModel.emissionData` 不会回触发它。
+ *   3. 无有效两数时不产出 `scope1: 0`——空串让提交被拦截，而不是替企业声明零排放。
  */
 watch(
-  () => [
-    ...FUEL_PREFIXES.map((p) => {
-      const f = measuredFuels[p]
-      return [p, f.state, f.fc, f.carbonPercent, f.ncv].join('|')
-    }),
-    purchasedElectricity.value,
-    electricityEmissionFactorOverride.value,
-    ...Object.values(presetOverrides),
-    ...Object.values(presetOverrideValues),
-  ],
-  () => syncEmissionData(),
+  twoNumberEmissionData,
+  (value) => {
+    if (props.mode === 'edit' && !twoNumberTouched.value) return
+    formModel.emissionData = value
+    formModel.calculationMethod = value ? METHOD_CODE.STANDARD_FORM : ''
+  },
   { immediate: true },
 )
 
-/** 重置实测层：换周期 / 关弹窗后必须清空，避免上一周期的值粘在新周期上 */
-function resetMeasuredLayer() {
-  for (const prefix of FUEL_PREFIXES) Object.assign(measuredFuels[prefix], emptyMeasuredFuel())
-  activeFuelPrefixes.value = ['rawCoal']
-  purchasedElectricity.value = null
-  electricityEmissionFactorOverride.value = null
-  for (const key of Object.keys(presetOverrides) as SystemPresetKey[]) {
-    presetOverrides[key] = false
-    presetOverrideValues[key] = null
-  }
-  jsonManuallyEdited.value = false
-}
+/**
+ * 「本期仍需用户本次填写」的字段清单（D-20-03 计数口径的机械化版本）。
+ *
+ * D-20-03：报告元信息（标题/类型/年份/季度）与数据来源声明**不计数**；
+ * 排放与配额数据字段计数。本 computed 只说计数范围内的排放两项——
+ * 配额两项（发电量 / 机组类型）在验收断言里单独列入，避免把两类混成一个
+ * 数组而无法区分「收了哪些」。
+ */
+const measuredFieldKeys = computed<string[]>(() => ['fossilEmission', 'purchasedElectricity'])
 
-// 常见排放源「推荐因子」下拉已按 D-15-08 随三列估算器一并删除：
-// 那些因子没有逐条出处，与国标口径永远对不上，保留下拉等于把无来源的数
-// 伪装成国标参数。
+/** 重置本期两数：换周期 / 关弹窗后必须清空，避免上一周期的值粘在新周期上 */
+function resetMeasuredLayer() {
+  fossilEmission.value = null
+  scope2Emission.value = null
+  twoNumberTouched.value = false
+  formModel.emissionData = ''
+}
 
 /* ---------- 附件：真实文件上传与 SHA-256 存证指纹计算 ---------- */
 // objectName 是 MinIO 对象的真实主键，审核端凭它换取预签名链接；
@@ -621,181 +385,11 @@ const removeAttachment = (index: number) => {
   syncAttachments()
 }
 
-/* ---------- 模板驱动填报：导出模板 / 导入数据（D-02 / D-08，与既有编辑器并存） ---------- */
-const TEMPLATE_FILE_NAMES: Record<TemplateType, string> = {
-  POWGEN_25: 'OAISS_发电企业碳核算模板',
-  POWERGRID_9: 'OAISS_电网企业碳核算模板',
-}
-
-const importing = ref(false)
-const importPreview = ref<TemplatePreviewResponse | null>(null)
-const importDialogVisible = ref(false)
-
-/**
- * 导出模板：Blob → object URL → <a download> → 立即 revoke。
- *
- * 不 revoke 会把每次下载的 Blob 一直留在内存里；中文文件名依赖 <a download>，
- * 不能把 object URL 直接当链接文案。
- */
-const onDownloadTemplate = async (type: unknown) => {
-  if (type !== 'POWGEN_25' && type !== 'POWERGRID_9') return
-  const templateType: TemplateType = type
-  let objectUrl = ''
-  try {
-    const blob = await downloadTemplate(templateType)
-    objectUrl = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = objectUrl
-    link.download = `${TEMPLATE_FILE_NAMES[templateType]}_${new Date().getFullYear()}.xlsx`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-  } catch {
-    ElMessage.error(t('carbonTemplate.downloadFailed'))
-  } finally {
-    if (objectUrl) URL.revokeObjectURL(objectUrl)
-  }
-}
-
-/**
- * 上传模板：valid=false 也是 HTTP 200 的业务结果，因此同样打开弹窗，
- * 由弹窗按 valid 分支渲染「预览明细」或「逐单元格错误清单」。
- */
-const onImportFile = async (file: File) => {
-  if (!file || importing.value) return
-  importing.value = true
-  try {
-    importPreview.value = await importTemplate(file)
-    importDialogVisible.value = true
-  } catch {
-    // 失败提示由 request.ts 响应拦截器统一弹出：它拿到的是后端原文
-    // （如「模板只支持一份报告，检出第 5 行仍有多余数据」）。
-    // 这里再弹一条通用「请检查文件格式与大小」只会盖掉那条更准确的信息，
-    // 而且在多行被拒时那句话本身是错的 —— 格式和大小都没有问题。
-  } finally {
-    importing.value = false
-  }
-}
-
-/**
- * 后端逐单元格错误码 → i18n 键。
- *
- * 后端只给码（`import.required` 等）不拼中文：码是稳定契约，文案由前端按语言渲染。
- * 负值走 `errBelowMin`（`import.negativeNotAllowed` 已随校验口径删除，不留映射分支）。
- */
-const IMPORT_ERROR_KEYS: Record<string, string> = {
-  'import.required': 'carbonTemplate.errRequired',
-  'import.notNumber': 'carbonTemplate.errNotNumber',
-  'import.belowMin': 'carbonTemplate.errBelowMin',
-  'import.aboveMax': 'carbonTemplate.errAboveMax',
-  'import.notInteger': 'carbonTemplate.errNotInteger',
-  'import.noDataRows': 'carbonTemplate.errNoDataRows',
-  'import.magnitudeOutOfRange': 'carbonTemplate.errMagnitudeOutOfRange',
-}
-
-/**
- * 未知码原样显示（`未识别 + 码`）而不是统一「未知错误」：
- * 后端新增码时若被抹平，界面上就无法诊断。
- */
-function errorText(code: string): string {
-  const key = IMPORT_ERROR_KEYS[code]
-  return key ? t(key) : `${t('carbonTemplate.errUnknown')} (${code})`
-}
-
-/** 模板类型 → 人读文案（复用「导出模板」下拉的同一套措辞） */
-function templateTypeLabel(type: TemplateType): string {
-  return t(type === 'POWGEN_25' ? 'carbonTemplate.exportPowgen' : 'carbonTemplate.exportPowergrid')
-}
-
-/** 从 `YYYY-Qn` 反解核算周期（suggestedMeta 缺 periodYear/periodQuarter 时兜底） */
-function parseAccountingPeriod(value: string | undefined): { year: number | null; quarter: number | null } {
-  if (!value) return { year: null, quarter: null }
-  const quarterMatch = /^(\d{4})-Q([1-4])$/.exec(value.trim())
-  if (quarterMatch) return { year: Number(quarterMatch[1]), quarter: Number(quarterMatch[2]) }
-  const yearMatch = /^(\d{4})$/.exec(value.trim())
-  return { year: yearMatch ? Number(yearMatch[1]) : null, quarter: null }
-}
-
-/**
- * D-04：确认导入 → 立刻建草稿。
- *
- * emissionData 原样来自预览体，落库复用既有 POST /carbon/reports；
- * 服务端会重跑 EmissionDataValidator，预览与落库因此不可能分裂。
- * 三列估算器已删除，导入结果只作为 JSON 载荷原样保存。
- *
- * **口径由来源写入**（REQ-P-10）：优先用后端给的 `suggestedMeta.calculationMethod`
- * （带「（导入）」后缀的既有落库值，`methodLabel` 能精确识别）；
- * 该值为空时落 `METHOD_CODE.STANDARD_TEMPLATE`，绝不回落到国标标准名。
- *
- * **D-15-09：不再被 `unitType` 空值拦截**。机组类型是配额参数，
- * 缺省不填也能存草稿；有值就带进请求体，无值就是 undefined。
- */
-async function onConfirmImport() {
-  const preview = importPreview.value
-  if (!preview || !preview.valid || importing.value) return
-
-  const suggestedMeta: TemplateSuggestedMeta = preview.suggestedMeta ?? {}
-  const derivedPeriod = parseAccountingPeriod(suggestedMeta.accountingPeriod)
-  const rawOutputQuantity = formModel.outputQuantity ?? suggestedMeta.outputQuantity
-  // 统一 Number(...) 归一：避免 JSON 反序列化口径差异把字符串送进后端数值字段
-  const outputQuantity = rawOutputQuantity == null ? undefined : Number(rawOutputQuantity)
-  const periodYear = suggestedMeta.periodYear ?? derivedPeriod.year ?? undefined
-  const periodQuarter = suggestedMeta.periodQuarter ?? derivedPeriod.quarter ?? undefined
-
-  importing.value = true
-  try {
-    formModel.emissionData = preview.emissionData || ''
-    // 导入的载荷是服务端算好的，视为用户内容：实测层不得覆盖它
-    jsonManuallyEdited.value = true
-    formModel.accountingPeriod = suggestedMeta.accountingPeriod ?? formModel.accountingPeriod
-    formModel.title = suggestedMeta.title ?? formModel.title
-    // 口径由来源写入（REQ-P-10 / 判据 7）：后端带「（导入）」的既有值优先，
-    // 缺省才落模板口径常量；绝不回落到国标标准名。
-    formModel.calculationMethod = suggestedMeta.calculationMethod || METHOD_CODE.STANDARD_TEMPLATE
-    formModel.periodYear = periodYear ?? null
-    formModel.periodQuarter = periodQuarter ?? null
-    formModel.outputQuantity = outputQuantity ?? null
-
-    const report = await createReport({
-      accountingPeriod: formModel.accountingPeriod.trim(),
-      title: formModel.title.trim(),
-      reportType: formModel.reportType,
-      emissionData: preview.emissionData || '',
-      calculationMethod: formModel.calculationMethod || undefined,
-      attachments: formModel.attachments || undefined,
-      periodYear,
-      periodQuarter,
-      outputQuantity,
-      outputUnit: formModel.outputUnit,
-      unitType: formModel.unitType || undefined,
-    })
-
-    importDialogVisible.value = false
-    ElMessage.success(t('carbonTemplate.importApplied'))
-    emit('saved', report)
-    // 打开既有编辑弹窗：草稿仍可继续修改（D-04 / D-07）
-    if (report) editingReportId.value = report.id
-  } catch (error: unknown) {
-    // 失败不关弹窗，用户可修正后重试
-    const backendMsg =
-      error && typeof error === 'object' && 'response' in error
-        ? (error as { response?: { data?: { message?: string } } }).response?.data?.message
-        : undefined
-    ElMessage.error(backendMsg || t('carbonTemplate.importFailed'))
-  } finally {
-    importing.value = false
-  }
-}
-
 /**
  * emissionData 校验器。
  *
- * 只判「非空 + 可解析」——载荷要么来自实测层构造器、要么来自模板导入，
- * 两条来源都已是合法 JSON。判空不判「谁生成的」，
- * 避免把新增的构造路径挡在门外。
- *
- * 三列估算器删除后不再有「行数」分支：错误文案指向
- * JSON 语法本身，而不是「请至少为任一范围填写一行」。
+ * 只判「非空 + 可解析」——载荷来自两数构造器，已是合法 JSON。
+ * 判空不判「谁生成的」，避免把新增的构造路径挡在门外。
  */
 const validateEmissionData = (_rule: unknown, value: string, callback: (error?: Error) => void) => {
   if (!value) {
@@ -824,7 +418,7 @@ const periodYearOptions = computed(() => {
 })
 
 /**
- * 机组类别。四类对应官方四种基准值：
+ * 机组类别。四类对应官方四种强度参考：
  * 300MW 以上常规燃煤 / 及以下常规燃煤 / 非常规燃煤 / 燃气。
  * 本轮由企业自选（项目无装机容量字段，无法自动判定）。
  */
@@ -851,58 +445,30 @@ const syncAccountingPeriod = () => {
   formModel.accountingPeriod = q && q > 0 ? `${y}-Q${q}` : String(y)
 }
 
-const reportTypeLabel = (value: number | string | null | undefined) =>
-  reportTypeOptions.find((option) => option.value === Number(value))?.label ?? String(value ?? '-')
-
-/**
- * 配额盈余判定的标签语气。
- *
- * 盈余用 success、缺口用 danger、无法判定用 info——「判不出来」不该被渲染成
- * 红色警报，那会让企业以为出了事故，实际只是范围一排放缺失。
- */
-const quotaTone = (judgement: string | null | undefined): 'success' | 'danger' | 'info' => {
-  if (judgement === 'SURPLUS') return 'success'
-  if (judgement === 'SHORTFALL') return 'danger'
-  return 'info'
-}
-
 const formRules = {
   accountingPeriod: [{ required: true, message: t('carbonUpload.enterAccountingPeriod'), trigger: 'change' }],
   title: [{ required: true, message: t('carbonUpload.enterReportTitle'), trigger: 'blur' }],
   reportType: [{ required: true, message: t('carbonUpload.selectReportType'), trigger: 'change' }],
   emissionData: [{ validator: validateEmissionData, trigger: 'blur' }],
-  // 煤种二态选择：未选即漏填，必须阻断（D-15-05）
-  fuelStates: [{
-    validator: (_rule: unknown, _value: unknown, callback: (error?: Error) => void) => {
-      if (validateFuelStates()) callback()
-      else callback(new Error(t('paramLayer.measuredLabels.fuelStateRequired')))
-    },
-    trigger: 'change',
-  }],
-  // D-15-09：outputQuantity / unitType 不再是必填——配额参数不阻塞草稿。
+  // D-15-09：outputQuantity / unitType 不是必填——配额参数不阻塞草稿。
   // 配额算不出来是审核阶段的事，不该让企业在填报阶段就被拦住。
 }
 
 /**
  * 打开弹窗时按宿主传入的 props 灌装表单。
  *
- * 等价于原宿主页的 `openAddDialog()` / `openEditDialog(row)` 两段状态赋值：
  * - 创建态：清空全部字段后，若有草稿 initial 再回填（草稿来自 localStorage）；
- * - 编辑态：回填 openEditDialog 当时回填的字段（已存 JSON 原样回填文本区，
- *   不强行解析成结构化行——三列模型已删除，图形化重建通道不存在）。
- *
- * 编辑态**不重置** periodYear/periodQuarter/outputQuantity/unitType：
- * 原实现同样不回填这四项（响应 DTO 没有这些字段），此处保持等价。
+ * - 编辑态：回填 openEditDialog 当时回填的字段（已存 JSON 原样保留，
+ *   两数 watcher 的 `twoNumberTouched` 守卫保证它不被空两数清掉）。
  *
  * **口径不被覆盖**（T-15-51）：编辑态保留 `init.calculationMethod` 原文
- * （存量可能是自由文本），仅当用户真的改动排放数据时由 `syncEmissionData`
- * 之外的提交路径按来源置位。
+ * （存量可能是自由文本），仅当用户真的动了两数时由两数 watcher 按来源置位。
  */
 function hydrateFromProps() {
   editingReportId.value = props.mode === 'edit' ? props.reportId ?? null : null
   const init = props.initial
 
-  // 每次打开都重置分层 UI 状态，避免上一次的展开项/煤种小节残留
+  // 每次打开都重置分层 UI 状态，避免上一次的展开项/数值残留
   activeGroups.value = [PARAM_LAYER.measured]
   resetMeasuredLayer()
 
@@ -926,11 +492,8 @@ function hydrateFromProps() {
       formModel.title = init.title || ''
       formModel.accountingPeriod = init.accountingPeriod || ''
       formModel.calculationMethod = init.calculationMethod || ''
-      if (init.emissionData) {
-        formModel.emissionData = init.emissionData
-        // 已存草稿的载荷是权威内容：实测层不得覆盖
-        jsonManuallyEdited.value = true
-      }
+      // 已存草稿的载荷原样保留：两数 watcher 的 untouched 守卫会让它存活
+      if (init.emissionData) formModel.emissionData = init.emissionData
     }
     return
   }
@@ -943,14 +506,8 @@ function hydrateFromProps() {
   formModel.attachments = init?.attachments || ''
   attachmentList.value = []
   formModel.emissionData = init?.emissionData || ''
-  jsonManuallyEdited.value = !!init?.emissionData
 
   // 核算周期与配额参数回填。
-  //
-  // 早先这里刻意不回填，理由是「响应 DTO 没有这四项」——但该理由已经失效：
-  // CarbonReportResponse 现已返回 periodYear / periodQuarter / outputQuantity /
-  // unitType / outputUnit。不回填的直接后果是「修改重提」打开编辑窗后
-  // 周期下拉只剩空占位符（年份 / 季度），用户以为数据丢了。
   //
   // 兜底：老报告的这四列可能是 NULL（历史数据，或经 API 直建未传），
   // 而 accountingPeriod（如 2025-Q2）里本来就带着年与季度，
@@ -961,6 +518,15 @@ function hydrateFromProps() {
   formModel.outputQuantity = init?.outputQuantity ?? null
   formModel.outputUnit = init?.outputUnit || 'MWh'
   formModel.unitType = init?.unitType || ''
+}
+
+/** 从 `YYYY-Qn` / `YYYY` 反解核算周期（编辑态回填兜底） */
+function parseAccountingPeriod(value: string | undefined): { year: number | null; quarter: number | null } {
+  if (!value) return { year: null, quarter: null }
+  const quarterMatch = /^(\d{4})-Q([1-4])$/.exec(value.trim())
+  if (quarterMatch) return { year: Number(quarterMatch[1]), quarter: Number(quarterMatch[2]) }
+  const yearMatch = /^(\d{4})$/.exec(value.trim())
+  return { year: yearMatch ? Number(yearMatch[1]) : null, quarter: null }
 }
 
 watch(
@@ -983,227 +549,30 @@ watch(
 )
 
 // 企业档案与基准值只由上面的 `watch(props.visible, …, { immediate: true })` 拉取。
-// 不要再加 onMounted 兜底：两个入口会让每次打开都发两遍请求，
-// 并且第二个请求的结果会覆盖第一个（测试里 `mockResolvedValueOnce` 只能喂给第一个）。
+// 不要再加 onMounted 兜底：两个入口会让每次打开都发两遍请求。
 
-/* ==================== 沿用上期稳定参数（REQ-P-04 / REQ-P-05） ==================== */
-
-/** 五个煤种小节前缀，与后端 PriorPeriodParamsResponse.params 的键前缀逐字一致 */
-const FUEL_SECTION_PREFIXES = FUEL_PREFIXES
-type FuelSectionPrefix = FuelPrefix
+/** 存量口径原文（未标注时详情/表单要如实展示，不改写） */
+const rawMethodText = computed(() => (formModel.calculationMethod || '').trim())
 
 /**
- * 每个煤种小节的化验单字段。**只有稳定参数**——没有消耗量（`Fc`）、
- * 没有净购入电量、没有发电量：后端返回体里根本没有这些键，
- * 这里也不给它们留位置，物理上不可能「忘改旧值就提交」（D-15-04）。
- */
-type PriorFuelParams = { carbonPercent: number | null; ncvKjPerKg: number | null }
-
-const emptyPriorFuels = (): Record<FuelSectionPrefix, PriorFuelParams> =>
-  Object.fromEntries(FUEL_SECTION_PREFIXES.map((p) => [p, { carbonPercent: null, ncvKjPerKg: null }])) as
-    Record<FuelSectionPrefix, PriorFuelParams>
-
-/** 预填到各煤种小节的稳定参数（来自上期报告；未找到时全为 null，不做任何兜底） */
-const priorFuels = reactive<Record<FuelSectionPrefix, PriorFuelParams>>(emptyPriorFuels())
-
-/**
- * 「本期仍需用户填写」的字段清单（判据 2 的机械化断言口径）。
+ * 是否展示「存量报告口径原文」。
  *
- * 有上期沿用时，碳含量与低位发热量已从化验单带出，用户只需确认消耗量——
- * 因此这两个字段不再计入「需要填写」的数量。单煤种无上期时为
- * `[rawCoalFc, rawCoalCarbonPercent, rawCoalNcv, purchasedElectricity]` = 4；
- * 有上期时为 `[rawCoalFc, purchasedElectricity]` = 2（≤ 3）。
+ * 必须同时满足两个条件：
+ * 1. **编辑态**——创建态还没有任何落库口径，`calculationMethod` 为空是正常初始值；
+ * 2. **口径未标注**——避免未标注的存量值看起来像国标。
  */
-const measuredFieldKeys = computed<string[]>(() => {
-  const keys: string[] = []
-  for (const prefix of activeFuelPrefixes.value) {
-    keys.push(`${prefix}Fc`)
-    const carried =
-      priorFuels[prefix].carbonPercent !== null || priorFuels[prefix].ncvKjPerKg !== null
-    if (!carried) keys.push(`${prefix}CarbonPercent`, `${prefix}Ncv`)
-  }
-  keys.push('purchasedElectricity')
-  return keys
-})
-
-/** 最近一次查询的原始返回体，供来源浮层如实渲染（前端不补写任何字段） */
-const priorParams = ref<PriorPeriodParamsResponse | null>(null)
-const priorLoading = ref(false)
-
-/** 沿用区是否要显示（创建态 + 已选定核算年度才查询） */
-const priorVisible = computed(() => props.mode === 'create' && !!formModel.periodYear)
-
-/** 未找到时的说明文案；找到时为 null（由浮层承担来源说明） */
-const priorNotFoundText = computed(() => {
-  const res = priorParams.value
-  if (!res || res.found) return null
-  switch (res.reason) {
-    case '无上期报告':
-      return t('priorSource.notFoundNoReport')
-    case '上期参数格式不可解析':
-      return t('priorSource.notFoundUnparsable')
-    case '上期报告被驳回，无可用参数':
-      return t('priorSource.notFoundRejected')
-    case '无可用上期参数':
-    default:
-      // 未知原因也按「无可用上期参数」呈现：宁可说「本期需重新录入」，
-      // 也不能把后端新增的原因码直接甩给用户，或反过来静默当成功。
-      return t('priorSource.notFoundNoParams')
-  }
-})
-
-/** 期间的人读形式：2025-Q4 / 2025（年度） */
-const formatPriorPeriod = (year?: number | null, quarter?: number | null): string => {
-  if (year == null) return ''
-  if (quarter == null || quarter <= 0) return `${year}${t('priorSource.periodSeparator')}${t('priorSource.annualLabel')}`
-  return `${year}${t('priorSource.periodSeparator')}${t('priorSource.quarterSuffix')}${quarter}`
-}
-
-/** 来源浮层文本：五要素 + 反算括注，全部取自服务端字段 */
-const priorTipText = computed(() => {
-  const res = priorParams.value
-  if (!res || !res.found) return ''
-  const lines = [
-    `${t('priorSource.tipReportNo')}：${res.priorReportNo ?? '-'}`,
-    `${t('priorSource.tipPeriod')}：${formatPriorPeriod(res.periodYear, res.periodQuarter) || '-'}`,
-    `${t('priorSource.tipStatus')}：${res.statusText ?? '-'}`,
-    // 「提交人」而非「修改人」：实体无 updatedBy 列（D-15-06 登记偏差）
-    `${t('priorSource.tipSubmitter')}：${res.submitterName || t('priorSource.submitterUnknown')}`,
-    `${t('priorSource.tipUpdatedAt')}：${res.updatedAt ? formatDateTime(res.updatedAt) : '-'}`,
-  ]
-  if ((res.derivedKeys?.length ?? 0) > 0) {
-    lines.push(t('priorSource.tipDerived'))
-  }
-  return lines.join('\n')
-})
-
-/** 「已跳过被驳回的 2025-Q4」；无跳过时为空 */
-const skippedRejectedText = computed(() => {
-  const periods = priorParams.value?.skippedRejectedPeriods ?? []
-  if (periods.length === 0) return ''
-  return t('priorSource.skippedRejected', { period: periods.join('、') })
-})
-
-/** 某个煤种小节是否真的被预填（至少一项有值） */
-const isFuelPrefilled = (prefix: FuelSectionPrefix): boolean => {
-  const fuel = priorFuels[prefix]
-  return fuel.carbonPercent != null || fuel.ncvKjPerKg != null
-}
-
-/** 重置沿用状态：换周期 / 关弹窗后必须清空，避免上一周期的值粘在新周期上 */
-const resetPriorState = () => {
-  priorParams.value = null
-  Object.assign(priorFuels, emptyPriorFuels())
-}
-
-/**
- * 按当前选定的核算周期拉取上一期稳定参数。
- *
- * <p>只传 year / quarter——企业身份由后端从登录凭据派生。前端没有、
- * 也不该有「传企业 ID」的通道（T-15-01 / T-15-02）。</p>
- *
- * <p>失败时静默（沿用是增益功能，不该把「查不到上期」变成阻断）：不报错、
- * 不弹消息，只把状态留在「未找到」，用户按正常流程录入即可。</p>
- */
-const fetchPriorParams = async () => {
-  const year = formModel.periodYear
-  if (props.mode !== 'create' || !year) {
-    resetPriorState()
-    return
-  }
-  priorLoading.value = true
-  try {
-    const res = await getPriorPeriodParams({
-      year,
-      // 0 是「年度报告」选项，后端把它归一为「不限定季度」；这里照传，语义由后端统一
-      quarter: formModel.periodQuarter,
-    })
-    priorParams.value = res
-    if (!res?.found || !res.params) {
-      Object.assign(priorFuels, emptyPriorFuels())
-      activeGroups.value = [PARAM_LAYER.measured]
-      return
-    }
-    const next = emptyPriorFuels()
-    for (const prefix of FUEL_SECTION_PREFIXES) {
-      const percent = res.params[`${prefix}CarbonPercent`]
-      const ncv = res.params[`${prefix}NcvKjPerKg`]
-      next[prefix] = {
-        carbonPercent: typeof percent === 'number' ? percent : null,
-        ncvKjPerKg: typeof ncv === 'number' ? ncv : null,
-      }
-    }
-    Object.assign(priorFuels, next)
-    // 找到上期 → 把稳定参数搬进实测层（只搬化验单两项，消耗量强制留空）
-    for (const prefix of FUEL_SECTION_PREFIXES) {
-      const src = next[prefix]
-      if (src.carbonPercent === null && src.ncvKjPerKg === null) continue
-      if (!activeFuelPrefixes.value.includes(prefix)) {
-        activeFuelPrefixes.value = [...activeFuelPrefixes.value, prefix]
-      }
-      measuredFuels[prefix].carbonPercent = src.carbonPercent
-      measuredFuels[prefix].ncv = src.ncvKjPerKg
-      if (measuredFuels[prefix].state === null) measuredFuels[prefix].state = 'on'
-    }
-    // D-15-02：找到上期时展开沿用组，让「沿用了什么」一眼可见
-    activeGroups.value = [PARAM_LAYER.measured, PARAM_LAYER.carriedOver]
-  } catch {
-    // 逆向兜底：查不到就当「没有上期」，绝不塞演示值
-    resetPriorState()
-    activeGroups.value = [PARAM_LAYER.measured]
-  } finally {
-    priorLoading.value = false
-  }
-}
-
-/**
- * 周期变化（年或季）或弹窗重开时重新查询。
- *
- * 只在创建态查询：编辑态的上期参数没有意义（用户在改已存的报告），
- * 而且会覆盖正在修改的化验单值。
- */
-watch(
-  () => [props.visible, props.mode, formModel.periodYear, formModel.periodQuarter] as const,
-  ([visible]) => {
-    if (!visible) {
-      resetPriorState()
-      return
-    }
-    void fetchPriorParams()
-  },
+const showLegacyRaw = computed(
+  () => props.mode === 'edit' && isUnlabeledMethod(formModel.calculationMethod),
 )
-
-/**
- * 打开上期报告详情。
- *
- * **必须**用 `window.open` 新标签页打开：当前表单里有未保存的输入，
- * `router.push` 会卸载这个组件、把用户填了一半的内容丢掉。
- */
-const viewPriorReport = () => {
-  const id = priorParams.value?.priorReportId
-  if (!id) return
-  window.open(`/enterprise/carbon/reports/${id}`, '_blank', 'noopener,noreferrer')
-}
-
-/** 「改为本期实测」：把沿用组的某个煤种值定位到实测层（视觉上跳到 measured 组） */
-function focusMeasuredFuel(prefix: FuelPrefix) {
-  if (!activeFuelPrefixes.value.includes(prefix)) {
-    activeFuelPrefixes.value = [...activeFuelPrefixes.value, prefix]
-  }
-  if (measuredFuels[prefix].state === null) measuredFuels[prefix].state = 'on'
-  if (!activeGroups.value.includes(PARAM_LAYER.measured)) {
-    activeGroups.value = [...activeGroups.value, PARAM_LAYER.measured]
-  }
-}
 
 const onSubmitForm = async () => {
   if (submitting.value) return
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
-  // 煤种二态选择的阻断在 formRules 之外再兜一次：el-form 的 prop 校验
-  // 依赖 model 上的字段，而这里的状态是嵌套 reactive，显式再判一次更稳。
-  if (!validateFuelStates()) {
-    ElMessage.error(t('paramLayer.measuredLabels.fuelStateRequired'))
+  // 两数构造器在 fossilEmission <= 0 时返回空串（T-20-05）：
+  // 空串绝不能 POST 出去，必须在提交前拦成一条明确的提示。
+  if (!formModel.emissionData) {
+    ElMessage.error(t('twoNumber.scope1Required'))
     return
   }
   submitting.value = true
@@ -1256,65 +625,44 @@ const onSubmitForm = async () => {
 
 defineExpose({
   onSubmitForm,
-  onConfirmImport,
-  onImportFile,
-  onDownloadTemplate,
   onAttachmentUpload,
-  errorText,
   formModel,
-  // 沿用上期：测试与后续分层 UI 需要读这些状态（断言组件状态而非数 DOM）
-  priorFuels,
-  priorParams,
-  priorNotFoundText,
-  skippedRejectedText,
-  priorTipText,
-  fetchPriorParams,
-  viewPriorReport,
-  // 六层折叠结构（测试断言状态而非数 DOM）
+  // 三个折叠项（测试断言状态而非数 DOM）
   activeGroups,
   COLLAPSE_GROUPS,
   badgedGroups,
   groupTitle,
-  // 精确核算组（15-05）
-  exactSummary,
-  exactInitialFuel,
-  exactEnterpriseName,
-  onExactApply,
-  measuredFuels,
-  activeFuelPrefixes,
+  // 本期两数（判据 1 / 判据 2 的可执行口径）
+  fossilEmission,
+  scope2Emission,
+  twoNumberTouched,
+  gridFactor,
+  scope2Computed,
+  scope2Formula,
+  twoNumberEmissionData,
   measuredFieldKeys,
-  measuredFuelPrefixesWithValues,
-  purchasedElectricity,
-  validateFuelStates,
-  addFuelSection,
-  removeFuelSection,
-  focusMeasuredFuel,
-  // 企业档案 / 基准值
+  resetMeasuredLayer,
+  // 企业档案 / 基准值 / 类别
   enterpriseProfile,
+  enterpriseProfileLoading,
   enterpriseProfileUnavailable,
+  enterpriseCategory,
+  enterpriseCategoryMissing,
+  categoryMissingText,
   benchmarks,
   benchmarksUnavailable,
   benchmarkRows,
+  benchmarkNeedsUnitType,
   BENCHMARK_YEARS,
   unitTypeLabel,
   fetchEnterpriseProfile,
   fetchBenchmarks,
-  // 系统预置
-  SYSTEM_PRESETS,
-  presetOverrides,
-  presetOverrideValues,
-  togglePresetOverride,
-  // 载荷
-  syncEmissionData,
-  regenerateEmissionData,
-  jsonManuallyEdited,
   // 口径（系统写入 + 只读反解）
   methodLabel,
   rawMethodText,
   showLegacyRaw,
   METHOD_CODE,
   PARAM_LAYER,
-  PARAM_LAYER_ORDER,
 })
 </script>
 
@@ -1326,8 +674,33 @@ defineExpose({
     width="760px"
     destroy-on-close
   >
+    <!--
+      [1] 类别缺失横幅（D-20-00 / D-20-01）：在 el-form 之前、弹窗 body 的第一个子元素。
+      不可关闭——它解释的是「本次提交按哪套口径」，关掉后用户再也看不到口径来源。
+    -->
+    <el-alert
+      v-if="enterpriseCategoryMissing"
+      data-testid="two-number-category-missing"
+      class="two-number-category-alert"
+      type="warning"
+      show-icon
+      :closable="false"
+      :title="categoryMissingText"
+    />
+
     <el-form ref="formRef" :model="formModel" :rules="formRules" label-width="120px" scroll-to-error>
-      <!-- 报告元信息（不是「参数」，因此留在折叠之外） -->
+      <!-- ============ [2] 报告信息（元信息，不计入 ≤4） ============ -->
+      <p class="block-title">{{ t('twoNumber.metadataSection') }}</p>
+
+      <!-- 顺序铁律（UI-SPEC §1）：标题 → 类型 → 周期 -->
+      <el-form-item :label="t('carbonUpload.labelReportTitle')" prop="title">
+        <el-input v-model="formModel.title" :placeholder="t('carbonUpload.enterReportTitle')" :maxlength="200" show-word-limit data-testid="create-title" />
+      </el-form-item>
+      <el-form-item :label="t('carbonUpload.labelReportType')" prop="reportType">
+        <el-select v-model="formModel.reportType" style="width:100%" data-testid="create-report-type">
+          <el-option v-for="item in reportTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+      </el-form-item>
       <el-form-item :label="t('carbonUpload.labelAccountingPeriod')" prop="accountingPeriod">
         <div class="period-row">
           <el-select v-model="formModel.periodYear" :placeholder="t('carbonUpload.placeholderYear')" style="width:120px" data-testid="create-period-year" @change="syncAccountingPeriod">
@@ -1341,18 +714,9 @@ defineExpose({
         </div>
       </el-form-item>
 
-      <el-form-item :label="t('carbonUpload.labelReportTitle')" prop="title">
-        <el-input v-model="formModel.title" :placeholder="t('carbonUpload.enterReportTitle')" :maxlength="200" show-word-limit data-testid="create-title" />
-      </el-form-item>
-      <el-form-item :label="t('carbonUpload.labelReportType')" prop="reportType">
-        <el-select v-model="formModel.reportType" style="width:100%">
-          <el-option v-for="item in reportTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
-        </el-select>
-      </el-form-item>
-
-      <!-- ============ 八组折叠（6 个参数层 + 精确核算 + 高级 JSON） ============ -->
+      <!-- ============ 三个折叠项（D-20-05：五层整层不渲染） ============ -->
       <el-collapse v-model="activeGroups" class="param-layers" data-testid="param-layers">
-        <!-- 1. 本期实测：默认展开、排第一，是用户唯一必须动手的一层 -->
+        <!-- [3] 本期两数：默认展开、排第一，是用户唯一必须动手的一层 -->
         <el-collapse-item :name="PARAM_LAYER.measured" :data-testid="`layer-${PARAM_LAYER.measured}`">
           <template #title>
             <span class="layer-head">
@@ -1361,143 +725,77 @@ defineExpose({
             </span>
           </template>
 
+          <!-- 外层沿用 measured-layer 锚点，内层承载 two-number-section 新锚点 -->
           <div class="measured-layer" data-testid="measured-layer">
-            <div
-              v-for="prefix in activeFuelPrefixes"
-              :key="prefix"
-              class="fuel-block"
-              :data-testid="`measured-fuel-${prefix}`"
-            >
-              <div class="fuel-block__head">
-                <span class="fuel-block__name">{{ fuelLabel(prefix) }}</span>
-                <!-- 二态选择：未选择即漏填，必须阻断（D-15-05）。
-                     刻意不用 el-radio-group——「排放模式」也用它，两者共用一个
-                     组件会让测试无法区分，用户也分不清哪组是「有没有消耗」。 -->
-                <span class="fuel-state" :data-testid="`fuel-state-${prefix}`">
-                  <button
-                    type="button"
-                    class="fuel-state__btn"
-                    :class="{ 'fuel-state__btn--active': measuredFuels[prefix].state === 'on' }"
-                    :data-testid="`fuel-state-${prefix}-on`"
-                    @click="measuredFuels[prefix].state = 'on'"
-                  >{{ t('paramLayer.measuredLabels.fuelStateOn') }}</button>
-                  <button
-                    type="button"
-                    class="fuel-state__btn"
-                    :class="{ 'fuel-state__btn--active': measuredFuels[prefix].state === 'off' }"
-                    :data-testid="`fuel-state-${prefix}-off`"
-                    @click="measuredFuels[prefix].state = 'off'"
-                  >{{ t('paramLayer.measuredLabels.fuelStateOff') }}</button>
-                </span>
-                <el-button
-                  v-if="prefix !== 'rawCoal'"
-                  link
-                  type="danger"
-                  size="small"
-                  :data-testid="`fuel-remove-${prefix}`"
-                  @click="removeFuelSection(prefix)"
-                >{{ t('paramLayer.measuredLabels.removeFuel') }}</el-button>
-              </div>
+            <div class="two-number-section" data-testid="two-number-section">
+              <p class="block-title">{{ t('twoNumber.measuredSection') }}</p>
 
-              <div v-if="measuredFuels[prefix].state === 'on'" class="fuel-block__inputs">
-                <el-form-item :label="t('paramLayer.measuredLabels.labelFc')" label-width="140px">
-                  <el-input-number
-                    v-model="measuredFuels[prefix].fc"
-                    :min="0"
-                    :precision="4"
-                    :controls="false"
-                    style="width:180px"
-                    :data-testid="`measured-${prefix}-fc`"
-                  />
-                  <TermTip term="fc" :text="t('carbonSource.fc')" />
-                </el-form-item>
-                <el-form-item :label="t('paramLayer.measuredLabels.labelCarbonPercent')" label-width="140px">
-                  <el-input-number
-                    v-model="measuredFuels[prefix].carbonPercent"
-                    :min="0"
-                    :max="100"
-                    :precision="2"
-                    :controls="false"
-                    style="width:180px"
-                    :data-testid="`measured-${prefix}-carbon`"
-                  />
-                  <TermTip term="cc" :text="t('carbonSource.cc')" />
-                </el-form-item>
-                <el-form-item :label="t('paramLayer.measuredLabels.labelNcv')" label-width="140px">
-                  <el-input-number
-                    v-model="measuredFuels[prefix].ncv"
-                    :min="0"
-                    :precision="2"
-                    :controls="false"
-                    style="width:180px"
-                    :data-testid="`measured-${prefix}-ncv`"
-                  />
-                  <TermTip term="ncv" :text="t('carbonSource.ncv')" />
-                </el-form-item>
-              </div>
-            </div>
-
-            <el-button
-              v-if="activeFuelPrefixes.length < FUEL_PREFIXES.length"
-              link
-              type="primary"
-              size="small"
-              data-testid="measured-add-fuel"
-              @click="addFuelSection"
-            >＋ {{ t('paramLayer.measuredLabels.addFuel') }}</el-button>
-
-            <div class="fuel-block" data-testid="measured-electricity">
-              <div class="fuel-block__head">
-                <span class="fuel-block__name">{{ t('paramLayer.measuredLabels.labelPurchasedElectricity') }}</span>
-              </div>
-              <el-input-number
-                v-model="purchasedElectricity"
-                :min="0"
-                :precision="4"
-                :controls="false"
-                style="width:180px"
-                data-testid="measured-purchased-electricity"
-              />
-              <TermTip term="purchasedElectricity" :text="t('carbonSource.purchasedElectricity')" />
-              <p class="field-hint">{{ t('paramLayer.measuredLabels.electricityHint') }}</p>
-              <el-form-item
-                v-if="presetOverrides.gridEmissionFactor"
-                :label="t('paramLayer.preset.gridEmissionFactor')"
-                label-width="220px"
-              >
+              <!--
+                这两格指向两张不同单据（D-20-04）：
+                核查报告的「核查结论 2. 排放量确认」只有直接排放两行，没有净购入电力。
+              -->
+              <div class="two-number-block">
+                <div class="two-number-block__head">
+                  <span class="two-number-block__name">{{ t('twoNumber.scope1Label') }}</span>
+                  <span class="doc-chip doc-chip--report">{{ t('twoNumber.scope1Source') }}</span>
+                </div>
+                <p class="field-hint">{{ t('twoNumber.scope1Hint') }}</p>
                 <el-input-number
-                  v-model="presetOverrideValues.gridEmissionFactor"
+                  v-model="fossilEmission"
                   :min="0"
-                  :step="0.0001"
                   :precision="4"
                   :controls="false"
-                  style="width:180px"
-                  data-testid="measured-electricity-factor"
+                  style="width:220px"
+                  data-testid="two-number-scope1"
+                  @change="twoNumberTouched = true"
                 />
-              </el-form-item>
-            </div>
+              </div>
 
-            <!--
-              保存前的最终核对（15-05）。
+              <!-- 单据差异说明带：跨满块宽，解释「为什么两格不同源」 -->
+              <p class="two-number-gap-note" data-testid="two-number-gap-note">
+                {{ t('twoNumber.documentGapNote') }}
+              </p>
 
-              15-04 删掉了列表页那处 EmissionComposition 引用；这里把它补回**表单内**，
-              让用户在点「创建/保存」之前能自己逐项对上总量构成。
-              `authoritative-total` 刻意不传：精确核算与模板导入的载荷都自带
-              `totalEmission`，组件按载荷自身解析即可——传一个前端算出的值
-              只会让清单自我印证，失去核对意义（不引入第二套计算）。
-            -->
-            <div
-              v-if="formModel.emissionData"
-              class="measured-composition"
-              data-testid="measured-composition"
-            >
-              <p class="measured-composition__hint">{{ t('paramLayer.measuredLabels.compositionHint') }}</p>
-              <EmissionComposition :data="formModel.emissionData" />
+              <div class="two-number-block two-number-block--bill">
+                <div class="two-number-block__head">
+                  <span class="two-number-block__name">{{ t('twoNumber.scope2Label') }}</span>
+                  <span class="doc-chip doc-chip--bill">{{ t('twoNumber.scope2Source') }}</span>
+                </div>
+                <p class="field-hint">{{ t('twoNumber.scope2Hint') }}</p>
+                <el-input-number
+                  v-model="scope2Emission"
+                  :min="0"
+                  :precision="4"
+                  :controls="false"
+                  style="width:220px"
+                  data-testid="two-number-scope2"
+                  @change="twoNumberTouched = true"
+                />
+                <!-- 算式行：电量空时是「待填写」，永不是「= 0」 -->
+                <p class="two-number-formula" data-testid="two-number-formula">{{ scope2Formula }}</p>
+                <p class="two-number-factor-note" data-testid="two-number-factor-note">
+                  {{ t('twoNumber.factorNote') }}
+                </p>
+              </div>
+
+              <!--
+                保存前的最终核对（15-05）：总量构成清单保留在两数块底部。
+                `authoritative-total` 刻意不传——组件按载荷自身解析即可，
+                传一个前端算出的值只会让清单自我印证，失去核对意义。
+              -->
+              <div
+                v-if="formModel.emissionData"
+                class="measured-composition"
+                data-testid="measured-composition"
+              >
+                <p class="measured-composition__hint">{{ t('paramLayer.measuredLabels.compositionHint') }}</p>
+                <EmissionComposition :data="formModel.emissionData" />
+              </div>
             </div>
           </div>
         </el-collapse-item>
 
-        <!-- 2. 企业档案：只读，无任何输入元素（REQ-P-01 / D-15-10 / T-15-17） -->
+        <!-- [4] 企业档案：只读，无任何输入元素（REQ-P-01 / D-15-10 / T-15-17） -->
         <el-collapse-item :name="PARAM_LAYER.enterpriseProfile" :data-testid="`layer-${PARAM_LAYER.enterpriseProfile}`">
           <template #title>
             <span class="layer-head">
@@ -1584,169 +882,7 @@ defineExpose({
           </div>
         </el-collapse-item>
 
-        <!-- 3. 沿用上期：来源统一改用 ParameterSourceTag（D-15-06） -->
-        <el-collapse-item :name="PARAM_LAYER.carriedOver" :data-testid="`layer-${PARAM_LAYER.carriedOver}`">
-          <template #title>
-            <span class="layer-head">
-              <ParameterSourceTag :layer="PARAM_LAYER.carriedOver" :label="t('paramLayer.carriedOver')" />
-            </span>
-          </template>
-
-          <div class="prior-section" data-testid="prior-source-section">
-            <p class="prior-hint">{{ t('priorSource.sectionHint') }}</p>
-
-            <!--
-              「已跳过被驳回的 X」必须留在这个组内：它讲的是「为什么没沿用上期」，
-              放在「本期实测」组会读成「本期实测被跳过」，且用户展开沿用组时反而看不到。
-            -->
-            <p v-if="skippedRejectedText" class="prior-skipped" data-testid="prior-skipped-rejected">
-              {{ skippedRejectedText }}
-            </p>
-
-            <!-- 未找到：给出原因，不预填任何值，也不弹窗打断 -->
-            <el-alert
-              v-if="priorNotFoundText"
-              data-testid="prior-not-found"
-              type="info"
-              :closable="false"
-              show-icon
-              :title="priorNotFoundText"
-            />
-
-            <div v-if="priorParams?.found" class="prior-fuels">
-              <div
-                v-for="prefix in FUEL_SECTION_PREFIXES"
-                :key="prefix"
-                class="prior-fuel"
-                :data-testid="`prior-fuel-${prefix}`"
-              >
-                <template v-if="isFuelPrefilled(prefix)">
-                  <span class="prior-fuel__name">{{ fuelLabel(prefix) }}</span>
-                  <span class="prior-fuel__pair">
-                    {{ t('priorSource.labelCarbonPercent') }}:
-                    <strong>{{ priorFuels[prefix].carbonPercent ?? '-' }}</strong>
-                  </span>
-                  <span class="prior-fuel__pair">
-                    {{ t('priorSource.labelNcv') }}:
-                    <strong>{{ priorFuels[prefix].ncvKjPerKg ?? '-' }}</strong>
-                  </span>
-                  <ParameterSourceTag
-                    :layer="PARAM_LAYER.carriedOver"
-                    :label="t('paramLayer.carriedOver')"
-                    :source-note="priorTipText"
-                    :actions="[
-                      { key: 'viewPrior', label: t('paramLayer.carriedOverLabels.actionViewPrior'), run: viewPriorReport, testId: 'prior-view-report' },
-                      { key: 'toMeasured', label: t('paramLayer.carriedOverLabels.actionToMeasured'), run: () => focusMeasuredFuel(prefix) },
-                    ]"
-                  />
-                </template>
-              </div>
-            </div>
-          </div>
-        </el-collapse-item>
-
-        <!-- 4. 系统预置：只读 + 出处 + 「改为本期实测」可改路径（REQ-P-02） -->
-        <el-collapse-item :name="PARAM_LAYER.systemPreset" :data-testid="`layer-${PARAM_LAYER.systemPreset}`">
-          <template #title>
-            <span class="layer-head">
-              <ParameterSourceTag :layer="PARAM_LAYER.systemPreset" :label="t('paramLayer.systemPreset')" />
-              <span class="layer-head__hint">{{ t('paramLayer.hintSystemPreset') }}</span>
-            </span>
-          </template>
-
-          <div class="preset-layer" data-testid="system-preset-layer">
-            <div
-              v-for="preset in SYSTEM_PRESETS"
-              :key="preset.key"
-              class="preset-row"
-              :data-testid="`preset-${preset.key}`"
-            >
-              <span class="preset-row__label">{{ t(preset.labelKey) }}</span>
-              <span v-if="!presetOverrides[preset.key]" class="preset-row__value" :data-testid="`preset-value-${preset.key}`">
-                {{ preset.value }} {{ preset.unit }}
-              </span>
-              <el-input-number
-                v-else
-                v-model="presetOverrideValues[preset.key]"
-                :min="0"
-                :step="0.0001"
-                :precision="4"
-                :controls="false"
-                style="width:160px"
-                :data-testid="`preset-override-${preset.key}`"
-              />
-              <span class="preset-row__source">{{ preset.sourceRef }}</span>
-              <TermTip :text="preset.sourceNote" />
-              <el-button
-                link
-                :type="presetOverrides[preset.key] ? 'info' : 'primary'"
-                size="small"
-                :data-testid="`preset-toggle-${preset.key}`"
-                @click="togglePresetOverride(preset.key)"
-              >
-                {{ presetOverrides[preset.key] ? t('paramLayer.presetActionApplied') : t('paramLayer.presetActionToMeasured') }}
-              </el-button>
-            </div>
-          </div>
-        </el-collapse-item>
-
-        <!-- 5. 专业推导：只读，无输入框（D-15-07 / REQ-P-03 / T-15-11） -->
-        <el-collapse-item :name="PARAM_LAYER.derived" :data-testid="`layer-${PARAM_LAYER.derived}`">
-          <template #title>
-            <span class="layer-head">
-              <ParameterSourceTag :layer="PARAM_LAYER.derived" :label="t('paramLayer.derived')" />
-              <span class="layer-head__hint">{{ t('paramLayer.hintDerived') }}</span>
-            </span>
-          </template>
-
-          <div class="derived-layer" data-testid="derived-layer">
-            <div
-              v-for="prefix in (measuredFuelPrefixesWithValues.length ? measuredFuelPrefixesWithValues : activeFuelPrefixes)"
-              :key="prefix"
-              class="derived-block"
-              :data-testid="`derived-${prefix}`"
-            >
-              <p class="derived-block__name">{{ fuelLabel(prefix) }}</p>
-              <DerivationChain
-                mode="ncv"
-                :ncv-kj-per-kg="measuredFuels[prefix].ncv"
-                :fuel-key="prefix"
-              />
-              <DerivationChain
-                mode="cc"
-                :carbon-percent="measuredFuels[prefix].carbonPercent"
-                :ncv-kj-per-kg="measuredFuels[prefix].ncv"
-                :fuel-key="prefix"
-              />
-              <DerivationChain mode="of" :fuel-key="prefix" />
-            </div>
-          </div>
-        </el-collapse-item>
-
-        <!-- 6. 精确核算：国标公式辅助路径，默认折叠（D-15-13 第二步「再并」） -->
-        <el-collapse-item :name="'exact'" :data-testid="'layer-exact'">
-          <template #title>
-            <span class="layer-head">
-              <span class="layer-head__plain">{{ t('paramLayer.exact') }}</span>
-              <span class="layer-head__hint">{{ t('paramLayer.hintExact') }}</span>
-              <span v-if="exactSummary" class="exact-summary" data-testid="exact-summary">
-                {{ t('paramLayer.exactSummary', { total: formatNumber(exactSummary.total) }) }}
-              </span>
-            </span>
-          </template>
-
-          <div class="exact-layer" data-testid="exact-layer">
-            <!-- 计算结果同屏写回 emissionData，不跳页、不写 localStorage -->
-            <CarbonExactCalc
-              :initial-fuel="exactInitialFuel"
-              :initial-enterprise-name="exactEnterpriseName"
-              :initial-year="formModel.periodYear"
-              @apply="onExactApply"
-            />
-          </div>
-        </el-collapse-item>
-
-        <!-- 7. 配额参数（可选）：默认折叠，不阻塞草稿（D-15-09 / D-15-10） -->
+        <!-- [5] 配额参数（可选）：默认折叠，不阻塞草稿（D-15-09 / D-15-10 / 判据 5） -->
         <el-collapse-item :name="PARAM_LAYER.quotaOptional" :data-testid="`layer-${PARAM_LAYER.quotaOptional}`">
           <template #title>
             <span class="layer-head">
@@ -1767,83 +903,11 @@ defineExpose({
             </el-form-item>
           </div>
         </el-collapse-item>
-
-        <!-- 8. 高级：JSON（无层徽标；原结构化编辑器与 JSON 文本区都在这里） -->
-        <el-collapse-item :name="'json'" :data-testid="'layer-json'">
-          <template #title>
-            <span class="layer-head">
-              <span class="layer-head__plain">{{ t('paramLayer.json') }}</span>
-            </span>
-          </template>
-
-          <div class="emission-editor">
-            <!-- D-08：两个模板入口在既有编辑器旁并存，不替换任何既有录入方式 -->
-            <div class="template-toolbar">
-              <el-dropdown trigger="click" @command="onDownloadTemplate">
-                <el-button size="small" data-testid="template-export">
-                  {{ t('carbonTemplate.btnExport') }}
-                </el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item command="POWGEN_25">{{ t('carbonTemplate.exportPowgen') }}</el-dropdown-item>
-                    <el-dropdown-item command="POWERGRID_9">{{ t('carbonTemplate.exportPowergrid') }}</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-              <el-upload
-                :auto-upload="false"
-                :show-file-list="false"
-                accept=".xlsx"
-                :disabled="importing"
-                :on-change="(file: { raw: File }) => onImportFile(file.raw)"
-              >
-                <el-button size="small" :loading="importing" data-testid="template-import">
-                  {{ t('carbonTemplate.btnImport') }}
-                </el-button>
-              </el-upload>
-            </div>
-
-            <!-- 实测层已变更但用户手改过 JSON：只提示，不静默覆盖 -->
-            <div v-if="jsonManuallyEdited" class="json-dirty" data-testid="json-manually-edited">
-              <span>{{ t('paramLayer.jsonDirty.manuallyEdited') }}</span>
-              <el-button link type="primary" size="small" data-testid="json-regenerate" @click="regenerateEmissionData">
-                {{ t('paramLayer.jsonDirty.regenerate') }}
-              </el-button>
-            </div>
-
-            <el-form-item prop="emissionData">
-              <!--
-                D-15-08 / 判据 5：三列估算器（排放源 × 活动 × 因子）已整体删除。
-                JSON 文本区是「高级」组内唯一的直接编辑入口，默认不展开；
-                主路径是上方「本期实测」层。
-              -->
-              <div class="emission-editor__body" data-testid="json-emission-editor">
-                <p class="json-hint">{{ t('paramLayer.jsonDirectHint') }}</p>
-                <el-input
-                  v-model="formModel.emissionData"
-                  type="textarea"
-                  :rows="6"
-                  :placeholder="t('carbonUpload.placeholderEmissionData')"
-                  data-testid="create-emission"
-                  @input="onEmissionDataManualInput"
-                />
-                <p class="json-hint">{{ t('structuredForm.jsonHint') }}</p>
-                <!--
-                  D0 回归：三列删除后构成清单仍以 emissionData 为唯一输入。
-                  不再传 `authoritative-total`——表单侧没有「自己算的合计」可对照，
-                  传一个派生值只会让清单自我印证，失去核对意义。
-                -->
-                <EmissionComposition :data="formModel.emissionData" />
-              </div>
-            </el-form-item>
-          </div>
-        </el-collapse-item>
       </el-collapse>
 
       <!--
         报告口径：只读标签，不可手填（REQ-P-10 / 判据 7 / T-15-50）。
-        口径由系统按「填数来源」写入：表单主路径 = 国标参数法，
-        模板导入 = 后端给的带「（导入）」值或国标模板参数法。
+        口径由系统按「填数来源」写入：两数路径 = 国标参数法。
         原 textarea（data-testid="create-method"）已删除，用户不能再自称任何标准。
       -->
       <el-form-item :label="t('carbonUpload.labelMethod')" data-testid="calc-method-readonly">
@@ -1889,77 +953,10 @@ defineExpose({
       </el-button>
     </template>
   </el-dialog>
-
-  <!-- 导入预览弹窗：valid=true 展示「算出的排放量」，valid=false 只展示错误清单（D-04 / D-05） -->
-  <el-dialog
-    v-model="importDialogVisible"
-    :title="importPreview?.valid ? t('carbonTemplate.previewTitle') : t('carbonTemplate.previewInvalidTitle')"
-    width="900px"
-    destroy-on-close
-    data-testid="import-preview-dialog"
-  >
-    <template v-if="importPreview">
-      <!-- 解析成功：小计 + 逐行明细 + 净电量为负提示 -->
-      <template v-if="importPreview.valid">
-        <div class="import-summary">
-          <span>{{ t('carbonTemplate.importTitle') }}: <strong>{{ templateTypeLabel(importPreview.templateType) }}</strong></span>
-          <span>{{ t('carbonTemplate.previewRows') }}: <strong>{{ importPreview.rowCount }}</strong></span>
-          <span>
-            {{ t('carbonTemplate.previewTotal') }}:
-            <strong>{{ formatNumber(importPreview.totalEmission, '-', 4) }} tCO2e</strong>
-          </span>
-        </div>
-        <el-alert
-          v-if="importPreview.netElectricityNegative"
-          data-testid="import-net-negative"
-          type="warning"
-          :closable="false"
-          show-icon
-          :title="t('carbonTemplate.previewNetNegative')"
-        />
-        <EmissionDataPanel :data="importPreview.emissionData" />
-      </template>
-
-      <!-- 解析失败：错误能定位到单元格；50 条上限与真实总数都要说清楚 -->
-      <template v-else>
-        <el-alert
-          v-if="importPreview.truncated"
-          data-testid="import-errors-truncated"
-          type="error"
-          :closable="false"
-          show-icon
-          :title="t('carbonTemplate.errorsTruncated', { shown: importPreview.errors.length, total: importPreview.totalErrors })"
-        />
-        <el-table :data="importPreview.errors" border size="small">
-          <el-table-column prop="row" :label="t('carbonTemplate.colRow')" width="70" />
-          <el-table-column prop="column" :label="t('carbonTemplate.colColumn')" min-width="130" />
-          <el-table-column prop="cell" :label="t('carbonTemplate.colCell')" width="90">
-            <template #default="{ row }">
-              <span class="import-cell-address">{{ row.cell }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column :label="t('carbonTemplate.colReason')" min-width="180">
-            <template #default="{ row }">{{ errorText(row.errorCode) }}</template>
-          </el-table-column>
-          <el-table-column prop="expected" :label="t('carbonTemplate.colExpected')" min-width="140" />
-        </el-table>
-      </template>
-    </template>
-    <template #footer>
-      <el-button @click="importDialogVisible = false" :disabled="importing">{{ t('common.cancel') }}</el-button>
-      <el-button
-        type="primary"
-        data-testid="import-confirm"
-        :loading="importing"
-        :disabled="!importPreview?.valid"
-        @click="onConfirmImport"
-      >{{ t('carbonTemplate.btnConfirmImport') }}</el-button>
-    </template>
-  </el-dialog>
 </template>
 
 <style scoped>
-/* ---------- 六层折叠结构 ---------- */
+/* ---------- 三个折叠项 ---------- */
 .param-layers {
   margin: 4px 0 16px;
 }
@@ -1977,10 +974,13 @@ defineExpose({
   font-weight: 400;
 }
 
-.layer-head__plain {
+/* 块标题（报告信息 / 本期两数）：16px + 600，是该块唯一的层级 */
+.block-title {
+  margin: 0 0 8px;
+  color: var(--pen-ink);
+  font-size: var(--text-md);
   font-weight: 600;
-  color: var(--color-text);
-  font-size: var(--text-base);
+  line-height: 1.3;
 }
 
 .measured-layer {
@@ -1989,59 +989,106 @@ defineExpose({
   gap: 10px;
 }
 
-.fuel-block {
-  padding: 8px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface-elevated);
-}
-
-.fuel-block__head {
+/* ---------- 报告元信息：年份 + 季度 + 预览三者一行，窄屏换行 ---------- */
+.period-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
-  margin-bottom: 6px;
+  gap: 8px;
 }
 
-.fuel-block__name {
-  font-weight: 600;
-  color: var(--color-text);
-  font-size: var(--text-sm);
-  min-width: 72px;
-}
-
-.fuel-block__inputs {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-/* 燃料二态选择：两个并排按钮，选中态用语义令牌（不出现裸 hex） */
-.fuel-state {
-  display: inline-flex;
-  border: 1px solid var(--pen-border);
-  border-radius: 6px;
-  overflow: hidden;
-}
-
-.fuel-state__btn {
-  padding: 2px 10px;
-  border: none;
-  background: var(--pen-surface);
+.period-preview {
   color: var(--pen-muted);
-  font-size: var(--text-xs);
-  cursor: pointer;
+  font-size: var(--fs-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 本期两数：两个数字、两张单据、视觉可分离 ---------- */
+.two-number-section {
+  padding: 12px 16px;
+  border: 1px solid var(--pen-border);
+  border-radius: var(--radius-card);
+  background: var(--pen-sunken);
+}
+
+/* 每个数字段一条 3px 左竖条：核查报告用 info 色、电费单用 warn 色 */
+.two-number-block {
+  padding: 8px 0 8px 12px;
+  border-left: 3px solid var(--pen-pill-info-bd);
+}
+
+.two-number-block--bill {
+  border-left-color: var(--pen-pill-warn-bd);
+}
+
+.two-number-block__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.two-number-block__name {
+  color: var(--pen-ink);
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* 单据徽标：不是参数层徽标，故不用 ParameterSourceTag（其 layer 必须是 PARAM_LAYER 成员） */
+.doc-chip {
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: var(--fs-sub);
   white-space: nowrap;
 }
 
-.fuel-state__btn + .fuel-state__btn {
-  border-left: 1px solid var(--pen-border);
+.doc-chip--report {
+  border-color: var(--pen-pill-info-bd);
+  background: var(--pen-pill-info-bg);
+  color: var(--pen-pill-info-ink);
 }
 
-.fuel-state__btn--active {
-  background: var(--pen-action);
-  color: var(--pen-surface);
+.doc-chip--bill {
+  border-color: var(--pen-pill-warn-bd);
+  background: var(--pen-pill-warn-bg);
+  color: var(--pen-pill-warn-ink);
+}
+
+/* 单据差异说明带：跨满块宽的横向条带 */
+.two-number-gap-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--pen-note-bd);
+  border-bottom: 1px solid var(--pen-note-bd);
+  background: var(--pen-note-bg);
+  color: var(--pen-muted);
+  font-size: var(--fs-sub);
+  line-height: 1.6;
+  white-space: normal;
+}
+
+.two-number-formula,
+.two-number-factor-note {
+  margin: 6px 0 0;
+  color: var(--pen-muted);
+  font-size: var(--fs-sub);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+
+.two-number-factor-note {
+  margin-top: 2px;
+  color: var(--pen-muted);
+}
+
+/* 类别缺失横幅：warning 语义，不截断长句 */
+.two-number-category-alert {
+  margin-bottom: 12px;
+  white-space: normal;
 }
 
 .field-hint {
@@ -2113,84 +1160,10 @@ defineExpose({
   color: var(--color-status-warning);
 }
 
-/* ---------- 系统预置（只读层 + 可改路径） ---------- */
-.preset-layer {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.preset-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 10px;
-  padding: 6px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: var(--color-surface-elevated);
-  font-size: var(--text-sm);
-}
-
-.preset-row__label {
-  color: var(--color-text);
-  font-weight: 600;
-  min-width: 200px;
-}
-
-.preset-row__value {
-  color: var(--pen-ink);
-  font-variant-numeric: tabular-nums;
-}
-
-.preset-row__source {
-  color: var(--color-text-muted);
-  font-size: var(--text-xs);
-}
-
-/* ---------- 专业推导（只读层） ---------- */
-.derived-layer {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.derived-block {
-  padding: 8px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface-elevated);
-}
-
-.derived-block__name {
-  margin: 0 0 4px;
-  font-weight: 600;
-  color: var(--color-text);
-  font-size: var(--text-sm);
-}
-
 /* ---------- 配额参数 ---------- */
 .quota-layer {
   display: flex;
   flex-direction: column;
-}
-
-/* ---------- 精确核算（工具组，无层徽标） ---------- */
-.exact-layer {
-  display: flex;
-  flex-direction: column;
-}
-
-.exact-summary {
-  margin-left: auto;
-  padding: 0 8px;
-  border: 1px solid var(--pen-pill-pos-bd);
-  border-radius: 999px;
-  background: var(--pen-pill-pos-bg);
-  color: var(--pen-pill-pos-ink);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 /* 实测层底部的构成清单：保存前最终核对 */
@@ -2204,62 +1177,6 @@ defineExpose({
   margin: 0 0 6px;
   color: var(--color-text-muted);
   font-size: var(--text-sm);
-}
-
-/* ---------- 排放数据（高级 JSON 组） ---------- */
-.emission-editor {
-  width: 100%;
-}
-
-.emission-editor__body {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-}
-
-.json-dirty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--pen-note-bg);
-  border: 1px solid var(--pen-note-bd);
-  color: var(--pen-ink);
-  font-size: var(--text-xs);
-}
-
-.template-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.import-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin-bottom: 12px;
-  color: var(--color-text-muted);
-}
-
-.import-summary strong {
-  color: var(--color-text);
-}
-
-/* 单元格地址用等宽字体：C4 / AA12 这类坐标在比例字体下容易读错 */
-.import-cell-address {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.json-hint {
-  margin: 8px 0 0;
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-  line-height: 1.6;
 }
 
 /* 口径只读展示：标签 + ⓘ，下方附注存量原文（未标注时） */
@@ -2306,66 +1223,5 @@ defineExpose({
   margin-top: 2px;
   font-size: 11px;
   color: var(--color-text-muted);
-}
-
-/* ---------- 沿用上期：稳定参数与可核验来源 ---------- */
-.prior-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-}
-
-.prior-hint {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-  line-height: 1.6;
-}
-
-.prior-skipped {
-  margin: 0;
-  color: var(--color-status-warning);
-  font-size: var(--text-sm);
-}
-
-.prior-fuels {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-/* 每个煤种一行：名称 + 两个化验单值 + 统一来源标签 */
-.prior-fuel {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px 16px;
-  padding: 6px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: var(--color-surface-elevated);
-  font-size: var(--text-sm);
-  color: var(--color-text);
-}
-
-/* 未被预填的煤种不占视觉空间，但仍保留节点让后续分层 UI 可复用 */
-.prior-fuel:empty {
-  display: none;
-}
-
-.prior-fuel__name {
-  font-weight: 600;
-  min-width: 96px;
-}
-
-.prior-fuel__pair {
-  color: var(--color-text-muted);
-  white-space: nowrap;
-}
-
-.prior-fuel__pair strong {
-  color: var(--color-text);
-  font-variant-numeric: tabular-nums;
 }
 </style>

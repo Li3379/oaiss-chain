@@ -828,14 +828,16 @@ test.describe('OAISS CHAIN frontend full functional matrix', () => {
       await openPrimaryDialogFromToolbar(page)
       const dialog = page.locator('.el-dialog:visible').first()
       // Use data-testid selectors for reliable field targeting
-      // el-input renders data-testid on wrapper div, so target input/textarea inside
-      await dialog.locator('[data-testid="create-period"] input').fill('2024-Q1')
+      // el-input / el-select render data-testid on the wrapper div, so target input inside.
+      // 核算周期已拆成「年份 + 季度」两个结构化下拉（Phase 20 / D-20-03：元信息不计入 ≤4）
       await dialog.locator('[data-testid="create-title"] input').fill(`full-functional-report-${Date.now()}`)
-      await dialog.locator('[data-testid="create-emission"] textarea').fill(JSON.stringify({
-        scope1: [{ activity_data: '1', emission_factor: '1' }],
-        scope2: [{ activity_data: '2', emission_factor: '1' }],
-        scope3: [{ activity_data: '0', emission_factor: '1' }],
-      }))
+      await dialog.locator('[data-testid="create-period-year"]').click()
+      await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').first().click()
+      await dialog.locator('[data-testid="create-period-quarter"]').click()
+      await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').filter({ hasText: 'Q1' }).first().click()
+      // 排放数据只剩两个数字（Phase 20 / D-20-05：25 参入口整层不渲染）
+      await dialog.locator('[data-testid="two-number-scope1"] input').fill('2000')
+      await dialog.locator('[data-testid="two-number-scope2"] input').fill('42083.1142')
       // 口径已由系统按来源写入（REQ-P-10），表单不再有可填写的口径输入框
       await dialog.locator('.el-dialog__footer .el-button--primary').click()
       const toastText = await waitForAnyToast(page, 6000)
