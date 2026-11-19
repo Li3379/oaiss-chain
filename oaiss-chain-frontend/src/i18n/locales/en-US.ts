@@ -2250,7 +2250,7 @@ export default {
   },
   pageHints: {
     chainOps: 'The ledger is like writing in stone: it cannot be edited or deleted. This page only does two things: check whether local records match ledger facts, and re-deliver messages that never made it on-chain.',
-    carbonUpload: 'Enter the coal and electricity you used this year; the system totals your emissions, signs the report and sends it to a reviewer.',
+    carbonUpload: 'Enter the fossil fuel combustion emission from the verification report and the purchased electricity from the utility bill; the system computes scope 2 and submits it with a signature.',
     tradingMarket: 'Like an auction hall: buyers bid, sellers ask, and orders match automatically.',
     tradingP2P: 'Like a flea market: trade directly with another company at a price you both agree.',
     ordersManage: 'All orders you bought or sold are listed here. Unmatched orders can be cancelled anytime.',
