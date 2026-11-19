@@ -443,6 +443,64 @@ class EnterpriseRepositoryTest {
         );
     }
 
+    // ==================== enterprise_category round-trip（Phase 20 D-20-00） ====================
+
+    @Test
+    @DisplayName("企业类别 - 保存带类别的实体，clear 后能读回同一个值")
+    void savesAndReadsEnterpriseCategory() {
+        // Given - userId / creditCode 取未被既有夹具占用的大数值，避开唯一键
+        LocalDateTime now = LocalDateTime.now();
+        Enterprise withCategory = Enterprise.builder()
+                .userId(6101L)
+                .enterpriseName("发电口径企业")
+                .creditCode("91110108MA01CATG01")
+                .certStatus(2)
+                .enterpriseCategory("POWER_GEN")
+                .build();
+        withCategory.setDeleted(false);
+        withCategory.setCreatedAt(now);
+        withCategory.setUpdatedAt(now);
+
+        // When - 真正落库再 detach，避免读到持久化上下文里同一个实例
+        Enterprise saved = entityManager.persistAndFlush(withCategory);
+        Long id = saved.getId();
+        entityManager.clear();
+
+        // Then
+        Enterprise reloaded = enterpriseRepository.findById(id).orElseThrow();
+        assertThat(reloaded.getEnterpriseCategory())
+                .as("enterprise_category 必须能往返存取：写入 POWER_GEN 后读回 POWER_GEN"
+                        + "（Phase 20 D-20-00 要求该列是一等业务列）")
+                .isEqualTo("POWER_GEN");
+    }
+
+    @Test
+    @DisplayName("企业类别 - 未设置类别时读回 null 而不是空串")
+    void nullEnterpriseCategoryReadsBackAsNull() {
+        // Given - 不设 enterpriseCategory
+        LocalDateTime now = LocalDateTime.now();
+        Enterprise withoutCategory = Enterprise.builder()
+                .userId(6102L)
+                .enterpriseName("未标注类别企业")
+                .creditCode("91110108MA01CATG02")
+                .certStatus(2)
+                .build();
+        withoutCategory.setDeleted(false);
+        withoutCategory.setCreatedAt(now);
+        withoutCategory.setUpdatedAt(now);
+
+        // When
+        Enterprise saved = entityManager.persistAndFlush(withoutCategory);
+        Long id = saved.getId();
+        entityManager.clear();
+
+        // Then - 必须是 null：NULL 承载「制造业不适用 / 未标注待补全」两种真实语义，
+        // 空串会把它们抹成第三态，D-20-00 的缺值降级分支就无从判断
+        assertThat(enterpriseRepository.findById(id).orElseThrow().getEnterpriseCategory())
+                .as("未设置 enterprise_category 时必须读回 null 而不是空串（D-20-00 的双 NULL 语义）")
+                .isNull();
+    }
+
     // ==================== Batch 1: 交易对手搜索 ====================
 
     @Test
