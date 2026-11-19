@@ -154,6 +154,9 @@ public class EnterpriseService {
                 .carbonTradable(account == null ? BigDecimal.ZERO : nz(account.getTradable()))
                 .licenseUrl(e.getLicenseUrl())
                 .certStatus(e.getCertStatus())
+                // 与实体字段顺序一致（certStatus 之后）；刻意不做 null → "" 归一，
+                // 「未标注」与「标注为空」在企业类别上是两种语义（D-20-00）。
+                .enterpriseCategory(e.getEnterpriseCategory())
                 .createdAt(e.getCreatedAt())
                 .updatedAt(e.getUpdatedAt())
                 .build();

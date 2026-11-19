@@ -80,6 +80,15 @@ public class EnterpriseInfoResponse {
     /** 认证状态（0-未认证, 1-认证中, 2-已认证, 3-认证失败） */
     private Integer certStatus;
 
+    /**
+     * 企业核算类别：POWER_GEN（发电）/ POWER_GRID（电网）/ null。
+     *
+     * <p>{@code null} 表示未标注，前端按发电口径降级并出横幅提示（D-20-00 / D-20-01）。
+     * 服务端**原样透出 null，不归一成空串**——空串会被前端误判成「已标注的空值」，
+     * 与「未标注」在双语义里不是一回事。</p>
+     */
+    private String enterpriseCategory;
+
     /** 创建时间 */
     private LocalDateTime createdAt;
 

@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.lenient;
@@ -94,6 +95,29 @@ class EnterpriseServiceTest {
         when(enterpriseRepository.findByUserIdAndDeletedFalse(20L)).thenReturn(Optional.empty());
 
         assertThrows(RuntimeException.class, () -> enterpriseService.getEnterpriseInfo(20L));
+    }
+
+    @Test
+    @DisplayName("getEnterpriseInfo 透出 enterpriseCategory（D-20-00 / D-20-01）")
+    void getEnterpriseInfo_exposesEnterpriseCategory() {
+        enterprise.setEnterpriseCategory("POWER_GEN");
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(20L)).thenReturn(Optional.of(enterprise));
+
+        EnterpriseInfoResponse result = enterpriseService.getEnterpriseInfo(20L);
+
+        assertEquals("POWER_GEN", result.getEnterpriseCategory(),
+                "企业只读响应必须带核算口径，否则前端横幅永远判定为缺值");
+    }
+
+    @Test
+    @DisplayName("getEnterpriseInfo 未标注类别时返回 null（不是空串）")
+    void getEnterpriseInfo_unsetCategory_returnsNull() {
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(20L)).thenReturn(Optional.of(enterprise));
+
+        EnterpriseInfoResponse result = enterpriseService.getEnterpriseInfo(20L);
+
+        assertNull(result.getEnterpriseCategory(),
+                "null 与 \"\" 在 D-20-00 的双语义里不是一回事，响应必须原样透出 null");
     }
 
     @Test
