@@ -885,11 +885,11 @@ class CarbonControllerTest {
     // ==================== 沿用上期参数（REQ-P-04 / REQ-P-05） ====================
 
     @Test
-    @DisplayName("沿用上期参数-企业角色调用返回 200 且响应体含 found 字段")
+    @DisplayName("沿用上期参数-审核员带 enterpriseId 调用返回 200（D-20-02 放开读取）")
     void testGetPriorPeriodParamsReturnsFound() throws Exception {
         UsernamePasswordAuthenticationToken authentication =
-                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
-                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+                new UsernamePasswordAuthenticationToken(reviewerUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_REVIEWER")));
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
         PriorPeriodParamsResponse response = PriorPeriodParamsResponse.builder()
@@ -909,10 +909,11 @@ class CarbonControllerTest {
                 .skippedRejectedPeriods(List.of())
                 .build();
 
-        when(carbonService.getPriorPeriodParams(any(JwtUserDetails.class), eq(2026), eq(1)))
+        when(carbonService.getPriorPeriodParams(any(JwtUserDetails.class), eq(1L), eq(2026), eq(1)))
                 .thenReturn(response);
 
-        mockMvc.perform(get("/carbon/prior-params").param("year", "2026").param("quarter", "1"))
+        mockMvc.perform(get("/carbon/prior-params")
+                        .param("enterpriseId", "1").param("year", "2026").param("quarter", "1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.found").value(true))
@@ -921,18 +922,18 @@ class CarbonControllerTest {
                 .andExpect(jsonPath("$.data.statusText").value("审核通过"));
 
         verify(carbonService, times(1))
-                .getPriorPeriodParams(any(JwtUserDetails.class), eq(2026), eq(1));
+                .getPriorPeriodParams(any(JwtUserDetails.class), eq(1L), eq(2026), eq(1));
     }
 
     @Test
     @DisplayName("沿用上期参数-found=false 时 reason 原样透出（业务结果，仍是 200）")
     void testGetPriorPeriodParamsNotFoundIsBusinessResult() throws Exception {
         UsernamePasswordAuthenticationToken authentication =
-                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
-                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+                new UsernamePasswordAuthenticationToken(reviewerUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_REVIEWER")));
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
-        when(carbonService.getPriorPeriodParams(any(JwtUserDetails.class), eq(2026), isNull()))
+        when(carbonService.getPriorPeriodParams(any(JwtUserDetails.class), eq(1L), eq(2026), isNull()))
                 .thenReturn(PriorPeriodParamsResponse.builder()
                         .found(false)
                         .reason("上期报告被驳回，无可用参数")
@@ -942,14 +943,42 @@ class CarbonControllerTest {
                         .build());
 
         // 年度报告（不带 quarter）也必须是合法请求
-        mockMvc.perform(get("/carbon/prior-params").param("year", "2026"))
+        mockMvc.perform(get("/carbon/prior-params").param("enterpriseId", "1").param("year", "2026"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.found").value(false))
                 .andExpect(jsonPath("$.data.reason").value("上期报告被驳回，无可用参数"))
                 .andExpect(jsonPath("$.data.skippedRejectedPeriods[0]").value("2025-Q4"));
 
         verify(carbonService, times(1))
-                .getPriorPeriodParams(any(JwtUserDetails.class), eq(2026), isNull());
+                .getPriorPeriodParams(any(JwtUserDetails.class), eq(1L), eq(2026), isNull());
+    }
+
+    @Test
+    @DisplayName("沿用上期参数-企业角色带 enterpriseId 仍 200，但服务收到的是 null（参数被忽略）")
+    void testGetPriorPeriodParamsEnterpriseIgnoresEnterpriseId() throws Exception {
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        when(carbonService.getPriorPeriodParams(any(JwtUserDetails.class), isNull(), eq(2026), eq(1)))
+                .thenReturn(PriorPeriodParamsResponse.builder()
+                        .found(false)
+                        .reason("无上期报告")
+                        .params(java.util.Map.of())
+                        .derivedKeys(List.of())
+                        .skippedRejectedPeriods(List.of())
+                        .build());
+
+        // 企业传了别人的 enterpriseId，控制器仍然把 null 传给服务层——
+        // 服务层据此走凭据派生，跨企业读取不被打开（T-20-01）
+        mockMvc.perform(get("/carbon/prior-params")
+                        .param("enterpriseId", "999").param("year", "2026").param("quarter", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.found").value(false));
+
+        verify(carbonService, times(1))
+                .getPriorPeriodParams(any(JwtUserDetails.class), isNull(), eq(2026), eq(1));
     }
 
     @Test

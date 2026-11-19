@@ -839,9 +839,14 @@ public class CarbonService {
      *
      * <h2>租户边界（T-15-01 / T-15-02）</h2>
      *
-     * <p>企业 ID **只**来自 {@code enterpriseRepository.findByUserId(当前登录用户)}，
-     * 本方法签名里不存在任何企业 ID 或报告 ID 入参——跨租户读取在服务层结构性地不可能。
-     * 前端也没有可传的此类参数。</p>
+     * <p>企业角色（含 {@code roles == null} 的无角色主体）的企业 ID **只**来自
+     * {@code enterpriseRepository.findByUserId(当前登录用户)}：即使请求里带了
+     * {@code enterpriseId}，该分支也完全不读它——跨租户读取在服务层结构性地不可能。</p>
+     *
+     * <p>只有 ADMIN / REVIEWER（审核复算与管理核对需要）才允许用 {@code enterpriseId}
+     * 显式指定企业，且必须非空，否则抛 {@code error.prior.enterpriseRequired}。
+     * 防线形式从「签名里没有 ID 入参」升级为「有入参但企业角色不读它」——
+     * 结构性约束保持不变，能力按 D-20-02 放开。</p>
      *
      * <h2>被驳回报告的边界（REQ-P-04）</h2>
      *
@@ -863,15 +868,16 @@ public class CarbonService {
      * 该式与前端 {@code gbTable1.deriveCarbonContent} 的
      * {@code C × 1e6 / NCV / 100} 互为逆运算，单测断言互逆。</p>
      *
-     * @param currentUser 已认证用户（企业 ID 的唯一来源）
-     * @param year        目标核算年度（必填）
-     * @param quarter     目标核算季度 1-4；年度报告传 null 或 0
+     * @param currentUser  已认证用户（企业角色下企业 ID 的唯一来源）
+     * @param enterpriseId 目标企业 ID；仅 ADMIN/REVIEWER 使用且必须非空，其余角色忽略
+     * @param year         目标核算年度（必填）
+     * @param quarter      目标核算季度 1-4；年度报告传 null 或 0
      */
     @Transactional(readOnly = true)
     public PriorPeriodParamsResponse getPriorPeriodParams(JwtUserDetails currentUser,
+                                                           Long enterpriseId,
                                                            Integer year, Integer quarter) {
-        Enterprise enterprise = enterpriseRepository.findByUserId(currentUser.getUserId())
-                .orElseThrow(() -> CarbonException.submitFailed(ENTERPRISE_NOT_FOUND));
+        Enterprise enterprise = resolveEnterpriseForPriorParams(currentUser, enterpriseId);
 
         // 0 是前端「年度报告」选项的取值，语义等同「不限定季度」——不归一的话
         // `periodQuarter < 0` 恒假，年度报告会一条上期都取不到。
@@ -950,6 +956,41 @@ public class CarbonService {
                 .derivedKeys(List.of())
                 .skippedRejectedPeriods(skippedRejectedPeriods)
                 .build();
+    }
+
+    /**
+     * 解析「要读哪家企业」的上期参数（T-20-01）。
+     *
+     * <p>ADMIN / REVIEWER 允许用 {@code enterpriseId} 显式指定企业（审核复算、管理核对
+     * 需要跨企业读取），为空直接报「必须指定企业 ID」而不是静默回落到自己的企业——
+     * 审核员通常没有企业档案，静默回落只会得到一句含糊的「企业不存在」。</p>
+     *
+     * <p>其余角色（含 ENTERPRISE 与 {@code roles == null} 的无角色主体）**完全忽略**
+     * {@code enterpriseId}，继续走凭据派生。这就是 T-15-01 / T-15-02 的延续：
+     * 企业侧编造 {@code enterpriseId} 不产生任何效果。</p>
+     *
+     * <p>角色判定必须是 null 安全的：{@code CarbonServiceTest.setUp} 构造的
+     * {@code currentUser} 只设 {@code userId}/{@code username}，{@code roles} 恒为 null。
+     * 形状照抄 {@code assertEnterpriseOwnsReport}（同文件内已因同样原因做过防护）。</p>
+     *
+     * @param currentUser  已认证用户
+     * @param enterpriseId 调用方想读的企业 ID（仅 ADMIN/REVIEWER 有效）
+     * @return 解析出的企业档案
+     */
+    private Enterprise resolveEnterpriseForPriorParams(JwtUserDetails currentUser, Long enterpriseId) {
+        List<String> roles = currentUser == null ? null : currentUser.getRoles();
+        boolean canPickEnterprise = roles != null
+                && (roles.contains("ADMIN") || roles.contains("REVIEWER"));
+        if (canPickEnterprise) {
+            if (enterpriseId == null) {
+                throw BusinessException.of(ErrorCode.PARAM_ERROR, "error.prior.enterpriseRequired");
+            }
+            return enterpriseRepository.findById(enterpriseId)
+                    .filter(e -> !e.getDeleted())
+                    .orElseThrow(() -> CarbonException.submitFailed(ENTERPRISE_NOT_FOUND));
+        }
+        return enterpriseRepository.findByUserId(currentUser.getUserId())
+                .orElseThrow(() -> CarbonException.submitFailed(ENTERPRISE_NOT_FOUND));
     }
 
     /** 从一份报告的 {@code emissionData} 抽出的稳定参数（内部载体，不外泄） */

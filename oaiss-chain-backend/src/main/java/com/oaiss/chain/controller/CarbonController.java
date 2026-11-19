@@ -509,13 +509,16 @@ public class CarbonController {
     }
 
     /**
-     * 【业务功能】：查询本企业上一期可沿用的稳定参数与来源（REQ-P-04 / REQ-P-05）
+     * 【业务功能】：查询指定企业上一期可沿用的稳定参数与来源（REQ-P-04 / REQ-P-05）
      * 【对应前端页面】：views/enterprise/CarbonUpload.vue (/enterprise/carbon/upload) 的报表单弹窗
      * 【对应前端API】：api/carbon.ts -> getPriorPeriodParams()
      * 【可见UI操作】：创建态选定核算周期后，煤种小节的化验单字段被预填并在每个值旁显示 ⓘ 来源
      * <p>
-     * <b>本端点不接受任何企业或报告标识</b>：企业由 {@code @AuthenticationPrincipal} 派生。
-     * 这是 T-15-01 / T-15-02 的结构性防线——query 可自由构造，但构造不出「查别家企业」。
+     * <b>企业角色不接受企业标识</b>：企业由 {@code @AuthenticationPrincipal} 派生，
+     * 传入的 {@code enterpriseId} 被服务层完全忽略。
+     * <b>审核与管理角色必须显式指定企业</b>（D-20-02：审核员复算核对需要跨企业读取）。
+     * 这是 T-15-01 / T-15-02 的结构性防线的延续——形式从「签名里没有 ID」升级为
+     * 「有 ID 但企业角色不读它」。
      * <p>
      * {@code found=false} 仍是 HTTP 200：它是业务结果（无上期/上期被驳回），
      * 前端据 {@code reason} 显示一行说明，不需要当成错误处理。
@@ -524,8 +527,10 @@ public class CarbonController {
     @GetMapping("/prior-params")
     @Operation(
             summary = "Get prior period params",
-            description = "Derive the previous reporting period's stable carbon params for the "
-                    + "authenticated enterprise, with provenance. Rejected reports are excluded.",
+            description = "Derive the previous reporting period's stable carbon params, with provenance. "
+                    + "Enterprise callers get their own enterprise from credentials and any supplied "
+                    + "enterpriseId is ignored; REVIEWER/ADMIN must supply enterpriseId. "
+                    + "Rejected reports are excluded.",
             security = @SecurityRequirement(name = "Bearer Authentication")
     )
     @ApiResponses(value = {
@@ -537,17 +542,34 @@ public class CarbonController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "403",
-                    description = "Forbidden - caller is not an enterprise account"
+                    description = "Forbidden - caller is neither an enterprise, reviewer nor admin account"
+            ),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                    responseCode = "400",
+                    description = "enterpriseId missing for a reviewer/admin caller"
             )
     })
-    @PreAuthorize("hasRole('ENTERPRISE')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'REVIEWER', 'ENTERPRISE')")
     public ApiResponse<PriorPeriodParamsResponse> getPriorPeriodParams(
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
+            @Parameter(description = "被查询企业ID；仅 ADMIN/REVIEWER 需要且必须提供，企业角色忽略")
+            @RequestParam(required = false) Long enterpriseId,
             @Parameter(description = "目标核算年度", required = true)
             @RequestParam Integer year,
             @Parameter(description = "目标核算季度 1-4；年度报告不传")
             @RequestParam(required = false) Integer quarter) {
-        return ApiResponse.success(carbonService.getPriorPeriodParams(currentUser, year, quarter));
+        // 企业角色传什么 enterpriseId 都不往下传：服务层据此走凭据派生。
+        // 与服务层 resolveEnterpriseForPriorParams 的角色判定重复，是刻意的双层防线（T-20-01）——
+        // 任一层被误改，另一层仍然拒绝跨企业读取。
+        Long effectiveEnterpriseId = canPickEnterprise(currentUser) ? enterpriseId : null;
+        return ApiResponse.success(
+                carbonService.getPriorPeriodParams(currentUser, effectiveEnterpriseId, year, quarter));
+    }
+
+    /** null 安全的「可指定企业」判定：仅 ADMIN / REVIEWER（形状与 CarbonService 内的判定一致）。 */
+    private static boolean canPickEnterprise(JwtUserDetails currentUser) {
+        java.util.List<String> roles = currentUser == null ? null : currentUser.getRoles();
+        return roles != null && (roles.contains("ADMIN") || roles.contains("REVIEWER"));
     }
 
     /**
