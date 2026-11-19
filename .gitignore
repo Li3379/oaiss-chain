@@ -333,3 +333,4 @@ gui-test-screenshots/
 # autoresearch session state (local ledger + node scripts)
 .auto/config.json
 .auto/log.jsonl
+.auto/_i18n_orphans.txt
