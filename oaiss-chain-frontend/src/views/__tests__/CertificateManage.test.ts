@@ -99,6 +99,15 @@ const stubs = {
     props: ['modelValue', 'placeholder'],
     emits: ['update:modelValue'],
   },
+  'el-select': {
+    template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><slot /></select>',
+    props: ['modelValue', 'placeholder', 'clearable', 'filterable', 'loading'],
+    emits: ['update:modelValue'],
+  },
+  'el-option': {
+    template: '<option :value="value">{{ label }}</option>',
+    props: ['label', 'value'],
+  },
 }
 
 function mountComponent() {
@@ -150,7 +159,7 @@ describe('CertificateManage.vue', () => {
     await flushPromises()
 
     const vm = wrapper.vm as unknown as {
-      issueForm: { enterpriseId: string }
+      issueForm: { enterpriseId: string; enterpriseCategory: string }
       handleIssueAdmission: () => Promise<void>
     }
 
@@ -158,9 +167,46 @@ describe('CertificateManage.vue', () => {
     await vm.handleIssueAdmission()
     await flushPromises()
 
-    expect(issueEnterpriseAdmission).toHaveBeenCalledWith(8)
+    // 未选类别 → 第二参数为 undefined（请求不带 body，服务端保持原有类别）
+    expect(issueEnterpriseAdmission).toHaveBeenCalledWith(8, undefined)
     expect(ElMessage.success).toHaveBeenCalledWith('certificateManage.issueSuccess')
     expect(getEnterpriseAdmissionList).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('sends the selected enterprise category when issuing', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      issueForm: { enterpriseId: string; enterpriseCategory: string }
+      handleIssueAdmission: () => Promise<void>
+    }
+
+    vm.issueForm.enterpriseId = '8'
+    vm.issueForm.enterpriseCategory = 'POWER_GRID'
+    await vm.handleIssueAdmission()
+    await flushPromises()
+
+    // issueForm.enterpriseId 是字符串，handleIssueAdmission 内已 Number(...)
+    expect(issueEnterpriseAdmission).toHaveBeenCalledWith(8, 'POWER_GRID')
+    wrapper.unmount()
+  })
+
+  it('clears the enterprise category when the issue dialog reopens', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      issueForm: { enterpriseId: string; enterpriseCategory: string }
+      issueDialogVisible: boolean
+    }
+
+    vm.issueForm.enterpriseCategory = 'POWER_GEN'
+    vm.issueDialogVisible = true
+    await flushPromises()
+
+    expect(vm.issueForm.enterpriseCategory).toBe('')
     wrapper.unmount()
   })
 

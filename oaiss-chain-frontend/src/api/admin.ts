@@ -65,13 +65,21 @@ export function getEnterpriseAdmissionList(params?: PageRequest): Promise<Enterp
 }
 
 /**
- * 【业务功能】：审核并向合规排碳企业正式签发市场准入证书
+ * 【业务功能】：审核并向合规排碳企业正式签发市场准入证书（可选同时确定企业核算类别）
  * 【对应前端页面】：CertificateManage.vue (/admin/certificates)
- * 【界面触发操作】：在企业准入列表操作列点击【签发准入证书】按钮
+ * 【界面触发操作】：在企业准入列表操作列点击【签发准入证书】按钮，可选出「企业类别」后确认
  * 【后端对应端点】：AdminController -> POST /admin/enterprise-admission/{id}/issue
+ *
+ * 第二参数缺省时不发送请求体，服务端保持该企业原有类别不变（D-20-01 向后兼容）。
  */
-export function issueEnterpriseAdmission(enterpriseId: number): Promise<EnterpriseAdmissionResponse> {
-  return request.post(`/admin/enterprise-admission/${enterpriseId}/issue`)
+export function issueEnterpriseAdmission(
+  enterpriseId: number,
+  enterpriseCategory?: 'POWER_GEN' | 'POWER_GRID',
+): Promise<EnterpriseAdmissionResponse> {
+  return request.post(
+    `/admin/enterprise-admission/${enterpriseId}/issue`,
+    enterpriseCategory ? { enterpriseCategory } : undefined,
+  )
 }
 
 /**

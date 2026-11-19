@@ -3,6 +3,7 @@ package com.oaiss.chain.security;
 import com.oaiss.chain.controller.CarbonController;
 import com.oaiss.chain.controller.CopilotController;
 import com.oaiss.chain.controller.EmissionController;
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.CarbonPredictionRequest;
 import com.oaiss.chain.dto.CarbonPredictionResponse;
@@ -12,6 +13,7 @@ import com.oaiss.chain.dto.EmissionGapPlanResponse;
 import com.oaiss.chain.dto.EmissionRatingRequest;
 import com.oaiss.chain.dto.TemplatePreviewResponse;
 import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.service.CarbonPredictionService;
 import com.oaiss.chain.service.CarbonService;
@@ -521,6 +523,84 @@ class EndpointAuthorizationTest {
         return new MockMultipartFile("file", "t.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 new byte[]{0x50, 0x4B, 0x03, 0x04});
+    }
+
+    // ==================== prior-params（D-20-02：ADMIN / REVIEWER / ENTERPRISE） ====================
+
+    @Test
+    @DisplayName("沿用上期参数-企业角色放行，且 enterpriseId 不被下传给服务层（T-20-01）")
+    void priorParams_enterpriseRole_isAllowedButIgnoresEnterpriseId() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            CarbonService carbonService = ctx.getBean(CarbonService.class);
+            authenticateAs("ENTERPRISE");
+
+            // 不抛异常即「授权放行」。参数被忽略的事实由服务层测试证明
+            // （CarbonServiceTest#testGetPriorPeriodParamsUsesDerivedEnterpriseId）。
+            controller.getPriorPeriodParams(currentPrincipal(), 999L, 2026, 1);
+
+            // 控制器这一层就已经把企业角色的 enterpriseId 抹成 null——双层防线的第一层
+            Mockito.verify(carbonService, Mockito.times(1))
+                    .getPriorPeriodParams(Mockito.any(), Mockito.isNull(), Mockito.eq(2026), Mockito.eq(1));
+        }
+    }
+
+    @Test
+    @DisplayName("沿用上期参数-审核员带 enterpriseId 放行（D-20-02 放开读取）")
+    void priorParams_reviewerRole_isAllowedWithEnterpriseId() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            CarbonService carbonService = ctx.getBean(CarbonService.class);
+            authenticateAs("REVIEWER");
+
+            controller.getPriorPeriodParams(currentPrincipal(), 1L, 2026, 1);
+
+            Mockito.verify(carbonService, Mockito.times(1))
+                    .getPriorPeriodParams(Mockito.any(), Mockito.eq(1L), Mockito.eq(2026), Mockito.eq(1));
+        }
+    }
+
+    @Test
+    @DisplayName("沿用上期参数-审核员不带 enterpriseId 由服务层拒绝（控制器不做兜底）")
+    void priorParams_reviewerRoleWithoutEnterpriseId_isDeniedByService() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            CarbonService carbonService = ctx.getBean(CarbonService.class);
+            authenticateAs("REVIEWER");
+
+            // MinimalConfig 把 CarbonService 注册为 Mockito.mock：不打桩会返回 null，
+            // 控制器会正常返回 200，assertThrows 必然失败。所以桩必须真的抛。
+            when(carbonService.getPriorPeriodParams(any(), Mockito.isNull(), any(), any()))
+                    .thenThrow(BusinessException.of(ErrorCode.PARAM_ERROR, "error.prior.enterpriseRequired"));
+
+            assertThrows(BusinessException.class,
+                    () -> controller.getPriorPeriodParams(currentPrincipal(), null, 2026, 1),
+                    "错误必须来自服务层，而不是控制器靠授权注解兜底");
+        }
+    }
+
+    @Test
+    @DisplayName("模板导入-Phase 20 回归锚点：D-20-02 未改动此授权（仅 ADMIN）")
+    void importTemplate_adminOnly_regression() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+
+            authenticateAs("ENTERPRISE");
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.importTemplate(xlsxFile()),
+                    "企业不应能导入模板（本轮未改动该授权）");
+
+            authenticateAs("REVIEWER");
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.importTemplate(xlsxFile()),
+                    "审核员不应能替企业写草稿数据（本轮未改动该授权）");
+
+            CarbonTemplateService templateService = ctx.getBean(CarbonTemplateService.class);
+            when(templateService.importAndPreview(any())).thenReturn(
+                    TemplatePreviewResponse.builder().valid(true).templateType("POWGEN_25").rowCount(0).build());
+            authenticateAs("ADMIN");
+            assertNotNull(controller.importTemplate(xlsxFile()), "管理员仍应放行");
+        }
     }
 
     @Test

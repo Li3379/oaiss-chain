@@ -70,7 +70,12 @@ const qualificationTotal = ref(0)
 
 const issueDialogVisible = ref(false)
 const issueType = ref<'admission' | 'qualification'>('admission')
-const issueForm = reactive({ enterpriseId: '', reviewerId: '' })
+const issueForm = reactive({
+  enterpriseId: '',
+  reviewerId: '',
+  // 企业类别随签发一并写入（D-20-01）；空串 = 不选，保持原有类别不变
+  enterpriseCategory: '' as '' | 'POWER_GEN' | 'POWER_GRID',
+})
 
 /** 签发企业下拉：信誉排名提供企业名单（enterpriseId 直接可用于签发） */
 const enterpriseOptions = ref<Array<{ enterpriseId: number; label: string }>>([])
@@ -93,6 +98,14 @@ async function loadEnterpriseOptions(): Promise<void> {
 watch(issueType, () => {
   issueForm.enterpriseId = ''
   issueForm.reviewerId = ''
+  issueForm.enterpriseCategory = ''
+})
+
+/** 每次打开签发弹窗都从干净状态开始，避免上一家的类别被带到下一家 */
+watch(issueDialogVisible, (visible) => {
+  if (visible) {
+    issueForm.enterpriseCategory = ''
+  }
 })
 
 async function fetchAdmissionData(): Promise<void> {
@@ -187,9 +200,10 @@ async function handleIssueAdmission(): Promise<void> {
   }
 
   try {
-    await issueEnterpriseAdmission(id)
+    await issueEnterpriseAdmission(id, issueForm.enterpriseCategory || undefined)
     ElMessage.success(t('certificateManage.issueSuccess'))
     issueDialogVisible.value = false
+    issueForm.enterpriseCategory = ''
     await fetchAdmissionData()
   } catch {
     ElMessage.error(t('certificateManage.issueFailed'))
@@ -524,6 +538,19 @@ onMounted(() => {
             />
           </el-select>
         </el-form-item>
+        <el-form-item :label="t('certificateManage.categoryLabel')">
+          <el-select
+            v-model="issueForm.enterpriseCategory"
+            clearable
+            :placeholder="t('certificateManage.categoryPlaceholder')"
+            style="width: 100%"
+            data-testid="issue-enterprise-category"
+          >
+            <el-option :label="t('certificateManage.categoryPowerGen')" value="POWER_GEN" />
+            <el-option :label="t('certificateManage.categoryPowerGrid')" value="POWER_GRID" />
+          </el-select>
+          <div class="field-hint">{{ t('certificateManage.categoryHint') }}</div>
+        </el-form-item>
       </el-form>
       <el-form v-else>
         <el-form-item :label="t('certificateManage.colReviewerId')">
@@ -549,5 +576,13 @@ onMounted(() => {
 
 .certificate-tabs :deep(.el-tabs__header) {
   margin-bottom: var(--space-4);
+}
+
+/* 签发弹窗内下拉的说明行（与 CarbonReportForm 的 field-hint 同形） */
+.field-hint {
+  margin: 4px 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.6;
 }
 </style>
