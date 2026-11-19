@@ -329,3 +329,7 @@ gui-test-screenshots/
 # rebuild-baseline.sh 在 DROP 前把 mysqldump --no-data 的结果写到这里；
 # 它是本地恢复手段，不是源码。
 /backups/
+
+# autoresearch session state (local ledger + node scripts)
+.auto/config.json
+.auto/log.jsonl
