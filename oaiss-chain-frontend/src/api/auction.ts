@@ -155,5 +155,6 @@ export function getProcurementAdvice(payload: {
   current_market_price?: number
   enterprise_name?: string
 }): Promise<ProcurementAdviceResponse> {
-  return request.post('/copilot/procurement-advice', payload)
+  // 同 askPolicyQa：后端 block 30s，全局超时 15s 会让真实 LLM 的生成被前端先行掐断。
+  return request.post('/copilot/procurement-advice', payload, { timeout: 45000 })
 }

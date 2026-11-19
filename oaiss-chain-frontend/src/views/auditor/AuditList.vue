@@ -649,6 +649,11 @@ onUnmounted(() => clearAiContext())
       :title="t('auditList.panelTitle')"
       :meta="t('auditList.panelMeta', { total })"
     >
+      <!--
+        不要给 el-alert 传 #default 插槽：Element Plus 里 default 插槽**取代** description
+        的渲染位置，实测会让整句说明消失，只剩标题和按钮——而这句说明正是
+        「暂无数据 ≠ 没有工单」的唯一解释。刷新按钮因此放到标题行内。
+      -->
       <el-alert
         v-if="loadFailed"
         type="error"
@@ -658,8 +663,11 @@ onUnmounted(() => clearAiContext())
         :title="t('auditList.loadFailed')"
         :description="t('auditList.loadFailedHint')"
       >
-        <template #default>
-          <el-button size="small" @click="fetchData">{{ t('common.refresh') }}</el-button>
+        <template #title>
+          <span class="load-failed-alert__title">
+            {{ t('auditList.loadFailed') }}
+            <el-button size="small" @click="fetchData">{{ t('common.refresh') }}</el-button>
+          </span>
         </template>
       </el-alert>
       <el-table :data="tableData" v-loading="loading">
@@ -888,6 +896,16 @@ onUnmounted(() => clearAiContext())
   gap: var(--space-2);
   font-size: var(--fs-sub);
   color: var(--pen-muted);
+}
+
+.load-failed-alert {
+  margin-bottom: var(--space-3);
+}
+
+.load-failed-alert__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
 }
 
 .identity-line,

@@ -236,5 +236,6 @@ export function getAiReportAnalysis(payload: {
   desulf_emission?: number
   emission_details?: unknown
 }): Promise<AiReportAnalysisResponse> {
-  return request.post('/copilot/report-analysis', payload)
+  // 同 askPolicyQa：后端 block 30s，全局超时 15s 会让真实 LLM 的生成被前端先行掐断。
+  return request.post('/copilot/report-analysis', payload, { timeout: 45000 })
 }
