@@ -11,10 +11,16 @@ vi.mock('../../api/file', () => ({
   getPresignedUrl: vi.fn(() => Promise.resolve('https://minio.example.com/presigned-download')),
 }))
 
-vi.mock('vue-router', () => ({
-  useRoute: vi.fn(() => ({ params: { id: '42' } })),
-  useRouter: vi.fn(() => ({ push: vi.fn() })),
-}))
+// 用 importOriginal 保留真实导出：本页新引入的 AiAssistantFab → api → request → router/index.ts
+// 在模块加载期就调用 createRouter/createWebHistory，整体替换 vue-router 会把它打断。
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: vi.fn(() => ({ params: { id: '42' } })),
+    useRouter: vi.fn(() => ({ push: vi.fn() })),
+  }
+})
 
 vi.mock('element-plus', async (importOriginal) => {
   const actual = (await importOriginal() as Record<string, unknown>)
@@ -97,6 +103,10 @@ const stubs = {
   'el-icon': {
     template: '<i class="el-icon"><slot /></i>',
   },
+  // 悬浮球不是本文件被测对象（其行为由 AiContextHosts / AiAssistantFab 专测覆盖），
+  // stub 掉避免整条 api → request → router 链被加载：本文件只 mock 了 useRoute/useRouter，
+  // 而 router/index.ts 需要完整的 createRouter/createWebHistory 导出。
+  AiAssistantFab: true,
 }
 
 const mockReport = {

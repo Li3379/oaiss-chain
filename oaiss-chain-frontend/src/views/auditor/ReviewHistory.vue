@@ -13,7 +13,7 @@
  *     * GET /api/v1/reviewer/history -> getReviewHistory() 分页查询审核历史归档
  * ==============================================================================
  */
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { CircleCheck, CircleClose, DataAnalysis, List } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
@@ -25,8 +25,13 @@ import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
+import AiAssistantFab from '../../components/AiAssistantFab.vue'
+import { useAppStore } from '../../store'
+import { useAiContext } from '../../composables/useAiContext'
 
 const { t } = useI18n()
+const appStore = useAppStore()
+const { setAiContext, clearAiContext } = useAiContext()
 
 type ReviewHistoryRow = CarbonReportResponse & {
   enterpriseName: string
@@ -120,6 +125,21 @@ const overviewStats = computed(() => {
 })
 
 onMounted(() => fetchData())
+
+/**
+ * AI 上下文：审核历史是本页「有当前实体」的唯一来源——单击表格行即把该报告
+ * 写入上下文。用 `row-click` 而非选中态：历史归档是只读回溯，
+ * 单选高亮会暗示「可以批量操作」，而这里没有任何批量动作。
+ */
+function onRowClick(row: ReviewHistoryRow): void {
+  if (!row?.id) {
+    clearAiContext()
+    return
+  }
+  setAiContext({ page: 'review-history', entityType: 'REPORT', entityId: row.id })
+}
+
+onUnmounted(() => clearAiContext())
 </script>
 
 <template>
@@ -138,7 +158,7 @@ onMounted(() => fetchData())
       :title="t('reviewHistory.panelTitle')"
       :meta="t('reviewHistory.panelMeta', { total })"
     >
-      <el-table :data="tableData" v-loading="loading">
+      <el-table :data="tableData" v-loading="loading" @row-click="onRowClick">
         <el-table-column prop="reportNo" :label="t('reviewHistory.colReportNo')" min-width="180" show-overflow-tooltip />
         <el-table-column prop="enterpriseName" :label="t('reviewHistory.colEnterpriseName')" min-width="180" />
         <el-table-column prop="title" :label="t('reviewHistory.colReportTitle')" min-width="200" show-overflow-tooltip />
@@ -170,6 +190,8 @@ onMounted(() => fetchData())
         />
       </template>
     </DataPanel>
+
+    <AiAssistantFab :role="appStore.role" page="review-history" entity-type="REPORT" />
   </section>
 </template>
 

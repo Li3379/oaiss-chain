@@ -249,6 +249,51 @@ describe('AuditList.vue', () => {
     await flushPromises()
 
     expect(ElMessage.error).toHaveBeenCalledWith('auditList.loadFailed')
+    // 失败必须留下可见痕迹：空表格不等于「今天没有工单」
+    expect((wrapper.vm as unknown as { loadFailed: boolean }).loadFailed).toBe(true)
+    expect(wrapper.find('.load-failed-alert').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('加载资质失败时显示「暂不可用」而不是「未签发」', async () => {
+    vi.mocked(getMyReviewerQualification).mockRejectedValueOnce(new Error('network error'))
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      qualificationLoadState: string
+      qualificationStatus: unknown
+      qualificationStatusText: string
+      qualificationStatusType: string
+    }
+
+    expect(getMyReviewerQualification).toHaveBeenCalled()
+    expect(vm.qualificationLoadState).toBe('failed')
+    expect(vm.qualificationStatus).toBeNull()
+    // 核心断言：不知道 ≠ 没有。失败态绝不得渲染成「未签发」。
+    expect(vm.qualificationStatusText).toBe('certificateManage.statusUnavailable')
+    expect(vm.qualificationStatusText).not.toBe('certificateManage.notIssued')
+    expect(vm.qualificationStatusType).toBe('warning')
+    expect(wrapper.text()).not.toContain('certificateManage.notIssued')
+    wrapper.unmount()
+  })
+
+  it('资质接口返回空列表时才显示「未签发」', async () => {
+    vi.mocked(getMyReviewerQualification).mockResolvedValueOnce([])
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      qualificationLoadState: string
+      qualificationStatusText: string
+      qualificationStatusType: string
+    }
+
+    expect(vm.qualificationLoadState).toBe('loaded')
+    expect(vm.qualificationStatusText).toBe('certificateManage.notIssued')
+    expect(vm.qualificationStatusType).toBe('info')
     wrapper.unmount()
   })
 

@@ -49,7 +49,7 @@ import { useI18n } from 'vue-i18n'
 import { logout as apiLogout } from '../api/auth'
 import { useAppStore } from '../store'
 import AdmissionStatusBanner from '../components/AdmissionStatusBanner.vue'
-import { MENU_BY_ROLE, RAIL_BY_ROLE, ROLE, groupChildrenFor, type MenuItem, type RailItem, type RoleType } from '../config/menu'
+import { MENU_BY_ROLE, RAIL_BY_ROLE, ROLE, groupChildrenFor, type MenuItem, type RailIconName, type RailItem, type RoleType } from '../config/menu'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
 import NotificationBell from '../components/NotificationBell.vue'
 
@@ -71,13 +71,21 @@ const SECTION_ICONS: Record<string, Component> = {
   'menu.monitoringCenter': Monitor,
   'menu.systemManage': Setting,
   'menu.dataManage': DataBoard,
-  'menu.certificationManage': Stamp,
-  'menu.certificateManage': Key,
+  // 与 RAIL_ICONS 对齐：同一菜单项在展开态（SECTION_ICONS）与图标栏（RAIL_ICONS）
+  // 必须是同一枚图标，否则折叠/展开会在用户眼皮底下换图标。
+  // 「认证管理」用 Key 与「项目核证」的 Stamp 区分：核证是盖章动作，认证管理是证书本身。
+  'menu.certificationManage': Key,
+  // 管理员「证书管理」用 Files 与审核员「认证管理」的 Key 区分：前者是台账，后者是操作。
+  'menu.certificateManage': Files,
   'menu.searchCenter': Search,
 }
 
-/* 图标栏图标注册表：config/menu.ts 里的 RailItem.icon 是字符串名，这里解析为组件 */
-const RAIL_ICONS: Record<string, Component> = {
+/**
+ * 图标栏图标注册表：`RailItem.icon` 的类型是 `RailIconName` 联合类型，
+ * 因此这张表用 `Record<RailIconName, Component>` 声明 —— 少注册一个图标会编译失败，
+ * 不会在运行时静默渲染成空白方块（那是导航曾经塌过的形态）。
+ */
+const RAIL_ICONS: Record<RailIconName, Component> = {
   DataAnalysis,
   Tickets,
   Coin,

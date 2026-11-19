@@ -19,7 +19,7 @@
  * 【刻意不展示】：严格遵守 Phase 8 R1 边界（D-10-06 / T-10-03），企业端视图仅呈现业务存证生效结论与上链时间。
  * ==============================================================================
  */
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
@@ -38,11 +38,16 @@ import PageHeader, { type PageHeaderAction } from '../../components/pen/PageHead
 import DataPanel from '../../components/pen/DataPanel.vue'
 import StatusTag from '../../components/StatusTag.vue'
 import EmissionDataPanel from '../../components/EmissionDataPanel.vue'
+import AiAssistantFab from '../../components/AiAssistantFab.vue'
+import { useAppStore } from '../../store'
+import { useAiContext } from '../../composables/useAiContext'
 import { methodLabel, isUnlabeledMethod } from '../../config/reportMethod'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const appStore = useAppStore()
+const { setAiContext, clearAiContext } = useAiContext()
 
 const reportId = computed(() => Number(route.params.id))
 const loading = ref(false)
@@ -365,6 +370,21 @@ const loadReport = async () => {
 }
 
 watch(reportId, () => { void loadReport() }, { immediate: true })
+
+/**
+ * AI 上下文：本页是「当前实体」最完整的宿主——实体主键直接来自路由参数，
+ * 不需要用户先选中某一行。报告加载成功才写入，避免把拼不出 / 不存在的 id 送进
+ * `GET /copilot/context`（后端会按归属校验，无效 id 只会换来一次 404）。
+ */
+watch(report, (next) => {
+  if (next?.id) {
+    setAiContext({ page: 'carbon-report-detail', entityType: 'REPORT', entityId: next.id })
+  } else {
+    clearAiContext()
+  }
+})
+
+onUnmounted(() => clearAiContext())
 </script>
 
 <template>
@@ -777,6 +797,8 @@ watch(reportId, () => { void loadReport() }, { immediate: true })
         <el-button type="primary">{{ t('carbonReportDetail.backToList') }}</el-button>
       </router-link>
     </el-empty>
+
+    <AiAssistantFab :role="appStore.role" page="carbon-report-detail" entity-type="REPORT" />
   </section>
 </template>
 

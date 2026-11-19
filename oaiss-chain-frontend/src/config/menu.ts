@@ -56,6 +56,38 @@ export interface MenuItem {
  *     （`groupChildrenFor` + `.sub-nav`）。因此图标栏条目数收敛为 6 个高频入口，
  *     而不是叶子路由的数量——后者会让图标栏重新变成一条竖向菜单。
  */
+/**
+ * 图标栏可用的 Element Plus 图标名（单一真相源）。
+ *
+ * 为什么要把它变成联合类型：`layout/index.vue` 的 `RAIL_ICONS` 是一张手工注册表，
+ * 图标名写错时模板的 `v-if="railIcon(item)"` 只会**静默**渲染成空白方块 ——
+ * 没有报错、没有警告，线上才发现。收窄成联合类型后，写错名在 `vue-tsc --noEmit`
+ * 阶段就红；同时 `Record<RailIconName, Component>` 也保证注册表不漏项。
+ *
+ * 新增图标时：先加到这里，再在 `layout/index.vue` 的 `RAIL_ICONS` 里注册组件。
+ */
+export type RailIconName =
+  | 'Aim'
+  | 'Coin'
+  | 'Cpu'
+  | 'DataAnalysis'
+  | 'DataBoard'
+  | 'Document'
+  | 'Files'
+  | 'Histogram'
+  | 'Key'
+  | 'Link'
+  | 'Medal'
+  | 'Monitor'
+  | 'Search'
+  | 'Setting'
+  | 'Stamp'
+  | 'Switch'
+  | 'Tickets'
+  | 'TrendCharts'
+  | 'User'
+  | 'Wallet'
+
 export interface RailItem {
   /** 完整菜单名 i18n 键（aria-label 与悬浮提示用） */
   label: string
@@ -64,7 +96,7 @@ export interface RailItem {
   /** 点击后进入的路由（分组的首叶子） */
   path: string
   /** Element Plus 图标组件名，由 layout 的图标注册表解析 */
-  icon: string
+  icon: RailIconName
   /** 该入口覆盖的叶子路由，用于高亮判定（分组入口需要覆盖所有子页） */
   match: string[]
 }

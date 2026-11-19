@@ -94,10 +94,13 @@ vi.mock('element-plus', async (importOriginal) => {
 import TradingMarket from '../enterprise/TradingMarket.vue'
 import AuditList from '../auditor/AuditList.vue'
 import CarbonUpload from '../enterprise/CarbonUpload.vue'
+import ReviewHistory from '../auditor/ReviewHistory.vue'
+import CarbonReportDetail from '../enterprise/CarbonReportDetail.vue'
+import { routeLocationKey } from 'vue-router'
 import { useAiContext } from '../../composables/useAiContext'
 import { getAuctionOrders, getMatchResults, getMyOrders } from '../../api/auction'
-import { getPendingReports } from '../../api/reviewer'
-import { getMyReports } from '../../api/carbon'
+import { getPendingReports, getReviewHistory } from '../../api/reviewer'
+import { getMyReports, getReport } from '../../api/carbon'
 import { useCertificateStatus } from '../../composables/useCertificateStatus'
 import i18n from '../../i18n'
 
@@ -129,7 +132,7 @@ const stubs = {
   'el-table': {
     name: 'ElTable',
     props: { data: { type: Array, default: () => [] }, border: {}, emptyText: {}, loading: {} },
-    emits: ['selection-change', 'row-dblclick'],
+    emits: ['selection-change', 'row-dblclick', 'row-click'],
     setup(
       props: { data?: Record<string, unknown>[] },
       { slots, emit }: { slots: Record<string, (() => any[]) | undefined>; emit: (e: string, v: unknown) => void },
@@ -141,7 +144,11 @@ const stubs = {
             (props.data ?? []).map((row) =>
               h(
                 'tr',
-                { class: 'el-table-row', onDblclick: () => emit('row-dblclick', row) },
+                {
+                  class: 'el-table-row',
+                  onDblclick: () => emit('row-dblclick', row),
+                  onClick: () => emit('row-click', row),
+                },
                 (slots.default?.() ?? []).map((column: any) => h('td', cloneVNode(column, { row }))),
               ),
             ),
@@ -390,6 +397,95 @@ describe('AI 上下文接线契约', () => {
 
     wrapper.unmount()
     expect(context.value).toBeNull()
+  })
+
+  it('ReviewHistory 单击行写 REPORT 上下文，卸载后清空', async () => {
+    vi.mocked(getReviewHistory).mockResolvedValue({
+      items: [pendingReport],
+      total: 1,
+      page: 0,
+      size: 10,
+      totalPages: 1,
+    } as never)
+
+    const wrapper = mountHost(ReviewHistory)
+    await flushPromises()
+
+    const rows = wrapper.findAll('tr.el-table-row')
+    expect(rows.length, '历史行应已渲染').toBeGreaterThan(0)
+    await rows[0].trigger('click')
+    await flushPromises()
+
+    expect(context.value).toEqual({
+      page: 'review-history',
+      entityType: 'REPORT',
+      entityId: 42,
+    })
+
+    wrapper.unmount()
+    expect(context.value).toBeNull()
+  })
+
+  it('CarbonReportDetail 报告加载成功后按 id 写 REPORT 上下文', async () => {
+    vi.mocked(getReport).mockResolvedValue(pendingReport as never)
+
+    // 本页的实体主键来自路由参数，必须覆盖全局 stub 的 routeLocationKey 才能构出有效 id。
+    const wrapper = mount(CarbonReportDetail as never, {
+      global: {
+        plugins: [getActivePinia()!],
+        stubs,
+        provide: {
+          [routeLocationKey]: {
+            path: '/enterprise/carbon/reports/42',
+            fullPath: '/enterprise/carbon/reports/42',
+            params: { id: '42' },
+            query: {},
+            hash: '',
+            name: 'EnterpriseCarbonReportDetail',
+            meta: {},
+            matched: [],
+          },
+        },
+      },
+    }) as ReturnType<typeof mount>
+    await flushPromises()
+
+    expect(getReport).toHaveBeenCalledWith(42)
+    expect(context.value).toEqual({
+      page: 'carbon-report-detail',
+      entityType: 'REPORT',
+      entityId: 42,
+    })
+
+    wrapper.unmount()
+    expect(context.value).toBeNull()
+  })
+
+  it('CarbonReportDetail 报告不存在时不写入上下文', async () => {
+    vi.mocked(getReport).mockResolvedValue(null as never)
+
+    const wrapper = mount(CarbonReportDetail as never, {
+      global: {
+        plugins: [getActivePinia()!],
+        stubs,
+        provide: {
+          [routeLocationKey]: {
+            path: '/enterprise/carbon/reports/999',
+            fullPath: '/enterprise/carbon/reports/999',
+            params: { id: '999' },
+            query: {},
+            hash: '',
+            name: 'EnterpriseCarbonReportDetail',
+            meta: {},
+            matched: [],
+          },
+        },
+      },
+    }) as ReturnType<typeof mount>
+    await flushPromises()
+
+    expect(context.value).toBeNull()
+    wrapper.unmount()
   })
 
   it('useAiContext 是模块级单例：两处调用拿到同一个 ref', () => {

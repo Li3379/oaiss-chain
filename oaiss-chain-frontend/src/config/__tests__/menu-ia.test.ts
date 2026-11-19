@@ -376,6 +376,86 @@ describe('壳层二级导航已接线（不是只写在数据里）', () => {
   })
 })
 
+describe('图标注册表守卫（防空白方块）', () => {
+  const layoutSrc = readSource('src/layout/index.vue')
+
+  it('RAIL_ICONS 声明为 Record<RailIconName, Component>（少注册即编译失败）', () => {
+    // 类型层面已由 vue-tsc 保证，这条断言是给「绕过类型」的改动上的第二道锁：
+    // 若有人把 Record<RailIconName, ...> 改回 Record<string, ...>，类型守卫就静默失效，
+    // 而图标写错只会渲染成空白方块——没有报错、没有警告。
+    expect(layoutSrc).toContain('Record<RailIconName, Component>')
+    expect(layoutSrc, 'RAIL_ICONS 退回 Record<string, ...> 会让错名图标静默变空白').not.toMatch(
+      /const RAIL_ICONS: Record<string, Component>/,
+    )
+  })
+
+  it('layout 从 config/menu 导入 RailIconName 类型', () => {
+    expect(layoutSrc).toContain('type RailIconName')
+  })
+
+  it('每个角色的每个图标入口都有非空且已注册的图标名', () => {
+    // 运行时兜底：类型只能约束「RailItem.icon 是已知名字」，
+    // 约束不了「RAIL_ICONS 真的注册了它」（两者靠 Record<RailIconName, ...> 对齐）。
+    // 这条断言把两者钉在一起，并覆盖全部四个角色，而非只有企业端。
+    const registered = new Set(
+      [...layoutSrc.matchAll(/^\s{2}([A-Z]\w+),$/gm)].map((m) => m[1]),
+    )
+    for (const role of Object.values(ROLE)) {
+      for (const item of RAIL_BY_ROLE[role]) {
+        expect(item.icon, `${role} 的 ${item.label} 缺少图标名`).toBeTruthy()
+        expect(
+          registered.has(item.icon),
+          `${role} 的 ${item.label} 使用了未注册的图标 ${item.icon}，图标栏会渲染成空白方块`,
+        ).toBe(true)
+      }
+    }
+  })
+
+  it('同一菜单项在展开态与图标栏使用同一枚图标', () => {
+    // 两个注册表分别驱动展开态菜单（SECTION_ICONS）与 72px 图标栏（RAIL_ICONS），
+    // 但同一个菜单项在两种形态下必须是同一枚图标——否则折叠/展开时图标会跳变。
+    // 实测曾有两处漂移：certificationManage（Stamp vs Key）、certificateManage（Key vs Files）。
+    const sectionBlock = layoutSrc.slice(
+      layoutSrc.indexOf('const SECTION_ICONS'),
+      layoutSrc.indexOf('}', layoutSrc.indexOf('const SECTION_ICONS')),
+    )
+    const sectionIcons: Record<string, string> = {}
+    for (const m of sectionBlock.matchAll(/'([\w.]+)':\s*(\w+)/g)) sectionIcons[m[1]] = m[2]
+
+    const railIcons: Record<string, string> = {}
+    for (const role of Object.values(ROLE)) {
+      for (const item of RAIL_BY_ROLE[role]) {
+        railIcons[item.label] = item.icon
+      }
+    }
+
+    const mismatched = Object.entries(railIcons)
+      .filter(([label, icon]) => label in sectionIcons && sectionIcons[label] !== icon)
+      .map(([label, icon]) => `${label}: 展开态 ${sectionIcons[label]} vs 图标栏 ${icon}`)
+
+    expect(mismatched, `同一菜单项两套图标，折叠/展开会跳变：\n${mismatched.join('\n')}`).toEqual([])
+  })
+
+  it('同一角色内图标不重复（语义区分度）', () => {
+    // 例外：管理员端的 chainOps 与 blockchain 是同一业务概念的两个面（运维入口 vs 浏览器），
+    // 允许共用 Link —— 这是刻意的视觉关联，不是撞车。
+    const allowedDuplicates: Record<string, string[]> = {
+      [ROLE.ADMIN]: ['Link'],
+    }
+    for (const role of Object.values(ROLE)) {
+      const icons = RAIL_BY_ROLE[role].map((item) => item.icon)
+      const allowed = new Set(allowedDuplicates[role] ?? [])
+      const duplicated = icons.filter(
+        (icon, index) => icons.indexOf(icon) !== index && !allowed.has(icon),
+      )
+      expect(
+        duplicated,
+        `${role} 角色内图标重复：${duplicated.join(', ')}。同一图标指向不同业务模块会削弱扫读辨识度`,
+      ).toEqual([])
+    }
+  })
+})
+
 describe('e2e smoke 断言与菜单数据同步（T-16-09）', () => {
   const spec = readSource('tests/e2e/smoke/enterprise.smoke.spec.ts')
 

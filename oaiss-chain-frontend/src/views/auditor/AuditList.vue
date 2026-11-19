@@ -74,6 +74,15 @@ const EMPTY_REVIEW_FORM: ReviewFormState = {
 
 const tableData = ref<ReviewerTableRow[]>([])
 const loading = ref(false)
+/**
+ * 列表加载失败标记。
+ *
+ * 为什么单独存一个布尔而不是只看 `tableData.length === 0`：
+ * 请求失败与「确实没有待审报告」在数据上都是空数组，但 el-table 的空态文案是「暂无数据」——
+ * 把故障渲染成业务结论，与资格证那个缺陷是同一个错误模式。
+ * failed 时必须让用户看见「加载失败」，而不是以为今天真的没有工单。
+ */
+const loadFailed = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -81,6 +90,15 @@ const activeTab = ref<'pending' | 'all'>('pending')
 const statisticsData = ref<ReviewerStatisticsResponse | null>(null)
 const reviewerInfoData = ref<ReviewerInfoResponse | null>(null)
 const qualificationStatus = ref<ReviewerQualificationResponse | null>(null)
+/**
+ * 资质加载结果三态。
+ *
+ * 为什么必须区分：`getMyReviewerQualification` 失败（网络/超时/500）与「确实没有签发」
+ * 在数据上都是空列表，但业务含义完全相反。曾把两者都渲染成「未签发」，
+ * 一次网络故障就让界面断言「你没有资格证」，审核员据此去联系管理员——而实际只是接口没返回。
+ * failed 态必须显示「暂不可用」，不得显示任何否定性业务结论。
+ */
+const qualificationLoadState = ref<'loading' | 'loaded' | 'failed'>('loading')
 
 const reviewDialogVisible = ref(false)
 const reviewForm = ref<ReviewFormState>({ ...EMPTY_REVIEW_FORM })
@@ -319,11 +337,16 @@ const normalizedStatistics = computed(() => {
 })
 
 const qualificationStatusType = computed(() => {
+  if (qualificationLoadState.value === 'failed') return 'warning'
   if (!qualificationStatus.value) return 'info'
   return qualificationStatus.value.status === 1 ? 'success' : 'danger'
 })
 
 const qualificationStatusText = computed(() => {
+  // failed 必须先于空值判断：加载失败时 qualificationStatus 也是 null，
+  // 若先判空就会把「不知道」渲染成「未签发」——这正是要修的那个缺陷。
+  if (qualificationLoadState.value === 'failed') return t('certificateManage.statusUnavailable')
+  if (qualificationLoadState.value === 'loading') return t('common.loading')
   if (!qualificationStatus.value) return t('certificateManage.notIssued')
   return qualificationStatus.value.status === 1 ? t('certificateManage.active') : t('certificateManage.revoked')
 })
@@ -361,6 +384,7 @@ function normalizeRow(row: CarbonReportResponse): ReviewerTableRow {
 
 async function fetchData(): Promise<void> {
   loading.value = true
+  loadFailed.value = false
   try {
     const params = {
       pageNum: currentPage.value,
@@ -373,6 +397,9 @@ async function fetchData(): Promise<void> {
     tableData.value = response.items.map(normalizeRow)
     total.value = response.total
   } catch {
+    tableData.value = []
+    total.value = 0
+    loadFailed.value = true
     ElMessage.error(t('auditList.loadFailed'))
   } finally {
     loading.value = false
@@ -522,11 +549,14 @@ function onTabChange(): void {
 }
 
 async function fetchQualificationStatus(): Promise<void> {
+  qualificationLoadState.value = 'loading'
   try {
     const list = await getMyReviewerQualification()
     qualificationStatus.value = list[0] ?? null
+    qualificationLoadState.value = 'loaded'
   } catch {
     qualificationStatus.value = null
+    qualificationLoadState.value = 'failed'
   }
 }
 
@@ -599,6 +629,9 @@ onUnmounted(() => clearAiContext())
         <span v-if="qualificationStatus" class="identity-sub">
           {{ qualificationStatus.certificateNo }}
         </span>
+        <span v-else-if="qualificationLoadState === 'failed'" class="identity-sub">
+          {{ t('certificateManage.statusUnavailableHint') }}
+        </span>
       </el-space>
       <div v-if="reviewerIdentityLine" class="identity-line">
         {{ reviewerIdentityLine }}
@@ -616,6 +649,19 @@ onUnmounted(() => clearAiContext())
       :title="t('auditList.panelTitle')"
       :meta="t('auditList.panelMeta', { total })"
     >
+      <el-alert
+        v-if="loadFailed"
+        type="error"
+        :closable="false"
+        show-icon
+        class="load-failed-alert"
+        :title="t('auditList.loadFailed')"
+        :description="t('auditList.loadFailedHint')"
+      >
+        <template #default>
+          <el-button size="small" @click="fetchData">{{ t('common.refresh') }}</el-button>
+        </template>
+      </el-alert>
       <el-table :data="tableData" v-loading="loading">
         <el-table-column prop="reportNo" :label="t('auditList.colReportNo')" min-width="180" show-overflow-tooltip />
         <el-table-column prop="enterpriseName" :label="t('auditList.colEnterpriseName')" min-width="180" />
