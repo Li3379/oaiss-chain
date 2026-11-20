@@ -443,4 +443,100 @@ class RegulatoryFindingServiceTest {
                 "第二次必须复用第一次建的那一条（走的是去重分支，不是新建）");
         verify(findingRepository, times(1)).save(any(RegulatoryFinding.class));
     }
+
+    // ==================== 两数载荷下的监管口径（REQ-S5-02 / T-21-05）====================
+
+    /**
+     * 两数报告（只有 scope1 + scope2）下的超排线索。
+     *
+     * <p><b>存在理由：</b>Phase 20 之后企业第一次可以只填两个数就提交报告，
+     * 此时 {@code totalEmission} 是 scope1 + scope2，而监管判定「排放超过许可」的依据
+     * 只能是 scope1（直接排放）对配额。若有人把 {@code totalEmission} 塞进这里，
+     * 报告 2（本来盈余）会变成超排，报告 1 的缺口从 1000 吨膨胀到 21000 吨，
+     * 监管据此催缴处罚就是错的。</p>
+     *
+     * <p><b>为什么必须用单参的 {@code findByEnterpriseIdAndDeletedFalse(Long)}：</b>
+     * {@code scanEnterprise} 实际调用的就是它。三参版本
+     * {@code (Long, Integer, Pageable)} 返回 {@code Page}，stub 到那个重载上不会生效，
+     * mock 会返回空列表，用例变成「永远没有线索」的假绿。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-02: 企业仅提交两数报告且产生缺口时，监管扫描准确识别 RULE_QUOTA_SHORTFALL 且吨数正确")
+    void scanEnterprise_twoNumberReport_triggersShortfallFinding() {
+        var shortfall = com.oaiss.chain.entity.CarbonReport.builder()
+                .enterpriseId(10L).reportNo("R1").title("t").reportType(1).emissionData("{}")
+                .scope1Emission(new java.math.BigDecimal("4000.00"))
+                .scope2Emission(new java.math.BigDecimal("20000.00"))
+                .totalEmission(new java.math.BigDecimal("24000.00"))
+                .quotaAllocatedAmount(new java.math.BigDecimal("3000.00"))
+                .build();
+        var surplus = com.oaiss.chain.entity.CarbonReport.builder()
+                .enterpriseId(10L).reportNo("R2").title("t").reportType(1).emissionData("{}")
+                .scope1Emission(new java.math.BigDecimal("2000.00"))
+                .scope2Emission(new java.math.BigDecimal("10000.00"))
+                .totalEmission(new java.math.BigDecimal("12000.00"))
+                .quotaAllocatedAmount(new java.math.BigDecimal("2500.00"))
+                .build();
+
+        when(carbonReportRepository.findByEnterpriseIdAndDeletedFalse(10L))
+                .thenReturn(List.of(shortfall, surplus));
+        when(tradeAuditRepository.countRejectedSince(anyInt(), any(LocalDateTime.class))).thenReturn(0L);
+
+        List<RegulatoryFinding> findings = service.scanEnterprise(10L);
+
+        RegulatoryFinding f = findings.stream()
+                .filter(x -> RegulatoryFinding.RULE_QUOTA_SHORTFALL.equals(x.getRuleCode()))
+                .findFirst().orElse(null);
+        assertNotNull(f, "报告 1 的 scope1 4000 超配额 3000，必须产出超排线索");
+        assertEquals(RegulatoryFinding.SEVERITY_CRITICAL, f.getSeverity(),
+                "超排缺口是最严重级别的线索");
+        assertEquals("1 份报告排放超出配额，累计缺口 1000.00 吨", f.getEvidence(),
+                "只统计报告 1 的 scope1 缺口 1000.00；把 scope2 计入会变成 21000.00，"
+                        + "把报告 2 误判会变成 2 份。实际: " + f.getEvidence());
+    }
+
+    /**
+     * 未履约清单的逐字段口径。
+     *
+     * <p><b>与线索的分工：</b>线索回答「有没有问题」，清单回答「差多少」，
+     * 监管催缴处罚依据的是后者。因此清单里的每一个数都必须对得上台账，
+     * 尤其是 {@code remainingShortfall} —— 它是抵扣后的真实待清缴量。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-02: 监管未履约清单 listShortfalls 正确输出两数报告的各项关键字段")
+    void listShortfalls_twoNumberReports_listsAccurateRemainingShortfall() {
+        var report = com.oaiss.chain.entity.CarbonReport.builder()
+                .enterpriseId(10L).reportNo("R3").title("t").reportType(1).emissionData("{}")
+                .scope1Emission(new java.math.BigDecimal("5000.00"))
+                .scope2Emission(new java.math.BigDecimal("15000.00"))
+                .totalEmission(new java.math.BigDecimal("20000.00"))
+                .quotaAllocatedAmount(new java.math.BigDecimal("4200.00"))
+                .shortfallOffset(new java.math.BigDecimal("100.00"))
+                .build();
+        report.setId(33L);
+        when(carbonReportRepository.findByDeletedFalse()).thenReturn(List.of(report));
+
+        List<Map<String, Object>> rows = service.listShortfalls();
+
+        assertEquals(1, rows.size(), "只有该报告有缺口，清单应恰好一行");
+        Map<String, Object> row = rows.get(0);
+        assertEquals(33L, row.get("reportId"));
+        assertEquals(0, ((java.math.BigDecimal) row.get("scope1Emission"))
+                        .compareTo(new java.math.BigDecimal("5000.00")),
+                "清单必须原样透出 scope1，实际: " + row.get("scope1Emission"));
+        assertEquals(0, ((java.math.BigDecimal) row.get("quotaAllocatedAmount"))
+                        .compareTo(new java.math.BigDecimal("4200.00")),
+                "配额必须原样透出，实际: " + row.get("quotaAllocatedAmount"));
+        assertEquals(0, ((java.math.BigDecimal) row.get("shortfallOffset"))
+                        .compareTo(new java.math.BigDecimal("100.00")),
+                "已抵扣量必须原样透出，实际: " + row.get("shortfallOffset"));
+        assertEquals(0, ((java.math.BigDecimal) row.get("remainingShortfall"))
+                        .compareTo(new java.math.BigDecimal("700.00")),
+                "剩余缺口 = 5000 − 4200 − 100 = 700.00，实际: " + row.get("remainingShortfall"));
+
+        // 反向守卫：若 scope2 混进分子，剩余缺口会是 20000 − 4200 − 100 = 15700.00
+        assertNotEquals(0, ((java.math.BigDecimal) row.get("remainingShortfall"))
+                        .compareTo(new java.math.BigDecimal("15700.00")),
+                "外购电排放不得进入未履约清单的缺口，实际: " + row.get("remainingShortfall"));
+    }
 }
