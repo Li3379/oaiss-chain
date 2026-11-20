@@ -420,6 +420,13 @@ public class ChainReconciliationService {
      * </ul>
      *
      * <p>「参与比对」定义：<b>库侧与链侧均非空</b>。仅一侧非空属差异，计入不符列表。</p>
+     *
+     * <p><b>未申报 ≠ 0（REQ-S5-03 / T-21-07）</b>：{@code parseProcessEmissions} 对缺失键
+     * 返回 {@code null}，链上快照以空串表达同一事实，{@code decimal()} 又把空串解析回
+     * {@code null}。于是两数报告（未申报过程排放）两侧同时为 {@code null} →
+     * {@link #checkDecimal} 首行 {@code if (db == null && chain == null) return;} 安全放行，
+     * 既不追加 diff 也不虚增可比对字段数。若一侧申报、另一侧留空（真实的存证缺失），
+     * 仍按「仅一侧非空 → 差异」精确报出，不因宽容而未申报而放过漏存证。</p>
      */
     private List<String> compareSnapshot(CarbonReport report, JsonNode chain) {
         List<String> diffs = new ArrayList<>();

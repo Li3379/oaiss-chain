@@ -34,6 +34,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -243,6 +244,62 @@ class CopilotContextServiceTest {
 
             CopilotContextResponse ok = service.resolve("p", "REPORT", 4L, user("REVIEWER"));
             assertThat(ok.getStatusCode()).isEqualTo(2);
+        }
+
+        /**
+         * REQ-S5-03：两数报告没有过程排放键时，上下文载荷保持「未申报」而非伪造 0。
+         *
+         * <p><b>为什么这条必须存在：</b>{@code CopilotContextService} 是
+         * {@code parseProcessEmissions} 的跨服务消费方——它把 {@code [0]} 塞进
+         * {@code summary.desulfEmission}，而 {@code CopilotController.sanitizeReportAnalysis}
+         * 会用它覆盖浏览器上报的 {@code desulf_emission}。语义从 ZERO 改成 null 后，
+         * 如果这里悄悄归一成 0，AI 复核的叙述里就会出现一个企业从未申报过的脱硫量。</p>
+         *
+         * <p><b>所选语义：保留 null。</b>由 {@code overrideOrRemove} 把浏览器上报的同名键
+         * 一并删除——「服务端无法证实」不等于「就是 0」，更不允许客户端自己填。</p>
+         */
+        @Test
+        @DisplayName("REQ-S5-03: 两数报告无过程排放键时不抛 NPE，desulfEmission 保持 null（不归一成 0）")
+        void toReportContext_twoNumberReportWithoutProcessKeys_doesNotThrowAndKeepsExplicitSemantics() {
+            stubMyEnterprise();
+            CarbonReport twoNumber = report(6L, MY_ENTERPRISE_ID, 3);
+            // 两数报告的真实形态：只有两个数值 + 因子三要素，没有任何过程排放键
+            twoNumber.setEmissionData("{\"scope1\":2000,\"scope2\":24000,"
+                    + "\"nationalStandardInputs\":{\"gridEmissionFactor\":0.5703}}");
+            when(carbonReportRepository.findByIdAndDeletedFalse(6L)).thenReturn(Optional.of(twoNumber));
+            when(enterpriseRepository.findById(MY_ENTERPRISE_ID)).thenReturn(Optional.of(myEnterprise()));
+
+            CopilotContextResponse response = assertDoesNotThrow(
+                    () -> service.resolve("p", "REPORT", 6L, user("ENTERPRISE")),
+                    "两数报告缺少过程排放键不得导致 NPE");
+
+            assertThat(response.getSummary()).containsKey("desulfEmission");
+            assertThat(response.getSummary().get("desulfEmission"))
+                    .as("未申报必须保持 null；若为 0 就是把从未申报的数字喂给 AI 叙述")
+                    .isNull();
+        }
+
+        /**
+         * 对照组：显式申报 0 吨脱硫时，上下文里必须是 {@code BigDecimal.ZERO} 而不是 null。
+         *
+         * <p>只有上一条时，把 {@code summary.put("desulfEmission", null)} 写死也能全绿；
+         * 这条把「未申报」与「申报了 0」区分开，方向反一次同样会被发现。</p>
+         */
+        @Test
+        @DisplayName("REQ-S5-03: 显式申报 0 吨脱硫时上下文取 ZERO，与未申报的 null 区分")
+        void toReportContext_explicitZeroDesulf_keepsZeroNotNull() {
+            stubMyEnterprise();
+            CarbonReport zeroDesulf = report(7L, MY_ENTERPRISE_ID, 3);
+            zeroDesulf.setEmissionData("{\"scope1\":2000,\"scope2\":24000,\"desulf\":0}");
+            when(carbonReportRepository.findByIdAndDeletedFalse(7L)).thenReturn(Optional.of(zeroDesulf));
+            when(enterpriseRepository.findById(MY_ENTERPRISE_ID)).thenReturn(Optional.of(myEnterprise()));
+
+            CopilotContextResponse response =
+                    service.resolve("p", "REPORT", 7L, user("ENTERPRISE"));
+
+            assertThat(response.getSummary().get("desulfEmission"))
+                    .as("显式申报的 0 必须原样保留，不得退化成「未申报」")
+                    .isEqualTo(BigDecimal.ZERO);
         }
     }
 

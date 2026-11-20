@@ -146,9 +146,24 @@ class ChainReconciliationServiceTest {
                 .thenReturn(reports);
     }
 
-    /** 构造一份 11 字段齐全的 v2 链上快照。 */
+    /**
+     * 构造一份 11 字段齐全的 v2 链上快照。
+     *
+     * <p><b>三项过程排放刻意留空串</b>（REQ-S5-03）：链上「未申报」的表达就是空串，
+     * {@code ChainReconciliationService.decimal()} 用 {@code text()} 取字段，空串归一为
+     * {@code null}，再由 {@code new BigDecimal(...)} 只在非空时才执行——两侧都 null 即
+     * 「未申报 vs 未申报」安全放行。若这里写 {@code "0"}，就变成「链上申报了 0 吨」，
+     * 与库侧未申报的 null 构成「仅一侧非空」，凭空产生三条假差异（两数报告对账假阳性）。
+     * </p>
+     *
+     * <p>也不能反过来给 {@code alignAllFields()} 设 {@code emissionData} 来回避：
+     * {@code compareSnapshot} 还会比对 {@code data} 原文，而本快照没有 {@code data} 键，
+     * 那样只是把 3 条假差异换成 1 条假差异，MATCHED 仍然到不了；
+     * 且 {@code reconcile_detectsDataFieldTampering} 正是依赖「库侧 emissionData 非空 +
+     * 快照无 data 键」这个组合。</p>
+     */
     private String v2Snapshot(String txHash) {
-        return "{\"reportId\":\"1\",\"reportNo\":\"CR-001\",\"enterpriseId\":\"1\",\"accountingPeriod\":\"2026-Q1\",\"totalEmission\":\"100.00\",\"scope1Emission\":\"80.00\",\"scope2Emission\":\"20.00\",\"scope3Emission\":\"0.00\",\"desulfEmission\":\"0\",\"transmissionLossEmission\":\"0\",\"sf6Emission\":\"0\",\"signature\":\"sig-001\",\"schemaVersion\":\"v2\",\"txHash\":\"" + txHash + "\"}";
+        return "{\"reportId\":\"1\",\"reportNo\":\"CR-001\",\"enterpriseId\":\"1\",\"accountingPeriod\":\"2026-Q1\",\"totalEmission\":\"100.00\",\"scope1Emission\":\"80.00\",\"scope2Emission\":\"20.00\",\"scope3Emission\":\"0.00\",\"desulfEmission\":\"\",\"transmissionLossEmission\":\"\",\"sf6Emission\":\"\",\"signature\":\"sig-001\",\"schemaVersion\":\"v2\",\"txHash\":\"" + txHash + "\"}";
     }
     @Test
     @DisplayName("第 1 行：已标记 HISTORICAL_MOCK → 不查链、txHashVerified=null")
@@ -257,6 +272,12 @@ class ChainReconciliationServiceTest {
     @Test
     @DisplayName("第 7 行：内容字段不符 → CONTENT_MISMATCH，mismatchFields 列出具体字段")
     void reconcile_marksContentMismatchWithFieldList() {
+        // 补 accountingPeriod / signatureData：过程排放三项改为「空串表达未申报」后，
+        // 侧不计入可比对字段，若不补这两项可比对字段会从 6 掉到 3，跌破
+        // MIN_COMPARABLE_FIELDS=4 而短路成 INSUFFICIENT_DATA（REQ-S5-03 的连锁效应）。
+        // 补齐用 alignAllFields() 的非过程部分，与快照取值一致 → 不引入新的差异。
+        onChainReport.setAccountingPeriod("2026-Q1");
+        onChainReport.setSignatureData("sig-001");
         stubAll(List.of(onChainReport));
         String snap = v2Snapshot("tx-001").replace("\"totalEmission\":\"100.00\"", "\"totalEmission\":\"150.00\"");
         when(blockchainService.queryReportSnapshot(1L)).thenReturn(snap);
@@ -274,8 +295,15 @@ class ChainReconciliationServiceTest {
     @DisplayName("第 7 行：过程排放（脱硫）不符也能被发现——快照专为可核验而加的字段")
     void reconcile_detectsProcessEmissionMismatch() {
         onChainReport.setEmissionData("{\"desulf\":25}");
+        // 补齐两项与快照一致的文本字段：过程排放留空后本夹具的可比对字段会从 6 降到 4，
+        // 恰好卡在 MIN_COMPARABLE_FIELDS 上。补到 6 让本用例继续只考察「脱硫差异能否被发现」，
+        // 而不是顺带考察下限判据（两者失败时的排障方向完全不同）。
+        onChainReport.setAccountingPeriod("2026-Q1");
+        onChainReport.setSignatureData("sig-001");
         stubAll(List.of(onChainReport));
-        String snap = v2Snapshot("tx-001").replace("\"desulfEmission\":\"0\"", "\"desulfEmission\":\"99\"");
+        // 目标必须从空串起替换：v2Snapshot 的过程排放已是 ""（未申报语义），
+        // 再拿 "0" 去 replace 是 no-op，链侧会一直留空 → 两侧 null → 判一致 → 用例假红。
+        String snap = v2Snapshot("tx-001").replace("\"desulfEmission\":\"\"", "\"desulfEmission\":\"99\"");
         when(blockchainService.queryReportSnapshot(1L)).thenReturn(snap);
 
         var result = chainReconciliationService.reconcile(1, 10);
@@ -289,6 +317,10 @@ class ChainReconciliationServiceTest {
     @DisplayName("第 7 行：data 明细被改但派生量一致 → CONTENT_MISMATCH（堵绕过路径）")
     void reconcile_detectsDataFieldTampering() {
         onChainReport.setEmissionData("{\"scope1\":100}");
+        // 同上：过程排放留空后可比对字段会跌破下限，补 accountingPeriod / signatureData
+        // 把计数抬回 5 ≥ 4。两项取值与快照一致，因此不引入除 data 之外的差异。
+        onChainReport.setAccountingPeriod("2026-Q1");
+        onChainReport.setSignatureData("sig-001");
         stubAll(List.of(onChainReport));
         // v2Snapshot 无 data 字段 → 链侧为 null、库侧非空 → 仅一侧非空即差异
         String snap = v2Snapshot("tx-001");
@@ -341,6 +373,55 @@ class ChainReconciliationServiceTest {
         onChainReport.setScope1Emission(new java.math.BigDecimal("80.00"));
         onChainReport.setScope2Emission(new java.math.BigDecimal("20.00"));
         onChainReport.setScope3Emission(new java.math.BigDecimal("0.00"));
+    }
+
+    /**
+     * REQ-S5-03 / T-21-07：两数报告未申报过程排放（null vs null）安全放行。
+     *
+     * <p><b>夹具为什么长这样（每一处都不可改）：</b></p>
+     * <ul>
+     *   <li><b>不设 {@code emissionData}</b>：两数报告本来就没有 {@code desulf} /
+     *       {@code transmissionLoss} / {@code sf6} 键，{@code emissionData} 为空即其真实形态。
+     *       设了反而会同时给出「desulf 已申报」的假事实。</li>
+     *   <li><b>调用 {@code alignAllFields()}</b>：补 signature / period / scope1-3，
+     *       让可比对字段数达到 8（≥ {@code MIN_COMPARABLE_FIELDS=4}）。</li>
+     *   <li><b>不给快照加 {@code data} 键</b>：{@code alignAllFields()} 不设 emissionData，
+     *       两侧 data 都是空 → {@code compareSnapshot:457} 的 {@code checkText} 走
+     *       「两侧皆空 → 不算差异」。若给快照加 data 而库里不设，反而人为制造一条
+     *       「仅一侧非空」差异，把用例自己写红。</li>
+     * </ul>
+     *
+     * <p><b>它防的是什么：</b>此前 {@code parseProcessEmissions} 把缺失键压成
+     * {@code BigDecimal.ZERO}，链上快照也写 {@code "0"}，两数报告上链后会被判成
+     * 「企业申报了 0 吨过程排放」。本用例锁定「未申报 ≠ 0」：两侧都是 null 时既不计入
+     * 可比对字段，也不产生任何差异。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-03: 两数报告未申报过程排放（null vs null）对账安全放行，不计入可比对字段")
+    void reconcile_twoNumberReportUndeclaredProcess_notComparedAsZero() {
+        alignAllFields(); // 不设 emissionData：两数报告的过程排放键本就不存在
+        stubAll(List.of(onChainReport));
+        // v2Snapshot 的过程排放三项已是空串（= 未申报），库侧亦为 null
+        when(blockchainService.queryReportSnapshot(1L)).thenReturn(v2Snapshot("tx-001"));
+
+        var result = chainReconciliationService.reconcile(1, 10);
+
+        assertEquals(0, result.getContentMismatch(),
+                "未申报 vs 未申报不得被判成内容不符（这正是两数报告对账假阳性）");
+        assertEquals(1, result.getMatched(), "两侧过程排放同为未申报，应判一致");
+
+        var row = result.getDetails().get(0);
+        @SuppressWarnings("unchecked")
+        var mismatchFields = (List<String>) row.get("mismatchFields");
+        assertTrue(mismatchFields == null || mismatchFields.isEmpty(),
+                "无差异时 mismatchFields 必须为空，实际: " + mismatchFields);
+        // 三项过程排放既不在差异列表里（null vs null 安全放行）
+        if (mismatchFields != null) {
+            assertTrue(!mismatchFields.contains("desulfEmission"));
+            assertTrue(!mismatchFields.contains("transmissionLossEmission"));
+            assertTrue(!mismatchFields.contains("sf6Emission"));
+        }
+        assertEquals("MATCHED", row.get("status"));
     }
     // ==================== 计数口径与不变量 ====================
 

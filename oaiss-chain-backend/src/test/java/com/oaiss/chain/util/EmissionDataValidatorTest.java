@@ -377,6 +377,92 @@ class EmissionDataValidatorTest {
         assertEquals(0, new BigDecimal("300").compareTo(r[3]));
     }
 
+    // ==================== REQ-S5-03：未申报 ≠ 0 ====================
+
+    /**
+     * 两数载荷（只有 scope1 + scope2）的三项过程排放必须是 {@code null}，不是 0。
+     *
+     * <p><b>为什么必须是 null：</b>「企业没有申报脱硫排放」与「企业申报了 0 吨脱硫排放」
+     * 是两个不同的事实。旧实现把前者压成 {@code BigDecimal.ZERO}，于是两数报告上链后
+     * 链上留下「0 吨」，对账时又与库侧的 0 判成「一致」——一次从未发生的申报被
+     * 永久固化成审计事实（T-21-07）。</p>
+     *
+     * <p>断言三个元素<b>逐个</b>为 null，而不是「长度为 3」：后者在三个元素都是 0 时也通过。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-03: 两数载荷（无过程排放键）返回 null/null/null，未申报不被当作 0")
+    void parseProcessEmissions_twoNumberPayload_returnsNullElements() {
+        String twoNumber = "{\"scope1\":2000,\"scope2\":24000,"
+                + "\"nationalStandardInputs\":{\"gridEmissionFactor\":0.5703}}";
+
+        BigDecimal[] process = EmissionDataValidator.parseProcessEmissions(twoNumber, objectMapper);
+
+        assertEquals(3, process.length, "三元组长度固定");
+        assertNull(process[0], "desulf 未申报 → null（不是 ZERO）");
+        assertNull(process[1], "transmissionLoss 未申报 → null（不是 ZERO）");
+        assertNull(process[2], "sf6 未申报 → null（不是 ZERO）");
+    }
+
+    /**
+     * 显式 0 仍是 0，显式数值原样提取，未填的第三项是 null —— 三者必须同时成立。
+     *
+     * <p>这条与上一条成对：只有「全部 null」一条用例时，把整个方法改成恒返回
+     * {@code {null,null,null}} 也能全绿。这里锁定「显式 0 与未申报不可互换」：
+     * {@code "desulf": 0.0} 必须得到 {@code BigDecimal.ZERO} 而不是 null，
+     * 否则「申报了 0」又被抹成「未申报」，方向反了一次同样错。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-03: 显式 0 与显式数值原样返回，未填项仍为 null（三态可区分）")
+    void parseProcessEmissions_withExplicitZeroOrValue_returnsCorrectBigDecimal() {
+        String payload = "{\"scope1\":100,\"desulf\":0.0,\"sf6\":12.3}";
+
+        BigDecimal[] process = EmissionDataValidator.parseProcessEmissions(payload, objectMapper);
+
+        assertNotNull(process[0], "显式申报 0 吨必须保留为 0，不得退化成「未申报」");
+        assertEquals(0, BigDecimal.ZERO.compareTo(process[0]),
+                "desulf 显式填 0.0 → ZERO，实际: " + process[0]);
+        assertNull(process[1], "transmissionLoss 未填 → null");
+        assertNotNull(process[2], "sf6 显式填 12.3 必须被提取");
+        assertEquals(0, new BigDecimal("12.3").compareTo(process[2]),
+                "sf6 应为 12.3，实际: " + process[2]);
+    }
+
+    /**
+     * 空白 / 非对象根 / 无法解析 一律 null，不抛异常（上链主流程不许被过程排放拖垮）。
+     *
+     * <p>这条同时锁定「异常兜底不得回退成 0」：旧实现三处兜底都返回 ZERO，
+     * 改语义时最容易漏掉的正是兜底分支——正常路径改对了，坏数据一来又变回 0。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-03: 空白/非对象/坏 JSON 的过程排放兜底为 null，且不抛异常")
+    void parseProcessEmissions_blankOrMalformed_fallsBackToNull() {
+        for (String payload : new String[]{null, "", "   ", "[]", "123", "not-a-json"}) {
+            BigDecimal[] process = assertDoesNotThrow(
+                    () -> EmissionDataValidator.parseProcessEmissions(payload, objectMapper),
+                    "过程排放解析不得抛异常（上链主流程不能被拖垮）: " + payload);
+            assertEquals(3, process.length);
+            assertNull(process[0], "兜底必须是 null 而非 0，输入: " + payload);
+            assertNull(process[1], "兜底必须是 null 而非 0，输入: " + payload);
+            assertNull(process[2], "兜底必须是 null 而非 0，输入: " + payload);
+        }
+    }
+
+    /**
+     * 总排放量的计算不受 null 语义影响：未申报的过程排放按 0 参与求和。
+     *
+     * <p>{@code validateAndParse} 与 {@code parseProcessEmissions} 服务两个不同问题
+     * （「总量是多少」vs「哪几项申报过」），把后者改成 null 不得反向污染前者。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-03: 未申报过程排放不改变总排放量（null 语义不污染求和）")
+    void validateAndParse_undeclaredProcessEmissions_doNotChangeTotal() {
+        BigDecimal[] totals = EmissionDataValidator.validateAndParse(
+                "{\"scope1\":2000,\"scope2\":24000}", objectMapper);
+
+        assertEquals(0, new BigDecimal("26000").compareTo(totals[3]),
+                "总量应为 2000+24000=26000，实际: " + totals[3]);
+    }
+
     // ==================== T-15-26 / T-15-27：煤质量级校验 ====================
 
     /**

@@ -135,8 +135,16 @@ public class CopilotContextService {
         summary.put("scope2Emission", report.getScope2Emission());
         // 脱硫排放不在实体列上，藏在 emissionData JSON 的 "desulf" 键里。
         // ML 诊断会把它当作企业自报口径写进叙述，因此必须由服务端取值覆盖浏览器上报。
-        summary.put("desulfEmission",
-                EmissionDataValidator.parseProcessEmissions(report.getEmissionData(), null)[0]);
+        //
+        // 语义选择（REQ-S5-03 / T-21-07）：未申报保持 null，不归一成 0。
+        // parseProcessEmissions 对「没有 desulf 键」返回 null（= 未申报），对显式 0 返回 ZERO。
+        // 这里刻意不写 nz(...)：把未申报硬转成 0，等于用一个从未申报的数字去喂 AI 叙述，
+        // 而这正是本阶段要消灭的「未申报被当成 0」。保留 null 后，
+        // CopilotController.overrideOrRemove 会删除浏览器上报的同名键（服务端无法证实就不放行），
+        // 既不伪造 0，也不给客户端留下注入点。
+        BigDecimal desulfEmission = EmissionDataValidator
+                .parseProcessEmissions(report.getEmissionData(), null)[0];
+        summary.put("desulfEmission", desulfEmission);
         // 企业名取不到时省略该键，而不是填占位串
         enterpriseRepository.findById(report.getEnterpriseId())
                 .map(Enterprise::getEnterpriseName)

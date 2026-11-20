@@ -152,28 +152,74 @@ public final class EmissionDataValidator {
      * 但快照原本只有三个 scope 字段，于是链上核对时必然出现
      * 「总量 ≠ 范围一 + 二 + 三」而无法解释差额来自哪里。</p>
      *
-     * @return {@code [desulf, transmissionLoss, sf6]}，缺失或非法值均为 0
+     * <p><b>未申报 ≠ 0（REQ-S5-03）</b>：本方法刻意<b>不</b>把缺失折算成 {@code BigDecimal.ZERO}。
+     * 两数报告（{@code scope1} + {@code scope2}）根本没有 {@code desulf} /
+     * {@code transmissionLoss} / {@code sf6} 三个键，那表示「企业未申报」，不是「申报了 0 吨」。
+     * 两者在链上存证与对账里必须区分：若把未申报当成 0，两数报告一旦上链就会被判成
+     * 「链上 0 / 库里 0 一致」或反过来「链上 0 / 库里缺失 不一致」，都是对审计事实的错误陈述。
+     * 因此缺失、空白、非法、解析失败一律返回 {@code null} —— 快照侧 {@code stringify}
+     * 会把 {@code null} 写成空串（链码参数不允许 null），对账侧 {@code decimal()}
+     * 又把空串解析回 {@code null}，两侧语义闭环。</p>
+     *
+     * <p>注意：总量计算（{@link #validateAndParse}）不受影响，那里仍以 0 参与求和——
+     * 「未申报的过程排放不加减总量」与「未申报要能与 0 区分」是两个独立的判据。</p>
+     *
+     * @return {@code [desulf, transmissionLoss, sf6]}，未申报/非法值为 {@code null}；
+     *         显式为 0 或正数时返回对应数值
      */
     public static BigDecimal[] parseProcessEmissions(String emissionData, ObjectMapper objectMapper) {
         if (emissionData == null || emissionData.isBlank()) {
-            return new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO};
+            return new BigDecimal[]{null, null, null};
         }
         try {
             JsonNode root = (objectMapper != null)
                     ? objectMapper.readTree(emissionData)
                     : new ObjectMapper().readTree(emissionData);
             if (root == null || !root.isObject()) {
-                return new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO};
+                return new BigDecimal[]{null, null, null};
             }
             return new BigDecimal[]{
-                    parsePositiveOrZero(root.get("desulf")),
-                    parsePositiveOrZero(root.get("transmissionLoss")),
-                    parsePositiveOrZero(root.get("sf6"))
+                    parseNullablePositive(root.get("desulf")),
+                    parseNullablePositive(root.get("transmissionLoss")),
+                    parseNullablePositive(root.get("sf6"))
             };
         } catch (Exception e) {
             // 解析失败不能影响上链主流程：过程排放缺失时链上留空，而不是让整笔存证失败。
-            return new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO};
+            return new BigDecimal[]{null, null, null};
         }
+    }
+
+    /**
+     * 读取过程排放：<b>缺失/非法返回 {@code null}</b>，显式 0 与正数原样返回。
+     *
+     * <p>与 {@link #parsePositiveOrZero} 的唯一差别就是缺失态的语义：
+     * 后者把「没有这个键」压成 0，本方法保留「未申报」这一事实（REQ-S5-03 / T-21-07）。</p>
+     *
+     * <p>负数在 {@code validateAndParse} 的深度审计里已被拦截；这里仍需把它们折算成
+     * {@code null} 而不是 0，否则绕过校验的负数会以「0」的身份进快照，制造一条假存证。</p>
+     */
+    private static BigDecimal parseNullablePositive(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        BigDecimal val;
+        if (node.isNumber()) {
+            val = node.decimalValue();
+        } else if (node.isTextual()) {
+            String text = node.asText().trim();
+            if (text.isEmpty()) {
+                // 空串是链上快照表达「未申报」的形态，必须解析回 null 才能与库侧对齐。
+                return null;
+            }
+            try {
+                val = new BigDecimal(text);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        } else {
+            return null;
+        }
+        return val.compareTo(BigDecimal.ZERO) >= 0 ? val : null;
     }
 
     /**
