@@ -5,6 +5,7 @@ import com.oaiss.chain.dto.CarbonNeutralProjectRequest;
 import com.oaiss.chain.dto.CarbonNeutralProjectResponse;
 import com.oaiss.chain.dto.ProjectVerificationRequest;
 import com.oaiss.chain.entity.CarbonNeutralProject;
+import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.Reviewer;
 import com.oaiss.chain.entity.User;
@@ -1467,5 +1468,74 @@ class CarbonNeutralProjectServiceTest {
     @SuppressWarnings("unchecked")
     private static Iterable<Long> anyIterable() {
         return (Iterable<Long>) any(Iterable.class);
+    }
+
+    // ==================== 两数载荷下的超排缺口口径（REQ-S5-02 / T-21-04）====================
+
+    /**
+     * 两数报告（只有 scope1 + scope2，不填 25 参）落库后的缺口口径。
+     *
+     * <p><b>存在理由：</b>{@code currentShortfall} 的分子必须是 {@code scope1Emission}。
+     * Phase 20 之后企业提交的报告第一次可能是「纯两数」形态，{@code totalEmission}
+     * 包含外购电（scope2）排放 —— 而配额只清缴企业直接控制的部分。
+     * 一旦有人把分子换成 {@code totalEmission}，缺口会膨胀一个数量级，
+     * 企业被要求用碳信用抵扣本不该由它承担的排放。</p>
+     *
+     * <p>本用例用 {@code compareTo} 而不是 {@code assertEquals(BigDecimal)}：
+     * {@code BigDecimal.equals} 对 scale 敏感，而这里关心的是数值本身。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-02: 仅两数载荷下，超排缺口仅由 scope1 与配额及抵消额计算，scope2 绝不进入分子")
+    void currentShortfall_twoNumberPayload_gapCalculatedCorrectly() {
+        CarbonReport report = CarbonReport.builder()
+                .scope1Emission(new BigDecimal("3000.0000"))
+                .scope2Emission(new BigDecimal("24000.0000"))
+                .totalEmission(new BigDecimal("27000.0000"))
+                .quotaAllocatedAmount(new BigDecimal("2500.0000"))
+                .shortfallOffset(new BigDecimal("100.0000"))
+                .build();
+
+        BigDecimal gap = service.currentShortfall(report);
+
+        assertEquals(0, gap.compareTo(new BigDecimal("400.0000")),
+                "缺口必须是 3000 − 2500 − 100 = 400，实际: " + gap.toPlainString());
+
+        // 反向守卫：把 totalEmission 当分子会得到 27000 − 2500 − 100 = 24400
+        assertNotEquals(0, gap.compareTo(new BigDecimal("24400.0000")),
+                "外购电排放（scope2 24000 吨）不得计入履约清缴缺口，实际: " + gap.toPlainString());
+    }
+
+    @Test
+    @DisplayName("REQ-S5-02: 两数载荷下配额充足（盈余状态），超排缺口返回零")
+    void currentShortfall_twoNumberPayload_surplusReturnsZero() {
+        CarbonReport report = CarbonReport.builder()
+                .scope1Emission(new BigDecimal("2000.0000"))
+                .scope2Emission(new BigDecimal("24000.0000"))
+                .totalEmission(new BigDecimal("26000.0000"))
+                .quotaAllocatedAmount(new BigDecimal("2500.0000"))
+                .build();
+
+        BigDecimal gap = service.currentShortfall(report);
+
+        assertEquals(0, gap.compareTo(BigDecimal.ZERO),
+                "scope1 2000 未超配额 2500，缺口必须为零（不能因 totalEmission 大而变正），实际: "
+                        + gap.toPlainString());
+    }
+
+    @Test
+    @DisplayName("REQ-S5-02: 两数报告未完成结算核发配额（allocated=null）时，缺口返回零")
+    void currentShortfall_unsettledReport_returnsZero() {
+        CarbonReport report = CarbonReport.builder()
+                .scope1Emission(new BigDecimal("3000.0000"))
+                .scope2Emission(new BigDecimal("24000.0000"))
+                .totalEmission(new BigDecimal("27000.0000"))
+                .quotaAllocatedAmount(null)
+                .build();
+
+        BigDecimal gap = assertDoesNotThrow(() -> service.currentShortfall(report),
+                "未结算报告不得抛 NPE");
+
+        assertEquals(0, gap.compareTo(BigDecimal.ZERO),
+                "无配额基准就判不出缺口，必须返回零，实际: " + gap.toPlainString());
     }
 }
