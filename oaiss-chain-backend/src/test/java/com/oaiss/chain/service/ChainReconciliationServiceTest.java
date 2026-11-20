@@ -610,4 +610,35 @@ class ChainReconciliationServiceTest {
         var fields = (List<String>) result.getDetails().get(0).get("mismatchFields");
         assertTrue(fields.contains("desulfEmission"), "脱硫必须上榜");
     }
+
+    /**
+     * 反向守卫之二：库侧申报了 0、链侧为 {@code ""}（未申报）→ 仍是差异。
+     *
+     * <p>放行语句是 {@code db == null && chain != null && chain.signum() == 0}，
+     * 只认「库侧 null + 链侧 0」这一个方向。若有人把它写宽成
+     * 「任一侧为 0 即放行」或「只看 chain 是否为零」，这个方向就会被吞掉——
+     * 而那正是「本企业申报了 0 排放、链上却记成未申报」的口径不一致，
+     * 属于该被发现的审计问题。上面那条用例覆盖的是 chain=99，
+     * **不覆盖 chain=0 与非零库侧的交叉**，所以另立一条。</p>
+     */
+    @Test
+    @DisplayName("反向守卫：库侧申报 0、链侧未申报 → 仍必须报差异")
+    void reconcile_declaredZeroVersusUndeclaredChain_isStillMismatch() {
+        alignAllFields();
+        // 库侧显式声明 desulf=0（申报了 0，不是未申报）
+        onChainReport.setEmissionData("{\"desulf\":0}");
+        // 链侧是未申报（""）
+        String snap = v2Snapshot("tx-001");
+        stubAll(List.of(onChainReport));
+        when(blockchainService.queryReportSnapshot(1L)).thenReturn(snap);
+
+        var result = chainReconciliationService.reconcile(1, 10);
+
+        assertTrue(result.getContentMismatch() >= 1,
+                "库侧申报 0 与链侧未申报不是同一事实，不得判为一致");
+        @SuppressWarnings("unchecked")
+        var fields = (List<String>) result.getDetails().get(0).get("mismatchFields");
+        assertTrue(fields != null && fields.contains("desulfEmission"),
+                "脱硫口径不一致必须上榜，实际: " + fields);
+    }
 }
