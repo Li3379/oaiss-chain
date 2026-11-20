@@ -32,6 +32,7 @@ vi.mock('element-plus', async (importOriginal) => {
 
 import CarbonReportDetail from '../enterprise/CarbonReportDetail.vue'
 import { getReport, exportReportExcel } from '../../api/carbon'
+import { ElMessage } from 'element-plus'
 
 const stubs = {
   'el-descriptions': {
@@ -284,6 +285,55 @@ describe('CarbonReportDetail.vue', () => {
     await flush()
 
     expect(window.print).toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('用例 4b (REQ-S5-01): 导出被后端永久拒绝时，提示真实原因而不是「请重试」', async () => {
+    // 后端对两数报告抛 3003「本报告未使用国标参数模板，不支持导出为国标核算参数表」。
+    // 拦截器把解包后的原因挂在 error.serverMessage 上（blob 体只能读一次）。
+    const rejection = Object.assign(new Error('Request failed with status code 400'), {
+      serverMessage: '本报告未使用国标参数模板，不支持导出为国标核算参数表',
+      response: { status: 400 },
+    })
+    vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
+    vi.mocked(exportReportExcel).mockRejectedValueOnce(rejection)
+
+    const wrapper = mountDetail()
+    await flush()
+
+    const excelBtn = wrapper.findAll('.pen-btn').find((b) => b.text().includes('导出 Excel 数据'))
+    expect(excelBtn).toBeDefined()
+    await excelBtn!.trigger('click')
+    await flush()
+
+    // 必须透传后端原因
+    expect(ElMessage.error).toHaveBeenCalledWith(
+      '本报告未使用国标参数模板，不支持导出为国标核算参数表'
+    )
+    // 且绝不能再追一句导向「重试」的兜底文案——那是永久拒绝，重试永远不会成功
+    const calls = vi.mocked(ElMessage.error).mock.calls.map((c) => String(c[0]))
+    expect(calls.some((m) => m.includes('请重试'))).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('用例 4c: 导出遇到网络层失败（无后端原因）时仍给出兜底提示', async () => {
+    vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
+    vi.mocked(exportReportExcel).mockRejectedValueOnce(
+      Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' })
+    )
+
+    const wrapper = mountDetail()
+    await flush()
+
+    const excelBtn = wrapper.findAll('.pen-btn').find((b) => b.text().includes('导出 Excel 数据'))
+    await excelBtn!.trigger('click')
+    await flush()
+
+    // 拿不到原因时才用兜底文案（避免静默失败）
+    const calls = vi.mocked(ElMessage.error).mock.calls.map((c) => String(c[0]))
+    expect(calls.length).toBeGreaterThan(0)
 
     wrapper.unmount()
   })

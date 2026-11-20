@@ -167,7 +167,12 @@ export function getReport(reportId: number): Promise<CarbonReportResponse> {
  */
 export function exportReportExcel(reportId: number): Promise<Blob> {
   if (!reportId) return Promise.reject(new Error('Report ID is required'))
-  return request.get(`/carbon/reports/${reportId}/export/excel`, { responseType: 'blob' })
+  // suppressErrorMessage：后端对两数报告是永久性拒绝（3003 未使用国标参数模板），
+  // 由调用方统一渲染一次原因，避免拦截器 toast + 组件 toast 并列成两条矛盾提示。
+  return request.get(`/carbon/reports/${reportId}/export/excel`, {
+    responseType: 'blob',
+    suppressErrorMessage: true,
+  })
 }
 
 /**

@@ -256,6 +256,11 @@ request.interceptors.response.use(
       if (status === 502 || status === 503 || status === 504) {
         msg = '服务响应超时或正在启动中，请稍后刷新重试'
       }
+      // 把已解包出的服务端原因挂到 error 上：blob 响应体的 text() 只能读一次，
+      // unwrapBlobErrorPayload 已经消费掉了它，调用方（如 CarbonReportDetail 的导出）
+      // 之后再也读不到 response.data.message。用 suppressErrorMessage 的调用方
+      // 需要自己渲染原因，所以这里必须留一个可取的副本。
+      ;(error as { serverMessage?: string }).serverMessage = msg
 
       if (status === 401) {
         const isLoginRequest = error.config?.url?.includes('/auth/login')

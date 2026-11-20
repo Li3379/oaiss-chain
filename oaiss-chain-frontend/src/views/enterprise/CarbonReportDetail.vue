@@ -304,11 +304,30 @@ const onExportExcel = async () => {
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
     ElMessage.success(t('carbonReportDetail.exportExcelSuccess'))
-  } catch {
-    ElMessage.error(t('carbonReportDetail.exportExcelFailed'))
+  } catch (error) {
+    // 后端对两数报告是**永久性拒绝**：
+    // 「本报告未使用国标参数模板，不支持导出为国标核算参数表」。
+    // 原实现只弹一句「导出 Excel 报告失败，请重试」——重试永远不会成功，
+    // 等于把用户引向死循环。这里改为优先透传后端的真实原因，
+    // 拿不到原因（网络层失败）时才用兜底文案。
+    ElMessage.error(extractServerMessage(error) || t('carbonReportDetail.exportExcelFailed'))
   } finally {
     exportingExcel.value = false
   }
+}
+
+/** 从 axios 错误里尽量取出后端给的原因。
+ *  优先读拦截器挂上的 serverMessage（blob 响应体已被消费，response.data 只剩 Blob），
+ *  其次读 ApiResponse.message。 */
+function extractServerMessage(error: unknown): string | null {
+  const e = error as { serverMessage?: unknown; response?: { data?: unknown } }
+  if (typeof e?.serverMessage === 'string' && e.serverMessage.trim()) return e.serverMessage
+  const payload = e?.response?.data
+  if (payload && typeof payload === 'object') {
+    const msg = (payload as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) return msg
+  }
+  return null
 }
 
 /** 导出 PDF（@media print） */
