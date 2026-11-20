@@ -40,6 +40,7 @@ const { t } = useI18n()
 
 const records = ref<TradeAuditRecord[]>([])
 const loading = ref(false)
+const loadFailed = ref(false)
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
@@ -72,6 +73,7 @@ const reasonOptions = computed(() =>
 const load = async () => {
   try {
     loading.value = true
+    loadFailed.value = false
     const result = await listPendingAudits({
       pageNum: page.value,
       pageSize: pageSize.value,
@@ -80,6 +82,7 @@ const load = async () => {
     records.value = result?.items || []
     total.value = result?.total || 0
   } catch {
+    loadFailed.value = true
     ElMessage.error(t('tradeAudit.loadFailed'))
   } finally {
     loading.value = false
@@ -183,6 +186,8 @@ onMounted(load)
       :title="t('tradeAudit.tableTitle')"
       :meta="t('tradeAudit.panelMeta', { total })"
       :icon="Warning"
+      :error="loadFailed"
+      @retry="load"
     >
       <el-table :data="records" v-loading="loading">
         <el-table-column :label="t('common.colIndex')" width="80">

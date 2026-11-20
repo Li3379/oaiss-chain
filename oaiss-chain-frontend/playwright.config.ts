@@ -94,7 +94,10 @@ export default defineConfig({
     isFlowMode || isV11Mode
       ? undefined
       : {
-          command: 'npx vite --host 127.0.0.1 --port 5173 --strictPort',
+          // 端口跟随 BASE_URL：本机 5173 常被其它项目的 dev server 占用，
+          // 写死端口会让 Playwright 对着别人的应用跑断言。默认仍是 5173，
+          // CI 行为不变；本地换端口只需 `BASE_URL=http://127.0.0.1:5199`。
+          command: `npx vite --host 127.0.0.1 --port ${new URL(webBaseUrl).port || '5173'} --strictPort`,
           url: webBaseUrl,
           reuseExistingServer: !process.env.CI,
           timeout: 30000,

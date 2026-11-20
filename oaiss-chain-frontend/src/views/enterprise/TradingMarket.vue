@@ -231,7 +231,14 @@ const estimatedTotal = computed(() => {
 
 const tableData = ref<AuctionOrderResponse[]>([])
 
+/**
+ * 挂单列表是否取数失败。失败后 tableData 被清空，表格会显示 Element Plus 的
+ * 「暂无数据」——那会把网络/后端故障误读成「市场上没有挂单」，必须单独渲染失败占位。
+ */
+const tableLoadFailed = ref(false)
+
 const matchData = ref<MatchingResultResponse[]>([])
+const matchLoadFailed = ref(false)
 const matchLoading = ref(false)
 const matchPage = ref(1)
 const matchPageSize = ref(10)
@@ -278,6 +285,7 @@ const fetchData = async () => {
   }
 
   tableLoading.value = true
+  tableLoadFailed.value = false
   try {
     const response = activeTab.value === 'my'
       ? await getMyOrders({ pageNum: page.value, pageSize: pageSize.value })
@@ -286,6 +294,7 @@ const fetchData = async () => {
     tableData.value = response.items
     total.value = response.total
   } catch {
+    tableLoadFailed.value = true
     ElMessage.error(t('tradingMarket.fetchDataFailed'))
     tableData.value = []
     total.value = 0
@@ -296,6 +305,7 @@ const fetchData = async () => {
 
 const fetchMatchResults = async () => {
   matchLoading.value = true
+  matchLoadFailed.value = false
   try {
     const result = await getMatchResults({
       pageNum: matchPage.value,
@@ -304,11 +314,25 @@ const fetchMatchResults = async () => {
     matchData.value = result.items
     matchTotal.value = result.total
   } catch {
+    matchLoadFailed.value = true
     ElMessage.error(t('tradingMarket.fetchMatchFailed'))
     matchData.value = []
     matchTotal.value = 0
   } finally {
     matchLoading.value = false
+  }
+}
+
+/** 当前 tab 对应的加载失败标志与重试入口（挂单 / 成交明细共用同一个面板） */
+const activeLoadFailed = computed(() =>
+  activeTab.value === 'match' ? matchLoadFailed.value : tableLoadFailed.value,
+)
+
+const retryActiveTab = () => {
+  if (activeTab.value === 'match') {
+    fetchMatchResults()
+  } else {
+    fetchData()
   }
 }
 
@@ -806,7 +830,11 @@ const marketStats = computed(() => [
       <el-tab-pane :label="t('tradingMarket.tabMatch')" name="match" />
     </el-tabs>
 
-    <DataPanel :title="t('tradingMarket.panelTitle')">
+    <DataPanel
+      :title="t('tradingMarket.panelTitle')"
+      :error="activeLoadFailed"
+      @retry="retryActiveTab"
+    >
       <template #actions>
         <el-button @click="onQuery">{{ t('common.search') }}</el-button>
         <el-tooltip :disabled="admitted" :content="admissionBlockMessage" placement="top">

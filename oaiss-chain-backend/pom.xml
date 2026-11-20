@@ -415,21 +415,73 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
-                <configuration>
-                    <!-- 每个测试类独立 fork（隔离 Spring 上下文与静态状态），并并行跑 3 个
-                         fork：串行时 200+ 个类在本机要跑 30 分钟以上，会撞上构建检查的
-                         超时上限；并行后测试内容与断言完全不变。 -->
-                    <forkCount>3</forkCount>
-                    <reuseForks>false</reuseForks>
-                    <argLine>${argLine}</argLine>
-                    <includes>
-                        <include>**/*Test.java</include>
-                        <include>**/*Tests.java</include>
-                    </includes>
-                    <excludes>
-                        <exclude>**/*IntegrationTest.java</exclude>
-                    </excludes>
-                </configuration>
+                <executions>
+                    <!-- 主执行：同一 fork 内复用 JVM。
+                         fork 内 Spring TestContext 缓存才能生效，200+ 个测试类不必各自
+                         冷启动上下文；此前 reuseForks=false 时全量要 49 分钟，超过检查器
+                         的超时上限。测试内容与断言不变。
+                         排除 AuditLogAspectTest：它用 Mockito inline 伪造
+                         java.lang.reflect.Method（JDK 核心类），会永久污染同 JVM 内
+                         后续所有基于反射的 mock，必须单独成进程跑（见下方 execution）。 -->
+                    <execution>
+                        <id>default-test</id>
+                        <configuration>
+                            <forkCount>3</forkCount>
+                            <reuseForks>true</reuseForks>
+                            <argLine>${argLine}</argLine>
+                            <includes>
+                                <include>**/*Test.java</include>
+                                <include>**/*Tests.java</include>
+                            </includes>
+                            <excludes>
+                                <exclude>**/*IntegrationTest.java</exclude>
+                                <exclude>**/AuditLogAspectTest.java</exclude>
+                                <!-- 切片测试单独成进程，见下方 jpa-slice-tests -->
+                                <exclude>**/repository/*Test.java</exclude>
+                                <exclude>**/repository/*Tests.java</exclude>
+                                <exclude>**/EnterpriseSearchTest.java</exclude>
+                            </excludes>
+                        </configuration>
+                    </execution>
+                    <!-- 切片隔离执行：@DataJpaTest 切片默认不装配 JPA Auditing，用例因此可以
+                         显式设置 created_at 并断言时间范围查询/排序。但只要同一 JVM 里先跑过
+                         一个启用审计的上下文（@SpringBootTest 或 @Import(JpaAuditingConfiguration)），
+                         审计监听器就会跨上下文残留，把后来切片的显式 created_at 覆盖成 now()，
+                         让这类断言随机失败（实测在 fork 复用后复现）。
+                         切片必须独占进程（reuseForks=false），污染无从发生；每类一个 JVM
+                         的启动开销由 forkCount=3 摊薄。 -->
+                    <execution>
+                        <id>jpa-slice-tests</id>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <forkCount>3</forkCount>
+                            <reuseForks>false</reuseForks>
+                            <argLine>${argLine}</argLine>
+                            <includes>
+                                <include>**/repository/*Test.java</include>
+                                <include>**/repository/*Tests.java</include>
+                                <include>**/EnterpriseSearchTest.java</include>
+                            </includes>
+                        </configuration>
+                    </execution>
+                    <!-- 隔离执行：JDK 核心类 mock 污染只影响本进程，跑完即退出 -->
+                    <execution>
+                        <id>isolated-jdk-mock-tests</id>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <forkCount>1</forkCount>
+                            <reuseForks>false</reuseForks>
+                            <argLine>${argLine}</argLine>
+                            <includes>
+                                <include>**/AuditLogAspectTest.java</include>
+                            </includes>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <!-- Maven Failsafe for integration tests -->
             <plugin>

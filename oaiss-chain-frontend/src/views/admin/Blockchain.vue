@@ -48,12 +48,14 @@ const statusLoading = ref(false)
 
 const blocks = ref<BlockchainBlockResponse[]>([])
 const blocksLoading = ref(false)
+const blocksLoadFailed = ref(false)
 const blocksCurrentPage = ref(1)
 const blocksPageSize = ref(10)
 const blocksTotal = ref(0)
 
 const transactions = ref<BlockchainTransactionResponse[]>([])
 const transactionsLoading = ref(false)
+const transactionsLoadFailed = ref(false)
 const transactionsCurrentPage = ref(1)
 const transactionsPageSize = ref(10)
 const transactionsTotal = ref(0)
@@ -157,6 +159,7 @@ const loadStatus = async () => {
 const loadBlocks = async () => {
   try {
     blocksLoading.value = true
+    blocksLoadFailed.value = false
     const result = await getLatestBlocks({
       pageNum: blocksCurrentPage.value,
       pageSize: blocksPageSize.value,
@@ -164,6 +167,7 @@ const loadBlocks = async () => {
     blocks.value = result?.items || []
     blocksTotal.value = result?.total || 0
   } catch {
+    blocksLoadFailed.value = true
     ElMessage.error(t('blockchain.loadBlocksFailed'))
   } finally {
     blocksLoading.value = false
@@ -173,6 +177,7 @@ const loadBlocks = async () => {
 const loadTransactions = async () => {
   try {
     transactionsLoading.value = true
+    transactionsLoadFailed.value = false
     const result = await getTransactions({
       pageNum: transactionsCurrentPage.value,
       pageSize: transactionsPageSize.value,
@@ -180,6 +185,7 @@ const loadTransactions = async () => {
     transactions.value = result?.items || []
     transactionsTotal.value = result?.total || 0
   } catch {
+    transactionsLoadFailed.value = true
     ElMessage.error(t('blockchain.loadTxFailed'))
   } finally {
     transactionsLoading.value = false
@@ -348,6 +354,8 @@ onMounted(() => {
         <DataPanel
           :title="t('blockchain.tabBlocks')"
           :meta="t('common.total', { count: blocksTotal })"
+          :error="blocksLoadFailed"
+          @retry="loadBlocks"
         >
           <el-table :data="blocks" v-loading="blocksLoading" :empty-text="blocksLoading ? t('common.loading') : t('common.noData')">
             <el-table-column :label="t('common.operation')" width="80">
@@ -403,6 +411,8 @@ onMounted(() => {
         <DataPanel
           :title="t('blockchain.tabTransactions')"
           :meta="t('common.total', { count: transactionsTotal })"
+          :error="transactionsLoadFailed"
+          @retry="loadTransactions"
         >
           <el-table :data="transactions" v-loading="transactionsLoading" :empty-text="transactionsLoading ? t('common.loading') : t('common.noData')">
             <el-table-column :label="t('common.operation')" width="80">

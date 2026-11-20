@@ -118,9 +118,14 @@ const overviewStats = computed(() => {
 })
 
 const statsLoading = ref(false)
+/** 顶部统计/组织信息/各台账各自的加载失败标志：失败时表格被清空会显示「暂无数据」，
+ *  那会把网络或后端故障误读成「确实没有数据」，因此每个面板单独渲染失败占位。 */
+const statsLoadFailed = ref(false)
+const orgLoadFailed = ref(false)
 
 const reports = ref<CarbonReport[]>([])
 const loading = ref(false)
+const reportsLoadFailed = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -128,6 +133,7 @@ const total = ref(0)
 const loadStatistics = async () => {
   try {
     statsLoading.value = true
+    statsLoadFailed.value = false
     const result = await getStatistics()
     statistics.value = {
       orgName: result?.orgName,
@@ -142,6 +148,7 @@ const loadStatistics = async () => {
     }
   } catch (error) {
     console.error('Failed to load statistics:', error)
+    statsLoadFailed.value = true
     ElMessage.error(t('monitor.loadFailed'))
   } finally {
     statsLoading.value = false
@@ -151,10 +158,12 @@ const loadStatistics = async () => {
 const loadOrgInfo = async () => {
   try {
     orgLoading.value = true
+    orgLoadFailed.value = false
     const result = await getOrgInfo()
     orgInfo.value = result
   } catch {
     orgInfo.value = null
+    orgLoadFailed.value = true
     ElMessage.error(t('monitor.loadOrgFailed'))
   } finally {
     orgLoading.value = false
@@ -164,6 +173,7 @@ const loadOrgInfo = async () => {
 const loadReports = async () => {
   try {
     loading.value = true
+    reportsLoadFailed.value = false
     const enterpriseIdValue = searchForm.enterpriseId.trim()
     const keyword = searchForm.keyword.trim()
     const enterpriseId = enterpriseIdValue ? Number(enterpriseIdValue) : undefined
@@ -177,6 +187,7 @@ const loadReports = async () => {
     reports.value = result?.items || []
     total.value = result?.total || 0
   } catch {
+    reportsLoadFailed.value = true
     ElMessage.error(t('monitor.loadFailed'))
   } finally {
     loading.value = false
@@ -216,6 +227,7 @@ const tradeForm = reactive<{ status: '' | number; tradeType: '' | number }>({
 
 const trades = ref<TradeResponse[]>([])
 const tradesLoading = ref(false)
+const tradesLoadFailed = ref(false)
 const tradePage = ref(1)
 const tradePageSize = ref(10)
 const tradeTotal = ref(0)
@@ -223,6 +235,7 @@ const tradeTotal = ref(0)
 const loadTrades = async () => {
   try {
     tradesLoading.value = true
+    tradesLoadFailed.value = false
     // 监管端走 /trade/list（TradeController 已授权 THIRD_PARTY），返回含买卖双方名称与上链哈希的完整明细。
     const result = await listTrades({
       page: tradePage.value,
@@ -233,6 +246,7 @@ const loadTrades = async () => {
     trades.value = result?.items || []
     tradeTotal.value = result?.total || 0
   } catch {
+    tradesLoadFailed.value = true
     ElMessage.error(t('monitor.tradeLoadFailed'))
   } finally {
     tradesLoading.value = false
@@ -273,6 +287,7 @@ const tradeTypeLabel = (tradeType: number | null | undefined) => {
 /* ---------- 监管线索（系统产出的异常发现，只读 + 处置标记） ---------- */
 const findings = ref<RegulatoryFindingRecord[]>([])
 const findingsLoading = ref(false)
+const findingsLoadFailed = ref(false)
 const findingPage = ref(1)
 const findingPageSize = ref(10)
 const findingTotal = ref(0)
@@ -280,6 +295,7 @@ const findingTotal = ref(0)
 const loadFindings = async () => {
   try {
     findingsLoading.value = true
+    findingsLoadFailed.value = false
     const result = await listFindings({
       pageNum: findingPage.value,
       pageSize: findingPageSize.value,
@@ -287,6 +303,7 @@ const loadFindings = async () => {
     findings.value = result?.items || []
     findingTotal.value = result?.total || 0
   } catch {
+    findingsLoadFailed.value = true
     ElMessage.error(t('monitor.findingLoadFailed'))
   } finally {
     findingsLoading.value = false
@@ -370,6 +387,8 @@ onMounted(() => {
     <DataPanel
       :title="t('monitor.dataStats')"
       :meta="t('monitor.statApprovalRateHint', { rejected: statistics.rejectedReports })"
+      :error="statsLoadFailed"
+      @retry="loadStatistics"
     >
       <div class="stats-dials-row" v-loading="statsLoading">
         <div class="dial-card">
@@ -399,6 +418,8 @@ onMounted(() => {
       :title="t('monitor.orgInfoTitle')"
       :meta="t('monitor.orgFieldHint')"
       :icon="OfficeBuilding"
+      :error="orgLoadFailed"
+      @retry="loadOrgInfo"
     >
       <div v-loading="orgLoading" class="org-body">
         <div v-if="orgInfo" class="org-grid">
@@ -439,6 +460,8 @@ onMounted(() => {
     <DataPanel
       :title="t('monitor.tableTitle')"
       :meta="t('monitor.panelMeta', { total })"
+      :error="reportsLoadFailed"
+      @retry="loadReports"
     >
       <el-table :data="reports" v-loading="loading">
         <el-table-column :label="t('common.colIndex')" width="80">
@@ -504,6 +527,8 @@ onMounted(() => {
       :title="t('monitor.tradeTableTitle')"
       :meta="t('monitor.tradePanelMeta', { total: tradeTotal })"
       :icon="Money"
+      :error="tradesLoadFailed"
+      @retry="loadTrades"
     >
       <div class="trade-aggregates">
         <span>{{ t('monitor.tradeAggCount') }}：<strong>{{ formatNumber(statistics.totalTrades || 0) }}</strong></span>
@@ -559,6 +584,8 @@ onMounted(() => {
       :title="t('monitor.findingTableTitle')"
       :meta="t('monitor.findingPanelMeta', { total: findingTotal })"
       :icon="Warning"
+      :error="findingsLoadFailed"
+      @retry="loadFindings"
     >
       <div class="finding-note">
         {{ t('monitor.findingBoundaryNote') }}

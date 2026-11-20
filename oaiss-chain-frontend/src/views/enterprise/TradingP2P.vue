@@ -45,6 +45,7 @@ const { admitted, blockReason } = useCertificateStatus()
 const appStore = useAppStore()
 
 const loading = ref(false)
+const loadFailed = ref(false)
 const searchForm = reactive<{
   keyword: string
   identity: TradeIdentityFilter | ""
@@ -109,11 +110,13 @@ const buildTradeQuery = () => ({
 
 const loadTrades = async () => {
   loading.value = true
+  loadFailed.value = false
   try {
     const result = await getMyTrades(buildTradeQuery())
     tableData.value = result?.items || []
     total.value = result?.total || 0
   } catch (error) {
+    loadFailed.value = true
     ElMessage.error(t("tradingP2P.loadFailed"))
     tableData.value = []
     total.value = 0
@@ -382,7 +385,7 @@ const p2pStats = computed(() => {
       </el-tooltip>
     </FilterBar>
 
-    <DataPanel :title="t('tradingP2P.panelTitle')" :meta="t('common.total', { count: total })">
+    <DataPanel :title="t('tradingP2P.panelTitle')" :meta="t('common.total', { count: total })" :error="loadFailed" @retry="loadTrades">
       <el-table :data="tableData" v-loading="loading" :empty-text="t('tradingP2P.emptyText')">
         <el-table-column :label="t('tradingMarket.colIndex')" width="80">
           <template #default="scope">

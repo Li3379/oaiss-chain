@@ -49,13 +49,16 @@ const activeTab = ref('reconciliation')
 
 // ---------------- 对账 ----------------
 const reconLoading = ref(false)
+const reconLoadFailed = ref(false)
 const reconResult = ref<ChainReconciliationResult | null>(null)
 
 const loadReconciliation = async () => {
   reconLoading.value = true
+  reconLoadFailed.value = false
   try {
     reconResult.value = await getChainReconciliation({ pageNum: 1, pageSize: 20 })
   } catch {
+    reconLoadFailed.value = true
     ElMessage.error(t('chainOps.reconciliationFailed'))
     reconResult.value = null
   } finally {
@@ -121,6 +124,7 @@ const reconStatusText = (status?: string) => {
 
 // ---------------- 死信 ----------------
 const deadLoading = ref(false)
+const deadLoadFailed = ref(false)
 const deadRows = ref<DeadLetterRow[]>([])
 const deadTotal = ref(0)
 const deadPage = ref(1)
@@ -129,11 +133,13 @@ const replaying = ref<number | null>(null)
 
 const loadDeadLetters = async () => {
   deadLoading.value = true
+  deadLoadFailed.value = false
   try {
     const page = await getDeadLetters({ pageNum: deadPage.value, pageSize: deadPageSize.value })
     deadRows.value = page.items || []
     deadTotal.value = page.total || 0
   } catch {
+    deadLoadFailed.value = true
     ElMessage.error(t('chainOps.deadLoadFailed'))
     deadRows.value = []
     deadTotal.value = 0
@@ -172,9 +178,11 @@ const blocksTotal = ref(0)
 const transactions = ref<BlockchainTransactionResponse[]>([])
 const transactionsTotal = ref(0)
 const browseLoading = ref(false)
+const browseLoadFailed = ref(false)
 
 const loadChainBrowse = async () => {
   browseLoading.value = true
+  browseLoadFailed.value = false
   try {
     const [status, blockPage, txPage] = await Promise.all([
       getStatus(),
@@ -187,6 +195,7 @@ const loadChainBrowse = async () => {
     transactions.value = txPage?.items || []
     transactionsTotal.value = txPage?.total || 0
   } catch {
+    browseLoadFailed.value = true
     ElMessage.error(t('blockchain.loadBlocksFailed'))
   } finally {
     browseLoading.value = false
@@ -295,7 +304,7 @@ onMounted(() => {
 
     <el-tabs v-model="activeTab" class="chain-ops-tabs">
       <el-tab-pane :label="t('chainOps.tabReconciliation')" name="reconciliation">
-        <DataPanel :title="t('chainOps.reconciliationTitle')" :meta="t('chainOps.reconciliationMeta')">
+        <DataPanel :title="t('chainOps.reconciliationTitle')" :meta="t('chainOps.reconciliationMeta')" :error="reconLoadFailed" @retry="loadReconciliation">
           <template #actions>
             <el-button :loading="marking" @click="onMarkHistoricalMock">
               {{ t('chainOps.markHistoricalMock') }}
@@ -350,7 +359,7 @@ onMounted(() => {
       </el-tab-pane>
 
       <el-tab-pane :label="t('chainOps.tabDeadLetters')" name="dead">
-        <DataPanel :title="t('chainOps.tabDeadLetters')" :meta="t('common.total', { count: deadTotal })">
+        <DataPanel :title="t('chainOps.tabDeadLetters')" :meta="t('common.total', { count: deadTotal })" :error="deadLoadFailed" @retry="loadDeadLetters">
           <template #actions>
             <el-button :icon="Refresh" :loading="deadLoading" @click="loadDeadLetters">
               {{ t('common.refresh') }}
@@ -405,7 +414,7 @@ onMounted(() => {
 
       <el-tab-pane :label="t('chainOps.tabBrowse')" name="browse">
         <div class="browse-grid">
-          <DataPanel :title="t('blockchain.tabBlocks')" :meta="t('common.total', { count: blocksTotal })">
+          <DataPanel :title="t('blockchain.tabBlocks')" :meta="t('common.total', { count: blocksTotal })" :error="browseLoadFailed" @retry="loadChainBrowse">
             <el-table :data="blocks" v-loading="browseLoading" :empty-text="t('common.noData')">
               <el-table-column prop="blockNumber" :label="t('blockchain.colBlockHeight')" min-width="110" />
               <el-table-column prop="blockHash" :label="t('blockchain.colBlockHash')" min-width="180" show-overflow-tooltip />
@@ -416,7 +425,7 @@ onMounted(() => {
             </el-table>
           </DataPanel>
 
-          <DataPanel :title="t('blockchain.tabTransactions')" :meta="t('common.total', { count: transactionsTotal })">
+          <DataPanel :title="t('blockchain.tabTransactions')" :meta="t('common.total', { count: transactionsTotal })" :error="browseLoadFailed" @retry="loadChainBrowse">
             <el-table :data="transactions" v-loading="browseLoading" :empty-text="t('common.noData')">
               <el-table-column prop="txHash" :label="t('blockchain.colTxHash')" min-width="190" show-overflow-tooltip />
               <el-table-column prop="blockNumber" :label="t('blockchain.colBlockHeight')" min-width="110" />

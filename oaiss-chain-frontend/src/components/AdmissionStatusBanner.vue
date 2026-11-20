@@ -34,7 +34,10 @@ const isEnterprise = computed(() => appStore.role === 'ENTERPRISE')
 /** 有提示才渲染；其他角色或无阻断原因时整个组件不占位 */
 const visible = computed(() => isEnterprise.value && loaded.value && blockReason.value !== null)
 
-const tone = computed(() => (blockReason.value === 'expired' ? 'warning' : 'danger'))
+// el-alert 只认 primary / success / warning / error / info；
+// 传 'danger' 会命中 Element Plus 的 prop 校验并在每个企业页面渲染时打 Vue 警告，
+// 且「已吊销」的红色语义本来就是 error。
+const tone = computed(() => (blockReason.value === 'expired' ? 'warning' : 'error'))
 
 const title = computed(() => {
   if (blockReason.value === 'none') return t('admissionBanner.titleNone')

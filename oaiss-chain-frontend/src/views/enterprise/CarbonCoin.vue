@@ -44,6 +44,7 @@ const accountLoadFailed = ref(false)
 
 const transactionData = ref<CarbonCoinTransaction[]>([])
 const transactionLoading = ref(false)
+const transactionLoadFailed = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -65,6 +66,7 @@ const loadAccount = async () => {
 const loadTransactions = async () => {
   try {
     transactionLoading.value = true
+    transactionLoadFailed.value = false
     const result = await getTransactions({
       pageNum: currentPage.value,
       pageSize: pageSize.value,
@@ -72,6 +74,7 @@ const loadTransactions = async () => {
     transactionData.value = result?.items || []
     total.value = result?.total || 0
   } catch (error) {
+    transactionLoadFailed.value = true
     ElMessage.error(t('carbonCoin.loadRecordFailed'))
   } finally {
     transactionLoading.value = false
@@ -252,7 +255,7 @@ const accountStats = computed(() => {
       to="/enterprise/trading/market"
     />
 
-    <DataPanel :title="t('carbonCoin.txRecord')" :meta="t('common.total', { count: total })">
+    <DataPanel :title="t('carbonCoin.txRecord')" :meta="t('common.total', { count: total })" :error="transactionLoadFailed" @retry="loadTransactions">
 
       <el-table :data="transactionData" v-loading="transactionLoading">
         <el-table-column :label="t('common.colIndex')" width="80">

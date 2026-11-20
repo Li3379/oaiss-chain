@@ -353,6 +353,8 @@ const goToTrading = () => {
     <DataPanel
       :title="t('creditScore.scoreHistory')"
       :meta="historyLoadFailed ? t('creditScore.loadHistoryFailed') : t('creditScore.panelHistoryMeta', { total })"
+      :error="historyLoadFailed"
+      @retry="loadHistory"
     >
       <el-table
         :data="historyData"
@@ -403,6 +405,8 @@ const goToTrading = () => {
     <DataPanel
       :title="t('creditScore.scoreRanking')"
       :meta="rankingLoadFailed ? t('creditScore.loadRankingFailed') : t('creditScore.panelRankingMeta', { count: rankingData.length })"
+      :error="rankingLoadFailed"
+      @retry="loadRanking"
     >
       <el-table
         :data="rankingData"

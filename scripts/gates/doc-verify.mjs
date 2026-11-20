@@ -297,11 +297,17 @@ if (missingMig.length === 0 && undeclaredMig.length === 0 && phantomGaps.length 
 // i18n 词条断言
 check('前端 i18n 词条 (zh-CN)', zhKeys.size, EXPECT.i18n)
 check('前端 i18n 词条 (en-US)', enKeys.size, EXPECT.i18n)
-if (zhKeys.size === enKeys.size && zhKeys.size === EXPECT.i18n) {
-  console.log(`✓ 前端国际化语言包: zh/en 双语严格对称 (${zhKeys.size} 词条)`)
-} else {
+// 对称性与计数是两件不同的事：数量相等但都不等于期望值时，报「不对称」是错误诊断。
+if (zhKeys.size !== enKeys.size) {
   failures++
   console.log(`✗ 前端国际化语言包不对称: zh-CN=${zhKeys.size}, en-US=${enKeys.size}`)
+} else if (zhKeys.size !== EXPECT.i18n) {
+  failures++
+  console.log(
+    `✗ 前端国际化语言包词条数与 DEV-GUIDE 不符: 实测 zh/en 各 ${zhKeys.size}（两侧对称），文档期望 ${EXPECT.i18n}`
+  )
+} else {
+  console.log(`✓ 前端国际化语言包: zh/en 双语严格对称 (${zhKeys.size} 词条)`)
 }
 
 // 角色校验（四角色在 controller @PreAuthorize 中动态使用，扫描全部 controller 验证）

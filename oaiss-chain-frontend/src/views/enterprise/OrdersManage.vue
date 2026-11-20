@@ -52,6 +52,7 @@ const tradeTypeOptions: Array<{ label: string; value: number | '' }> = [
 
 const tableData = ref<TradeResponse[]>([])
 const loading = ref(false)
+const loadFailed = ref(false)
 const selectedRows = ref<TradeResponse[]>([])
 const currentPage = ref(1)
 const pageSize = ref(10)
@@ -60,6 +61,7 @@ const total = ref(0)
 const loadTrades = async () => {
   try {
     loading.value = true
+    loadFailed.value = false
     const [startDate, endDate] = searchForm.dateRange || []
     const params: Record<string, unknown> = {
       pageNum: currentPage.value,
@@ -73,6 +75,7 @@ const loadTrades = async () => {
     tableData.value = data?.items || []
     total.value = data?.total || 0
   } catch (error) {
+    loadFailed.value = true
     ElMessage.error(t('ordersManage.loadFailed'))
   } finally {
     loading.value = false
@@ -234,7 +237,7 @@ const orderStats = computed(() => {
       <el-button @click="onReset">{{ t('common.reset') }}</el-button>
     </FilterBar>
 
-    <DataPanel :title="t('ordersManage.panelTitle')" :meta="t('common.total', { count: total })">
+    <DataPanel :title="t('ordersManage.panelTitle')" :meta="t('common.total', { count: total })" :error="loadFailed" @retry="loadTrades">
       <el-table :data="tableData" v-loading="loading" :empty-text="t('ordersManage.emptyText')" @selection-change="onSelectionChange">
         <el-table-column type="selection" width="56" />
         <el-table-column :label="t('tradingMarket.colIndex')" width="80">

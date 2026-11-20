@@ -40,6 +40,7 @@ const matching = ref(false)
 
 const matchRows = ref<MatchingResultResponse[]>([])
 const resultsLoading = ref(false)
+const resultsLoadFailed = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -61,11 +62,13 @@ async function loadStatus(): Promise<void> {
 
 async function loadResults(): Promise<void> {
   resultsLoading.value = true
+  resultsLoadFailed.value = false
   try {
     const page = await getAllMatchResults({ pageNum: currentPage.value, pageSize: pageSize.value })
     matchRows.value = page.items || []
     total.value = page.total || 0
   } catch {
+    resultsLoadFailed.value = true
     ElMessage.error(t('auctionMatching.resultsLoadFailed'))
     matchRows.value = []
     total.value = 0
@@ -181,6 +184,8 @@ onBeforeUnmount(() => {
     <DataPanel
       :title="t('auctionMatching.panelTitle')"
       :meta="t('auctionMatching.panelMeta', { total })"
+      :error="resultsLoadFailed"
+      @retry="loadResults"
     >
       <template #actions>
         <el-button :icon="Refresh" size="small" :loading="resultsLoading" @click="loadResults">

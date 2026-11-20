@@ -70,6 +70,7 @@ const activeTab = ref<ActiveTab>('review')
 // ==================== 待核证工单池 ====================
 const tableData = ref<ProjectReviewRow[]>([])
 const loading = ref(false)
+const loadFailed = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -77,6 +78,7 @@ const total = ref(0)
 // ==================== 待审核项目队列 ====================
 const reviewRows = ref<ProjectReviewRow[]>([])
 const reviewLoading = ref(false)
+const reviewLoadFailed = ref(false)
 const reviewPage = ref(1)
 const reviewPageSize = ref(10)
 const reviewTotal = ref(0)
@@ -85,6 +87,7 @@ const reviewActionId = ref<number | null>(null)
 // ==================== 已核证待认证项目 ====================
 const certRows = ref<ProjectReviewRow[]>([])
 const certLoading = ref(false)
+const certLoadFailed = ref(false)
 const certPage = ref(1)
 const certPageSize = ref(10)
 /** 服务端 status=4 的分页总数：只用于 el-pagination 翻页，不代表待认证数量 */
@@ -139,6 +142,7 @@ const normalizeRows = (rows: CarbonNeutralProjectResponse[]): ProjectReviewRow[]
 // ==================== 待核证工单池 ====================
 const fetchData = async () => {
   loading.value = true
+  loadFailed.value = false
   try {
     const response = await getPendingVerification({
       pageNum: currentPage.value,
@@ -147,6 +151,7 @@ const fetchData = async () => {
     tableData.value = normalizeRows(response.items)
     total.value = response.total
   } catch {
+    loadFailed.value = true
     ElMessage.error(t('projectReview.loadFailed'))
   } finally {
     loading.value = false
@@ -156,6 +161,7 @@ const fetchData = async () => {
 // ==================== 待审核队列（status=1） ====================
 const fetchReviewQueue = async () => {
   reviewLoading.value = true
+  reviewLoadFailed.value = false
   try {
     const response = await getProjects({
       status: PROJECT_STATUS_PENDING,
@@ -165,6 +171,7 @@ const fetchReviewQueue = async () => {
     reviewRows.value = normalizeRows(response.items)
     reviewTotal.value = response.total
   } catch {
+    reviewLoadFailed.value = true
     ElMessage.error(t('projectReview.loadReviewFailed'))
   } finally {
     reviewLoading.value = false
@@ -181,6 +188,7 @@ const fetchReviewQueue = async () => {
  */
 const fetchCertQueue = async () => {
   certLoading.value = true
+  certLoadFailed.value = false
   try {
     const response = await getProjects({
       status: PROJECT_STATUS_COMPLETED,
@@ -193,6 +201,7 @@ const fetchCertQueue = async () => {
     certPageTotal.value = response.total
     certTotal.value = certRows.value.length
   } catch {
+    certLoadFailed.value = true
     ElMessage.error(t('projectReview.loadCertFailed'))
   } finally {
     certLoading.value = false
@@ -544,6 +553,8 @@ onMounted(() => {
         <DataPanel
           :title="t('projectReview.queueReview')"
           :meta="t('projectReview.panelMeta', { total: reviewTotal })"
+          :error="reviewLoadFailed"
+          @retry="fetchReviewQueue"
         >
           <p class="panel-note">{{ t('projectReview.queueReviewDesc') }}</p>
 
@@ -604,6 +615,8 @@ onMounted(() => {
         <DataPanel
           :title="t('projectReview.queueVerification')"
           :meta="t('projectReview.panelMeta', { total })"
+          :error="loadFailed"
+          @retry="fetchData"
         >
           <p class="panel-note">{{ t('projectReview.queueVerificationDesc') }}</p>
 
@@ -650,6 +663,8 @@ onMounted(() => {
         <DataPanel
           :title="t('projectReview.queueCertification')"
           :meta="t('projectReview.panelMetaCert', { total: certTotal })"
+          :error="certLoadFailed"
+          @retry="fetchCertQueue"
         >
           <p class="panel-note">{{ t('projectReview.queueCertificationDesc') }}</p>
 

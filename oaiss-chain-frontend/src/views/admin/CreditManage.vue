@@ -213,6 +213,7 @@ async function loadHistory(): Promise<void> {
     historyList.value = res?.items ?? []
     total.value = res?.total ?? 0
   } catch {
+    historyLoadFailed.value = true
     ElMessage.error(t('creditManage.historyLoadFailed'))
   } finally {
     historyLoading.value = false
@@ -380,6 +381,8 @@ onMounted(() => {
         <DataPanel
           :title="t('creditManage.panelRestrictedTitle')"
           :meta="t('creditManage.panelMeta', { total: restrictedList.length })"
+          :error="restrictedLoadFailed"
+          @retry="fetchRestricted"
         >
           <el-table :data="restrictedList" v-loading="restrictedLoading">
             <template #empty>
@@ -414,6 +417,8 @@ onMounted(() => {
         <DataPanel
           :title="t('creditManage.panelFrozenTitle')"
           :meta="t('creditManage.panelMeta', { total: frozenList.length })"
+          :error="frozenLoadFailed"
+          @retry="fetchFrozen"
         >
           <el-table :data="frozenList" v-loading="frozenLoading">
             <template #empty>
@@ -448,6 +453,8 @@ onMounted(() => {
         <DataPanel
           :title="t('creditManage.panelHistoryTitle')"
           :meta="t('creditManage.panelMeta', { total })"
+          :error="historyLoadFailed"
+          @retry="loadHistory"
         >
           <FilterBar :aria-label="t('creditManage.filterLabel')">
             <label class="pen-field">
@@ -521,4 +528,6 @@ onMounted(() => {
 
 /* 同一单元格内的多个处置徽标之间留出间距 */
 .restrict-tag + .restrict-tag {
-  margin
+  margin-left: var(--space-1);
+}
+</style>

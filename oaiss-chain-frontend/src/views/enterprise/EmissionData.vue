@@ -47,11 +47,13 @@ const activeTab = ref('ratings')
 
 const ratings = ref<EmissionRating[]>([])
 const ratingsLoading = ref(false)
+const ratingsLoadFailed = ref(false)
 
 type RankingRow = EmissionRating & { enterpriseName?: string }
 
 const rankings = ref<RankingRow[]>([])
 const rankingsLoading = ref(false)
+const rankingsLoadFailed = ref(false)
 const rankingsYear = ref(String(new Date().getFullYear()))
 
 const predictLoading = ref(false)
@@ -137,8 +139,10 @@ const loadEnterpriseContext = async () => {
 const loadRatings = async () => {
   try {
     ratingsLoading.value = true
+    ratingsLoadFailed.value = false
     ratings.value = await getMyRating()
   } catch {
+    ratingsLoadFailed.value = true
     ElMessage.error(t('emissionData.loadRatingFailed'))
     ratings.value = []
   } finally {
@@ -149,8 +153,10 @@ const loadRatings = async () => {
 const loadRankings = async () => {
   try {
     rankingsLoading.value = true
+    rankingsLoadFailed.value = false
     rankings.value = await getIndustryRankings(Number(rankingsYear.value))
   } catch {
+    rankingsLoadFailed.value = true
     ElMessage.error(t('emissionData.loadRankingFailed'))
     rankings.value = []
   } finally {
@@ -280,6 +286,8 @@ onMounted(() => {
         <DataPanel
           :title="t('emissionData.panelRatingTitle')"
           :meta="t('emissionData.panelRatingMeta', { total: ratings.length })"
+          :error="ratingsLoadFailed"
+          @retry="loadRatings"
         >
           <el-table :data="ratings" v-loading="ratingsLoading">
             <el-table-column :label="t('common.operation')" width="80">
@@ -317,6 +325,8 @@ onMounted(() => {
         <DataPanel
           :title="t('emissionData.panelRankingTitle')"
           :meta="t('emissionData.panelRankingMeta', { total: rankings.length })"
+          :error="rankingsLoadFailed"
+          @retry="loadRankings"
         >
           <el-table :data="rankings" v-loading="rankingsLoading">
             <el-table-column :label="t('emissionData.colRank')" width="80">

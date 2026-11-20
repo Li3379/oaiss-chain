@@ -271,9 +271,9 @@ echo
 echo "【组 1】表与 Flyway 历史（判据 1）"
 # ══════════════════════════════════════════════════════════════════════════
 
-check_eq "业务表数量（排除 flyway_schema_history）" "30" \
+check_eq "业务表数量（排除 flyway_schema_history）" "27" \
     "$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_type='BASE TABLE' AND table_name <> 'flyway_schema_history'")" \
-    "判据 1（30 张业务表）"
+    "判据 1（27 张业务表；2026-11-20 并行会话删除 user_type_list / entry_permission / report_review_history 三张死表后更新）"
 
 HISTORY_EXISTS=$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_name='flyway_schema_history'")
 
@@ -311,13 +311,13 @@ echo
 echo "【组 2】外键（判据 2）"
 # ══════════════════════════════════════════════════════════════════════════
 
-check_eq "外键总数" "25" \
+check_eq "外键总数" "24" \
     "$(q "SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_schema='$DB_NAME' AND constraint_type='FOREIGN KEY'")" \
-    "判据 2（外键数 = 25）"
+    "判据 2（外键数 = 24）"
 
-check_eq "DELETE_RULE=CASCADE 的数量" "16" \
+check_eq "DELETE_RULE=CASCADE 的数量" "15" \
     "$(q "SELECT COUNT(*) FROM information_schema.referential_constraints WHERE constraint_schema='$DB_NAME' AND delete_rule='CASCADE'")" \
-    "判据 2（CASCADE = 16）"
+    "判据 2（CASCADE = 15）"
 
 check_eq "DELETE_RULE=RESTRICT 的数量" "5" \
     "$(q "SELECT COUNT(*) FROM information_schema.referential_constraints WHERE constraint_schema='$DB_NAME' AND delete_rule='RESTRICT'")" \
@@ -337,7 +337,7 @@ echo "【组 3】索引对齐真实查询（判据 3）"
 # ══════════════════════════════════════════════════════════════════════════
 
 echo "  -- 3.1 外键列索引与自动索引 --"
-check_eq "25 个外键列逐一有前导索引（缺一条即失败）" "0" \
+check_eq "24 个外键列逐一有前导索引（缺一条即失败）" "0" \
     "$(q "SELECT COUNT(*) FROM information_schema.key_column_usage k WHERE k.table_schema='$DB_NAME' AND k.referenced_table_name IS NOT NULL AND NOT EXISTS (SELECT 1 FROM information_schema.statistics s WHERE s.table_schema=k.table_schema AND s.table_name=k.table_name AND s.column_name=k.column_name AND s.seq_in_index=1)")" \
     "判据 3（外键列必须有索引）"
 

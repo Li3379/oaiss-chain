@@ -28,7 +28,11 @@ app:
 # Default H2 configuration for fast unit tests
 spring:
   datasource:
-    url: jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;NON_KEYWORDS=USER,VALUE,ORDER,GROUP
+    # 每个 Spring 上下文使用独立的内存库（random.uuid 在绑定数据源时只解析一次）。
+    # 共用 testdb 时，后启动的上下文会把 create-drop 的表结构重建，导致先启动的
+    # 上下文数据被清空或撞唯一键；同一 JVM 复用上下文（Surefire reuseForks=true）后
+    # 这个问题必然出现。独立库让各上下文互不干扰，内存库随 JVM 退出释放。
+    url: jdbc:h2:mem:testdb-${random.uuid};DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;NON_KEYWORDS=USER,VALUE,ORDER,GROUP
     username: sa
     password:
     driver-class-name: org.h2.Driver

@@ -203,8 +203,10 @@ VALUES (1, NOW(), NOW(), 0, 'fk_probe_owner', 'x', 1, 1),
 INSERT INTO \`enterprise\` (\`id\`,\`created_at\`,\`updated_at\`,\`is_deleted\`,\`user_id\`,\`enterprise_name\`,\`credit_code\`,\`cert_status\`,\`version\`)
 VALUES (1, NOW(), NOW(), 0, 1, 'FK Probe Enterprise', 'FKPROBE0000000001', 0, 0);
 
-INSERT INTO \`reviewer\` (\`id\`,\`created_at\`,\`updated_at\`,\`is_deleted\`,\`user_id\`,\`qualification_no\`,\`level\`,\`status\`)
-VALUES (1, NOW(), NOW(), 0, 4, 'FK-PROBE-Q-001', 1, 1);
+-- 2026-11-20：reviewer.qualification_no 已随「10 个死列」清理删除（并行会话）。
+-- 只保留当前 schema 里真实存在的列，避免种子数据因缺列而整段失败。
+INSERT INTO \`reviewer\` (\`id\`,\`created_at\`,\`updated_at\`,\`is_deleted\`,\`user_id\`,\`level\`,\`status\`)
+VALUES (1, NOW(), NOW(), 0, 4, 1, 1);
 
 INSERT INTO \`carbon_report\`
     (\`id\`,\`created_at\`,\`updated_at\`,\`is_deleted\`,\`report_no\`,\`enterprise_id\`,\`submitter_id\`,
@@ -212,9 +214,12 @@ INSERT INTO \`carbon_report\`
 VALUES (1, NOW(), NOW(), 0, 'FK-PROBE-RPT-001', 1, 1,
         '2024-Q1', 'FK Probe Report', 1, '{}', 0, 2024, 1, 0);
 
-INSERT INTO \`report_review_history\`
-    (\`id\`,\`created_at\`,\`updated_at\`,\`is_deleted\`,\`report_id\`,\`round\`,\`reviewer_id\`,\`decision\`,\`comment\`,\`reviewed_at\`)
-VALUES (1, NOW(6), NOW(6), 0, 1, 1, 1, 1, 'ok', NOW(6));
+-- 2026-11-20：report_review_history 已随三张死表一并删除（并行会话的决定）。
+-- CASCADE 判据改用 enterprise_qualification（fk_eq_enterprise，同样 ON DELETE CASCADE）：
+-- 删企业 → 其准入证书级联消失，语义与原判据等价且该表仍在。
+INSERT INTO \`enterprise_qualification\`
+    (\`id\`,\`created_at\`,\`updated_at\`,\`is_deleted\`,\`enterprise_id\`,\`certificate_no\`,\`status\`)
+VALUES (1, NOW(6), NOW(6), 0, 1, 'FK-PROBE-CERT-001', 1);
 
 INSERT INTO \`report_chain_record\`
     (\`id\`,\`created_at\`,\`updated_at\`,\`is_deleted\`,\`entity_type\`,\`entity_id\`,\`tx_hash\`,\`marked_by\`)
@@ -244,14 +249,16 @@ else
 fi
 
 echo
-echo "【断言 1】CASCADE：删报告 → report_review_history 行消失"
+echo "【断言 1】CASCADE：删企业 → enterprise_qualification 行消失"
+# 先删 carbon_report(1) 解除 RESTRICT，再删 enterprise(1) 让 CASCADE 生效。
 mysql_run "$DB_NAME" "DELETE FROM \`carbon_report\` WHERE id=1" >/dev/null 2>&1 || true
-check_eq "[CASCADE] 删报告后 report_review_history 行数" "0" \
-    "$(mysql_run "$DB_NAME" "SELECT COUNT(*) FROM report_review_history WHERE report_id=1")"
+mysql_run "$DB_NAME" "DELETE FROM \`enterprise\` WHERE id=1" >/dev/null 2>&1 || true
+check_eq "[CASCADE] 删企业后 enterprise_qualification 行数" "0" \
+    "$(mysql_run "$DB_NAME" "SELECT COUNT(*) FROM enterprise_qualification WHERE enterprise_id=1")"
 
 echo
 echo "【断言 3】SET NULL：删用户 → report_chain_record.marked_by 置 NULL 而记录保留"
-# 此时 carbon_report(1) 已删，enterprise(1) 无引用，删 user(1) 的级联链能走通。
+# 此时 carbon_report(1) 与 enterprise(1) 均已删，删 user(1) 的级联链能走通。
 mysql_run "$DB_NAME" "DELETE FROM \`user\` WHERE id=1" >/dev/null 2>&1 || true
 check_eq "[SET NULL] 删用户后 report_chain_record 行数（记录必须保留）" "1" \
     "$(mysql_run "$DB_NAME" "SELECT COUNT(*) FROM report_chain_record WHERE id=1")"
