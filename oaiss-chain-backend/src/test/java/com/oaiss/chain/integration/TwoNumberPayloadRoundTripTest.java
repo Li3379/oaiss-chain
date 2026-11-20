@@ -23,10 +23,13 @@ import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
+import com.oaiss.chain.service.BlockchainServicePort;
 import com.oaiss.chain.service.CarbonService;
 import com.oaiss.chain.service.CarbonTemplateService;
+import com.oaiss.chain.service.ChainReconciliationService;
 import com.oaiss.chain.service.DigitalSignatureService;
 import com.oaiss.chain.service.PowerGenerationFormulaService;
+import com.oaiss.chain.util.EmissionDataValidator;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -34,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.mock.web.MockMultipartFile;
 
 import java.io.ByteArrayInputStream;
@@ -44,6 +48,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.when;
 
 /**
  * 「两数载荷 → 真实 H2 落库 → 详情读回」的集成证明（REQ-S1-01 / REQ-S1-03 / REQ-S1-04）。
@@ -147,7 +152,21 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
     @Autowired private DigitalSignatureService digitalSignatureService;
     @Autowired private CarbonTemplateService carbonTemplateService;
     @Autowired private PowerGenerationFormulaService powerGenerationFormulaService;
+    @Autowired private ChainReconciliationService chainReconciliationService;
     @Autowired private ObjectMapper objectMapper;
+
+    /**
+     * 替换 test profile 的 {@code MockBlockchainService}（{@code queryReportSnapshot} 恒 null）。
+     *
+     * <p>{@code @MockBean} 会让本类拥有独立的 Spring 上下文缓存键（与其它
+     * {@code H2IntegrationTest} 家族不共享上下文），代价是本类首次启动多花一次上下文启动时间；
+     * 换来的是「链上对账判 MATCHED」这条路在测试里真实可达。
+     * 不替换的话该断言只会永远看到 {@code MISSING_ON_CHAIN}，写了等于没写。</p>
+     *
+     * <p>只有对账那一条用例会 stub 它；其余用例只用到 {@code commitReportSnapshot}
+     * 等未 stub 的方法（Mockito 默认返回 null，与 MockBlockchainService 的语义一致）。</p>
+     */
+    @MockBean private BlockchainServicePort blockchainService;
 
     /** xlsx 的标准 MIME，与 {@code ImportFileGuard} 的允许集合一致。 */
     private static final String XLSX_MIME =
@@ -418,6 +437,158 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
                         .anyMatch(error -> TemplateParser.CODE_ALL_PARAMETERS_BLANK
                                 .equals(error.errorCode())),
                 "必须报 import.allParametersBlank，实际: " + preview.getErrors());
+    }
+
+    // ==================== REQ-S5-03：历史 25 参全链路守恒 ====================
+
+    /**
+     * 历史 25 参报告（含真实的脱硫过程排放 120.00）。
+     *
+     * <p>与 {@link #LEGACY_25_PARAM_EMISSION_DATA} 的差别只有一个 {@code desulf}：
+     * 这里要证明「已申报的过程排放在四处链路里被一致地读成 120.00」，
+     * 而 Task 1 改的正是过程排放的提取语义，所以必须有一个非空值参与。
+     * 总量 = 2091.3（原煤）+ 2851.5（净购入电）+ 120（脱硫）= 5062.8。
+     */
+    private static final String LEGACY_25_PARAM_WITH_DESULF_EMISSION_DATA =
+            "{\"scope1\":[{\"name\":\"原煤\",\"activity_data\":1000,\"emission_factor\":2.0913}],"
+                    + "\"scope2\":[{\"name\":\"净购入电力\",\"activity_data\":5000,\"emission_factor\":0.5703}],"
+                    + "\"desulf\":120.00,"
+                    + "\"nationalStandardInputs\":{"
+                    + "\"templateType\":\"POWGEN_25\","
+                    + "\"rawCoalFc\":1000,\"rawCoalNcv\":20908,\"rawCoalCc\":27.84,\"rawCoalOf\":0.98,"
+                    + "\"cleanedCoalFc\":0,\"cleanedCoalNcv\":0,\"cleanedCoalCc\":0,\"cleanedCoalOf\":0,"
+                    + "\"otherWashedCoalFc\":0,\"otherWashedCoalNcv\":0,\"otherWashedCoalCc\":0,\"otherWashedCoalOf\":0,"
+                    + "\"briquetteFc\":0,\"briquetteNcv\":0,\"briquetteCc\":0,\"briquetteOf\":0,"
+                    + "\"otherCoalFc\":0,\"otherCoalNcv\":0,\"otherCoalCc\":0,\"otherCoalOf\":0,"
+                    + "\"purchasedElectricity\":5000,\"electricityEmissionFactor\":0.5703,"
+                    + "\"desulfEmissionFactor\":0.44,\"desulfConversionRate\":0.95"
+                    + "}}";
+
+    private static final BigDecimal LEGACY_DESULF = new BigDecimal("120.00");
+
+    /**
+     * REQ-S5-03：历史 25 参报告在详情 / 导出 / 快照 / 对账四处行为完全不变。
+     *
+     * <p><b>为什么对账这一段必须 {@code @MockBean}：</b>test profile 下
+     * {@code BlockchainServicePort} 的唯一实现是 {@code MockBlockchainService}，
+     * 它的 {@code queryReportSnapshot} 恒返回 {@code null}（Mock 模式没有账本）。
+     * 于是链侧全空 → 一律判 {@code MISSING_ON_CHAIN}，{@code MATCHED} 在这条路径上
+     * 不可能到达——断言会永远写不出来。这里换成可控 mock，让它返回一份与库侧
+     * <b>逐项对齐</b>的 v2 快照，才真正证明「内容一致时能判一致」。</p>
+     *
+     * <p><b>为什么报告必须先有 {@code blockchainTxHash}：</b>{@code reconcile} 只扫
+     * {@code findByBlockchainTxHashIsNotNullAndDeletedFalse}，没有哈希的报告根本不在遍历范围内。
+     * 直接断言 {@code matched==0} 看着也「通过」，但那是在测空集合。</p>
+     *
+     * <p>快照里的 {@code data} 必须与 {@code emissionData} 原文<b>逐字</b>相等：
+     * 这是「明细原文参与比对」的判据，也是本计划改动的邻接面——若某处顺手清洗了载荷，
+     * 这里会立刻变红。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-03: 历史 25 参报告在详情展示、带参导出、上链快照存证、链上对账四处行为保持完全不变")
+    void historical25Param_regressionAllPass() throws Exception {
+        // ---- 0. 落库一份典型的历史 25 参报告 ----
+        CarbonReportRequest request = twoNumberRequest("2025-Q3", "历史 25 参全链路", 2025, 3);
+        request.setEmissionData(LEGACY_25_PARAM_WITH_DESULF_EMISSION_DATA);
+        CarbonReportResponse created = carbonService.createReport(jwt, request);
+
+        CarbonReport report = carbonReportRepository.findByIdAndDeletedFalse(created.getId())
+                .orElseThrow(() -> new AssertionError("历史报告未落库: id=" + created.getId()));
+
+        // ---- 1. 详情展示：25 参明细、过程排放、强度评估 ----
+        CarbonReportResponse detail = carbonService.getReport(jwt, report.getId());
+
+        assertNotNull(detail, "详情必须可读回");
+        assertEquals(0, new BigDecimal("2091.3").compareTo(detail.getScope1Emission()),
+                "scope1 必须逐值不变，实际: " + detail.getScope1Emission());
+        assertEquals(0, new BigDecimal("2851.5").compareTo(detail.getScope2Emission()),
+                "scope2 必须逐值不变，实际: " + detail.getScope2Emission());
+        // 总量含过程排放：2091.3 + 2851.5 + 120 = 5062.8
+        assertEquals(0, new BigDecimal("5062.8").compareTo(detail.getTotalEmission()),
+                "总量必须含脱硫 120.00，实际: " + detail.getTotalEmission());
+        JsonNode inputs = JSON.readTree(detail.getEmissionData()).path("nationalStandardInputs");
+        assertEquals("POWGEN_25", inputs.path("templateType").asText(),
+                "25 参模板类型必须原样保留");
+        assertEquals(27.84, inputs.path("rawCoalCc").asDouble(), 1e-9,
+                "煤质参数必须完整保留");
+        // 强度：无产量 → INTENSITY_UNAVAILABLE（存量报告本就没有产量）
+        assertNull(detail.getOutputQuantity(), "存量报告无产量");
+        assertEquals("INTENSITY_UNAVAILABLE", detail.getIntensityCode());
+
+        // ---- 2. 带参导出：必须真的产出 xlsx，不被两数拦截器误杀 ----
+        byte[] xlsx = carbonTemplateService.exportReportExcel(jwt, report.getId());
+        assertNotNull(xlsx, "历史 25 参报告必须能导出 Excel（两数守卫不得误伤）");
+        assertTrue(xlsx.length > 0, "导出的 xlsx 不能是空字节");
+
+        // ---- 3. 存证快照：过程排放 120.00 必须被提取为数值，不是 null ----
+        BigDecimal[] process = EmissionDataValidator.parseProcessEmissions(
+                report.getEmissionData(), objectMapper);
+        assertNotNull(process[0], "已申报的脱硫排放必须被提取（null 表示未申报）");
+        assertEquals(0, LEGACY_DESULF.compareTo(process[0]),
+                "脱硫排放应为 120.00，实际: " + process[0]);
+        assertNull(process[1], "未申报的线损仍为 null（未申报 ≠ 0）");
+        assertNull(process[2], "未申报的 SF6 仍为 null（未申报 ≠ 0）");
+
+        // ---- 4. 上链快照存证：模拟 Fabric 上真实存在一份逐项对齐的 v2 快照 ----
+        // 先给报告一个哈希，否则 reconcile 根本不会扫到它
+        report.setBlockchainTxHash("tx-legacy-25param");
+        report.setSignatureData("sig-legacy-25param");
+        carbonReportRepository.save(report);
+
+        String snapshot = alignedV2Snapshot(report);
+        when(blockchainService.queryReportSnapshot(report.getId())).thenReturn(snapshot);
+
+        // ---- 5. 链上对账：内容逐项一致 → MATCHED，且不在差异清单里 ----
+        var result = chainReconciliationService.reconcile(1, 200);
+
+        var row = result.getDetails().stream()
+                .filter(r -> report.getId().equals(r.get("reportId")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError(
+                        "本报告必须出现在对账明细里（说明它真的被扫到了）: " + result.getDetails()));
+
+        assertEquals("MATCHED", row.get("status"),
+                "内容逐项一致必须判 MATCHED，实际: " + row.get("status") + " / reason=" + row.get("reason"));
+        assertEquals(Boolean.TRUE, row.get("txHashVerified"), "哈希也必须验证通过");
+        @SuppressWarnings("unchecked")
+        var mismatchFields = (java.util.List<String>) row.get("mismatchFields");
+        assertTrue(mismatchFields == null || mismatchFields.isEmpty(),
+                "对齐后不应有任何差异字段，实际: " + mismatchFields);
+        assertEquals(0, result.getContentMismatch(),
+                "历史 25 参报告的链上内容与库内一致，不得产生内容不符");
+    }
+
+    /**
+     * 按 {@code ChainReconciliationService.compareSnapshot} 的字段口径构造一份逐项对齐的 v2 快照。
+     *
+     * <p>用 {@code ObjectNode} 而不是字符串拼接：{@code data} 是 emissionData 原文，
+     * 里面本身带引号与花括号，手拼必然转义出错，而转义错一位就会变成「data 不一致」——
+     * 那正是本用例要排除的噪声。</p>
+     *
+     * <p>三项过程排放里，已申报的写数值、未申报的写空串——与
+     * {@code CarbonReportSnapshot} 经 {@code stringify(null) → ""} 落到链上的形态一致，
+     * 也是 {@code decimal()} 能解析回 {@code null} 的唯一写法。</p>
+     */
+    private String alignedV2Snapshot(CarbonReport report) throws Exception {
+        BigDecimal[] process = EmissionDataValidator.parseProcessEmissions(
+                report.getEmissionData(), objectMapper);
+        var node = objectMapper.createObjectNode();
+        node.put("reportId", String.valueOf(report.getId()));
+        node.put("reportNo", report.getReportNo());
+        node.put("enterpriseId", String.valueOf(report.getEnterpriseId()));
+        node.put("accountingPeriod", report.getAccountingPeriod());
+        node.put("totalEmission", report.getTotalEmission().toPlainString());
+        node.put("scope1Emission", report.getScope1Emission().toPlainString());
+        node.put("scope2Emission", report.getScope2Emission().toPlainString());
+        node.put("scope3Emission", report.getScope3Emission().toPlainString());
+        node.put("desulfEmission", process[0] == null ? "" : process[0].toPlainString());
+        node.put("transmissionLossEmission", process[1] == null ? "" : process[1].toPlainString());
+        node.put("sf6Emission", process[2] == null ? "" : process[2].toPlainString());
+        node.put("signature", report.getSignatureData());
+        node.put("data", report.getEmissionData());
+        node.put("schemaVersion", "v2");
+        node.put("txHash", report.getBlockchainTxHash());
+        return objectMapper.writeValueAsString(node);
     }
 
     // ==================== helpers ====================

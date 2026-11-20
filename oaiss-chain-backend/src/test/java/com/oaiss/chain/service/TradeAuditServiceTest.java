@@ -125,8 +125,10 @@ class TradeAuditServiceTest {
         // 2026-11-03：配额退出资产层，结算改为「碳币转让」一步。
         // 卖方挂单冻结的 N 枚直接给买方，卖方不再收到对价（碳币换碳币无计价）。
         verify(carbonCoinService).transferFrozen(eq(1L), eq(2L), eq(new BigDecimal("200")), eq(100L));
-        // Phase 18（D-18-01）删除了 settleSell 等六个零调用方法；此处改断言账本仅存的两个写入口
-        verify(quotaLedgerService, never()).revokeAllocation(anyLong(), any(), anyString(), anyLong(), anyLong());
+        // Phase 18（D-18-01）删除了 settleSell 等六个零调用方法；Phase 21（Window #16）
+        // 又删除了配额发放冲正 —— 至此账本只剩 increase 一个写入口。
+        // 原「冲正方法从未被调用」的断言随之移除：一个不存在的方法没有
+        // 「未被调用」这回事，保留下来只会变成编译错误。
         verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(), anyLong(), anyString(), anyLong());
         verify(carbonCoinService, never()).sellQuota(anyLong(), any(), any(), anyLong());
 
@@ -151,10 +153,9 @@ class TradeAuditServiceTest {
         assertEquals(TradeAudit.AUDIT_REJECTED, trade.getAuditStatus());
 
         // 方案 A：待审期额度保持挂单时的冻结态，驳回是解冻而非回滚。
-        // 关键点：绝不能调用配额入账/冲正——那些都假定转移已经发生，
-        // 在冻结语义下调它们会造成"无中生有"（卖方可交易凭空增加、买方凭空多一份额度）。
+        // 关键点：绝不能调用配额入账——它假定转移已经发生，
+        // 在冻结语义下调用会造成"无中生有"（卖方可交易凭空增加、买方凭空多一份额度）。
         verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(), anyLong(), anyString(), anyLong());
-        verify(quotaLedgerService, never()).revokeAllocation(anyLong(), any(), anyString(), anyLong(), anyLong());
 
         // 2026-11-03：挂单冻结的是**卖方碳币**，驳回时解冻的是卖方。
         // 原实现对 buyerId 解冻——但买方从未冻结过，那会让买方凭空多出一笔币。
@@ -182,8 +183,8 @@ class TradeAuditServiceTest {
         assertTrue(ex.getMessage().contains("审核") || ex.getMessage().contains("裁决"),
                 "错误信息应说明该交易已裁决，实际: " + ex.getMessage());
 
-        // 不得产生任何回滚与扣分——这是防重复结算的核心
-        verify(quotaLedgerService, never()).revokeAllocation(anyLong(), any(), anyString(), anyLong(), anyLong());
+        // 不得产生任何回滚与扣分——这是防重复结算的核心。
+        // 配额侧只断言存活的 increase；发放冲正方法已于 Phase 21 删除。
         verify(creditScoreService, never()).deductPointsForTrade(anyLong(), anyInt(), anyString(), anyLong(), anyLong());
     }
 
@@ -194,8 +195,6 @@ class TradeAuditServiceTest {
 
         assertThrows(BusinessException.class,
                 () -> auditService.reject(100L, 7L, "误操作", TradeAudit.REASON_LARGE_AMOUNT));
-
-        verify(quotaLedgerService, never()).revokeAllocation(anyLong(), any(), anyString(), anyLong(), anyLong());
     }
 
     @Test

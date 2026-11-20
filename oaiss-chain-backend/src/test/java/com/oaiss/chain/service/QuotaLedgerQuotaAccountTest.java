@@ -3,7 +3,6 @@ package com.oaiss.chain.service;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.entity.QuotaTransaction;
-import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.QuotaAccountRepository;
 import com.oaiss.chain.repository.QuotaTransactionRepository;
@@ -24,14 +23,17 @@ import static org.mockito.Mockito.*;
  * 配额账户（{@code quota_account}）余额不变量测试。
  *
  * <p>Phase 18 把配额余额的唯一真相源从 {@code enterprise} 的四个 {@code carbon_*} 字段
- * 迁到 {@code quota_account}（D-18-01）。本类守住迁移后必须成立的五条不变量：
+ * 迁到 {@code quota_account}（D-18-01）。本类守住迁移后必须成立的不变量：
  * <ol>
  *   <li>入账：{@code total} 与 {@code tradable} 同增，{@code used}/{@code frozen} 不动</li>
- *   <li>冲正：{@code total} 与 {@code tradable} 同减，<b>{@code used} 绝不动</b></li>
- *   <li>冲正校验先行：tradable 不足即拒绝，余额不变、不写流水</li>
  *   <li>账户缺失时懒创建零余额行，入账从零起算</li>
  *   <li>流水连续：相邻两条 {@code tradableAfter == tradableBefore}</li>
  * </ol>
+ *
+ * <p>Phase 21（Window #16）删除 {@code revokeAllocation} 后，原本描述冲正的两条不变量
+ * （「total/tradable 同减且 used 不动」「tradable 不足即拒绝」）随方法一并移除——
+ * 它们描述的是 revoke 的副作用，方法不存在即无从断言。校验先行与恒等式由
+ * {@code QuotaLedgerAllocationTest} 的 {@code increase} 路径继续覆盖。</p>
  *
  * <p>纯 Mockito，不起 Spring 上下文——{@code QuotaLedgerService} 是 {@code @Transactional}
  * 但测试里直接调用真实对象，事务语义由调用方保证（生产路径见 CarbonCoinService / QuotaAllocationService）。
@@ -97,39 +99,6 @@ class QuotaLedgerQuotaAccountTest {
     }
 
     @Test
-    @DisplayName("冲正：tradable 与 total 同减，used 仍为 500")
-    void revoke_decreasesTradableAndTotal_butLeavesUsedUntouched() {
-        QuotaAccount account = accountOf("1500.0000", "500.0000", "1000.0000", "0");
-        givenAccount(account);
-
-        ledgerService.revokeAllocation(ENTERPRISE_ID, new BigDecimal("200.0000"), "冲正", 7L, 100L);
-
-        assertEquals(0, new BigDecimal("1300.0000").compareTo(account.getTotal()),
-                "total 应 1500 → 1300");
-        assertEquals(0, new BigDecimal("800.0000").compareTo(account.getTradable()),
-                "tradable 应 1000 → 800");
-        assertEquals(0, new BigDecimal("500.0000").compareTo(account.getUsed()),
-                "used 必须保持 500 —— 冲正不动已用额度");
-    }
-
-    @Test
-    @DisplayName("冲正：tradable 不足 → 抛错且不保存账户（校验先行）")
-    void revoke_rejectsWhenTradableInsufficient() {
-        QuotaAccount account = accountOf("1500.0000", "500.0000", "100.0000", "900.0000");
-        givenAccount(account);
-
-        BusinessException ex = assertThrows(BusinessException.class,
-                () -> ledgerService.revokeAllocation(ENTERPRISE_ID, new BigDecimal("500.0000"),
-                        "超额冲正", 7L, 100L));
-
-        assertTrue(ex.getMessage().contains("可交易配额不足"), "消息应说明可交易配额不足，实际: " + ex.getMessage());
-        assertTrue(ex.getMessage().contains("无法冲正"), "消息应说明无法冲正，实际: " + ex.getMessage());
-        verify(quotaAccountRepository, never()).save(any(QuotaAccount.class));
-        assertEquals(0, new BigDecimal("100.0000").compareTo(account.getTradable()),
-                "失败的冲正不得改变余额");
-    }
-
-    @Test
     @DisplayName("账户缺失：懒创建零余额行，入账从零起算")
     void loadOrCreate_createsZeroAccountWhenAbsent() {
         when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(ENTERPRISE_ID))
@@ -162,28 +131,40 @@ class QuotaLedgerQuotaAccountTest {
                 "入账后 tradable 应为 amount（从 0 起算）");
     }
 
+    /**
+     * 流水连续性：相邻两条 {@code tradableAfter == tradableBefore}。
+     *
+     * <p><b>为什么保留这条而删掉另两个冲正用例：</b>它测的是「流水链不断裂」这个
+     * <b>通用不变量</b>，只是过去顺手用 revoke 当第三步。Phase 21 删除
+     * {@code revokeAllocation} 后，改用两次 increase 仍能完整表达该不变量——
+     * 删除它才是真的丢了覆盖。而 {@code revoke_decreasesTradableAndTotal} /
+     * {@code revoke_rejectsWhenTradableInsufficient} 的断言整体就是在描述 revoke 的
+     * 副作用，方法不存在后它们没有任何可表达能力，只能整例删除。</p>
+     *
+     * <p>三次 → 两次后余额同步改为 1000 + 100 + 200 = 1300（原为再减 50 的 1250）。</p>
+     */
     @Test
-    @DisplayName("流水连续：连续 increase/increase/revoke，相邻记录 after == before")
+    @DisplayName("流水连续：连续 increase/increase，相邻记录 after == before")
     void ledgerRecords_areContiguous() {
         QuotaAccount account = accountOf("1000.0000", "0", "1000.0000", "0");
         givenAccount(account);
 
         ledgerService.increase(ENTERPRISE_ID, new BigDecimal("100.0000"), "入账1", 7L, "REDEEM", null);
         ledgerService.increase(ENTERPRISE_ID, new BigDecimal("200.0000"), "入账2", 7L, "REDEEM", null);
-        ledgerService.revokeAllocation(ENTERPRISE_ID, new BigDecimal("50.0000"), "冲正", 7L, 100L);
 
         ArgumentCaptor<QuotaTransaction> captor = ArgumentCaptor.forClass(QuotaTransaction.class);
-        verify(quotaTransactionRepository, times(3)).save(captor.capture());
+        verify(quotaTransactionRepository, times(2)).save(captor.capture());
         List<QuotaTransaction> records = captor.getAllValues();
-        assertEquals(3, records.size());
+        assertEquals(2, records.size());
 
+        // 链式断言是本用例存在的理由：前一条的 after 必须等于后一条的 before
         for (int i = 0; i < records.size() - 1; i++) {
             assertEquals(0, records.get(i).getTradableAfter()
                             .compareTo(records.get(i + 1).getTradableBefore()),
                     "第 " + (i + 1) + " 条与第 " + (i + 2) + " 条流水的可交易余额断裂");
         }
-        // 最终余额：1000 + 100 + 200 - 50 = 1250
-        assertEquals(0, new BigDecimal("1250.0000").compareTo(account.getTradable()));
-        assertEquals(0, new BigDecimal("1250.0000").compareTo(account.getTotal()));
+        // 最终余额：1000 + 100 + 200 = 1300
+        assertEquals(0, new BigDecimal("1300.0000").compareTo(account.getTradable()));
+        assertEquals(0, new BigDecimal("1300.0000").compareTo(account.getTotal()));
     }
 }

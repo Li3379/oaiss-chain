@@ -24,14 +24,15 @@ import java.math.BigDecimal;
  * {@code enterprise} 不再承载任何余额列——Phase 17 的 V1 基线已删除
  * {@code carbon_quota / carbon_used / carbon_tradable / carbon_frozen} 四列（D-18-01）。
  *
- * <p><b>二、只保留两个语义化操作。</b>
+ * <p><b>二、只保留一个语义化操作。</b>
  * <ul>
  *   <li>{@link #increase}：买入 / 兑换入账（{@code total} 与 {@code tradable} 同增）</li>
- *   <li>{@link #revokeAllocation}：配额发放冲正（{@code total} 与 {@code tradable} 同减，
- *       {@code used} 绝不动）</li>
  * </ul>
  * 冻结、解冻、卖方结算、成交扣减、驳回回滚、按报告发放这六个操作已于 Phase 18 删除：
  * 它们的生产调用方为零（REQ-D4-03），保留等于永久维护一套不会被执行的余额变更路径。
+ * 配额发放冲正 {@code revokeAllocation} 于 Phase 21 删除（Window #16）：自 Phase 18
+ * 配额只算不发之后，它同样零生产调用方——一份从未发放的配额没有「冲正」的对象，
+ * 留着只会诱导后来者拿它做「凭空扣减」。
  *
  * <p><b>三、每次变动都留一条流水</b>，使额度变动事后可逐笔归因。成交审核的裁决依据、
  * 额度周期上限、监管穿透，三者都依赖这条能力。相邻两条流水的
@@ -39,7 +40,7 @@ import java.math.BigDecimal;
  *
  * <p><b>四、校验先行</b>：任何操作失败时<b>不得</b>改变余额、<b>不得</b>写流水。
  *
- * <p><b>MANDATORY 传播</b>：本服务必须加入调用方事务——入账与冲正都是
+ * <p><b>MANDATORY 传播</b>：本服务必须加入调用方事务——入账是
  * 「改余额 + 写流水 + 改业务状态」的原子操作，账本脱离调用方事务会造成
  * 余额变了而流水没写（或反之）的半截状态。
  *
@@ -52,12 +53,6 @@ public class QuotaLedgerService {
 
     /** 买入增加：可交易与总额同时上升 */
     public static final String TYPE_INCREASE = "INCREASE";
-
-    /** 配额发放来源标识 */
-    public static final String SOURCE_AUDIT = "AUDIT";
-
-    /** 配额冲正流水类型 */
-    public static final String TYPE_ALLOCATION_REVOKE = "ALLOCATION_REVOKE";
 
     private final EnterpriseRepository enterpriseRepository;
     private final QuotaAccountRepository quotaAccountRepository;
@@ -86,60 +81,6 @@ public class QuotaLedgerService {
                 tradableBefore, tradableAfter, frozenBefore, frozenBefore,
                 used, used,
                 source, null, operatorId, remark, null, null);
-    }
-
-    /**
-     * 配额冲正：{@code total} 与 {@code tradable} <b>同减</b>，{@code used} <b>绝不动</b>。
-     *
-     * <p>方向说明（这也是它不能与任何「回滚」类操作互换的原因）：
-     * <pre>
-     * revoke():       tradable -= amount;  used 不动;   total -= amount
-     * 回滚一笔扣减:    tradable += amount;  used -= amount;  total 不动
-     * </pre>
-     * 用后者做配额冲正会造成：{@code tradable} 凭空增加（企业白拿一份可交易额度）、
-     * {@code used} 被扣减（抹掉真实履约消耗）、{@code total} 不下降
-     * （配额总量永久虚高）。恒等式 {@code total = used + tradable + frozen} 当场破裂。
-     *
-     * <p>前置条件：调用方必须已确认该批配额<b>未被动用</b>（used 未增长、无冻结）。
-     * 本方法只校验 tradable 是否足够。
-     */
-    @Transactional(propagation = Propagation.MANDATORY)
-    public QuotaTransaction revokeAllocation(Long enterpriseId, BigDecimal amount, String remark,
-                                             Long operatorId, Long relatedReportId) {
-        requirePositive(amount, "配额冲正");
-        QuotaAccount account = loadOrCreateAccount(enterpriseId);
-
-        BigDecimal tradableBefore = nz(account.getTradable());
-        BigDecimal frozenBefore = nz(account.getFrozen());
-        BigDecimal used = nz(account.getUsed());
-
-        if (tradableBefore.compareTo(amount) < 0) {
-            // 走到这里说明调用方的"未动用"判据有漏（例如内联余额被绕过账本改动）。
-            // 不做负余额兜底——那正是「用负余额掩盖问题」的反模式。
-            throw new BusinessException(ErrorCode.INSUFFICIENT_QUOTA,
-                    String.format("可交易配额不足，无法冲正：当前 %s 吨，需冲正 %s 吨",
-                            tradableBefore.toPlainString(), amount.toPlainString()));
-        }
-
-        BigDecimal tradableAfter = tradableBefore.subtract(amount);
-        BigDecimal totalBefore = nz(account.getTotal());
-        BigDecimal totalAfter = totalBefore.subtract(amount);
-
-        account.setTradable(tradableAfter);
-        account.setTotal(totalAfter);
-        // used 不动：发放时就没动它，冲正也不该动
-        quotaAccountRepository.save(account);
-
-        log.info("配额冲正: enterprise={}, report={}, amount={}, total {} -> {}, tradable {} -> {}",
-                enterpriseId, relatedReportId, amount,
-                totalBefore, totalAfter, tradableBefore, tradableAfter);
-
-        // 冲正行 allocation_key 留 NULL：MySQL 唯一索引不约束 NULL，
-        // 若填 reportId 会与重发的新序号冲突（同一 key 只能发一次，但冲正可以多次）
-        return writeLedgerWithReport(account.getEnterpriseId(), TYPE_ALLOCATION_REVOKE, amount,
-                tradableBefore, tradableAfter, frozenBefore, frozenBefore,
-                used, used,
-                SOURCE_AUDIT, relatedReportId, operatorId, remark, null, null);
     }
 
     // ==================== 内部方法 ====================
@@ -187,13 +128,17 @@ public class QuotaLedgerService {
     /**
      * 配额变动流水写入（带报告维度与发放幂等键）。
      *
+     * <p>Phase 21 删除 {@code revokeAllocation} 后本方法只剩 {@link #increase} 一个调用方；
+     * {@code allocationKey} / {@code allocationSeq} 仍然保留为 {@code null}——
+     * 它们是流水表的历史列（发放序号＋幂等键），删列属于独立的结构变更，不在本轮范围。</p>
+     *
      * @param enterpriseId   企业ID。必须取账户的 {@code enterpriseId} 而非账户主键
      *                       {@code account.getId()}——两者在种子数据里恰好都是 1/2/3，
      *                       只有新企业才暴露，写错会让流水按错误企业归因
      * @param usedBefore     变动前已用快照
-     * @param usedAfter      变动后已用快照（入账与冲正都不改 used，故两者相等）
-     * @param allocationKey  发放幂等键 {@code reportId#seq}；冲正传 null
-     * @param allocationSeq  发放序号；冲正传 null
+     * @param usedAfter      变动后已用快照（入账不改 used，故两者相等）
+     * @param allocationKey  发放幂等键 {@code reportId#seq}；当前调用方恒传 null
+     * @param allocationSeq  发放序号；当前调用方恒传 null
      */
     private QuotaTransaction writeLedgerWithReport(Long enterpriseId, String changeType,
                                                    BigDecimal amount,
