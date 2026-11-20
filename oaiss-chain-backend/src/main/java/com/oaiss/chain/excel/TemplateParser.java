@@ -77,6 +77,13 @@ public final class TemplateParser {
     private static final String CODE_MAGNITUDE_OUT_OF_RANGE = "import.magnitudeOutOfRange";
 
     /**
+     * 错误码：整行核算参数全空（只填了元数据）。
+     *
+     * <p>公开常量，供测试与调用方按码断言，避免各处硬编码字符串。</p>
+     */
+    public static final String CODE_ALL_PARAMETERS_BLANK = "import.allParametersBlank";
+
+    /**
      * 五组燃料的跨字段条件必填关系（权威来源：{@code PowerGenerationFormulaService.calculateFuelEmission()}）。
      *
      * <p>消耗量为 null 或 0 时，其余三项不要求；消耗量 &gt; 0 而 NCV / CC / OF 为空时，
@@ -199,6 +206,8 @@ public final class TemplateParser {
                     appendConditionalRequired(collector, r, columnIndexByKey, filledKeys,
                             validValues, fieldsByKey);
                 }
+
+                appendAllParametersBlank(collector, r, validValues);
             }
 
             if (rowCount == 0) {
@@ -357,6 +366,40 @@ public final class TemplateParser {
         }
         validValues.put(field.key(), value);
         assignNumeric(request, field.key(), value);
+    }
+
+    /**
+     * 全空核算参数哨兵（REQ-S5-01 / T-21-03）：一行只填了元数据、没有任何有效核算参数时阻断。
+     *
+     * <p><b>为什么必须有这道哨兵：</b>{@code TemplateFieldRegistry.numeric()} 把全部数值列
+     * 标成 {@code required = false}（模板示例行用 0 / 留空表示该燃料未启用），于是一张
+     * 「表头齐全、25 项参数全空、只填了年份与企业名」的表格在旧实现里<b>完全合法</b>，
+     * 公式服务按 0 输入重算出 {@code totalEmission = 0.0000} 并给出 {@code valid=true} 的预览。
+     * 这正是两数报告导出全空表后再导入时的归零路径，必须在解析层堵死。</p>
+     *
+     * <p><b>判据就是 {@code validValues.isEmpty()}，不要另写「排除元数据列」的过滤：</b>
+     * {@code validValues.put} 只在 {@link #processCell} 的最后一个分支发生，而那个分支之前的
+     * 提前 return 已经挡掉了三列非核算参数 —— {@code enterpriseName} 走
+     * {@link #assignText}（TEXT 早返回）、{@code reportingYear} 走 INTEGER 早返回、
+     * {@code outputQuantity} 被路由进 {@code extraValues}。三者天然不在 {@code validValues} 里，
+     * 再加一层排除逻辑是空操作，只会让人误以为这里藏着陷阱。</p>
+     *
+     * <p><b>为什么不能放宽成「只在整行完全空白时触发」：</b>那样「填了年份就能提交空参数表」
+     * 会重新变成漏洞 —— 而全空行本就在循环上方被 {@code blankRow} 跳过、不计行数。
+     * 因此只要这一行被计为一个数据行（{@code rowCount} 已 +1），就必须至少有一项有效核算参数。</p>
+     *
+     * @param collector   错误收集器（累积而非快速失败）
+     * @param rowIndex    该行在 POI 里的 0-based 行索引（错误行号统一 +1 转 Excel 1-based）
+     * @param validValues 本行成功赋值给 DTO 的核算参数（键 → 值）
+     */
+    private static void appendAllParametersBlank(ImportErrorCollector collector, int rowIndex,
+                                                 Map<String, BigDecimal> validValues) {
+        if (!validValues.isEmpty()) {
+            return;
+        }
+        // 报在 A 列（该行第一个数据列）：错误必须可定位到一行，而不是散落的某一格。
+        collector.add(rowIndex + 1, "核算参数", CellAddress.address(rowIndex, 0),
+                CODE_ALL_PARAMETERS_BLANK, "至少填报 1 项有效核算参数");
     }
 
     /**

@@ -813,6 +813,7 @@ export default {
     errNotInteger: 'Must be a whole number',
     errNoDataRows: 'No data rows found',
     errMagnitudeOutOfRange: 'The value does not match the column unit (e.g. kJ/kg, tC/TJ)',
+    errAllParametersBlank: 'All calculation parameters are blank; at least 1 valid parameter is required',
     errUnknown: 'Unrecognized error code',
   },
   priorSource: {

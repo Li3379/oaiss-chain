@@ -142,27 +142,31 @@ class TemplateParserTest {
     }
 
     @Test
-    @DisplayName("核算年份填 2024.5 → import.notInteger")
+    @DisplayName("核算年份填 2024.5 → import.notInteger，且同报全空参数行哨兵")
     void parse_reportingYearWithFraction_reportsNotInteger() {
         Map<String, String> data = row("reportingYear", "2024.5", "enterpriseName", "测试发电企业");
 
         TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
 
-        assertEquals(1, result.errors().size(), "实际: " + result.errors());
-        assertEquals("import.notInteger", result.errors().get(0).errorCode());
-        assertEquals("Z4", result.errors().get(0).cell());
+        // 夹具只有元数据、没有任何有效核算参数，所以除本用例关注的年份错误外，
+        // 还会命中全空参数哨兵（REQ-S5-01）。断言按 errorCode 定位，不绑定先后顺序。
+        assertEquals(2, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = errorOfCode(result, "import.notInteger");
+        assertEquals("Z4", error.cell());
+        assertAllParametersBlank(result);
     }
 
     @Test
-    @DisplayName("核算年份填 abcd → import.notNumber")
+    @DisplayName("核算年份填 abcd → import.notNumber，且同报全空参数行哨兵")
     void parse_reportingYearNotNumeric_reportsNotNumber() {
         Map<String, String> data = row("reportingYear", "abcd", "enterpriseName", "测试发电企业");
 
         TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
 
-        assertEquals(1, result.errors().size(), "实际: " + result.errors());
-        assertEquals("import.notNumber", result.errors().get(0).errorCode());
-        assertEquals("Z4", result.errors().get(0).cell());
+        assertEquals(2, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = errorOfCode(result, "import.notNumber");
+        assertEquals("Z4", error.cell());
+        assertAllParametersBlank(result);
     }
 
     @Test
@@ -172,12 +176,12 @@ class TemplateParserTest {
 
         TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
 
-        assertEquals(1, result.errors().size(), "实际: " + result.errors());
-        ImportErrorItem error = result.errors().get(0);
-        assertEquals("import.aboveMax", error.errorCode());
+        assertEquals(2, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = errorOfCode(result, "import.aboveMax");
         assertEquals("Z4", error.cell());
         // 期望值必须写出区间，否则用户只知道"超了"不知道"多少算对"
         assertEquals("年份（2000 ~ 2100）", error.expected());
+        assertAllParametersBlank(result);
     }
 
     @Test
@@ -187,11 +191,11 @@ class TemplateParserTest {
 
         TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
 
-        assertEquals(1, result.errors().size(), "实际: " + result.errors());
-        ImportErrorItem error = result.errors().get(0);
-        assertEquals("import.belowMin", error.errorCode());
+        assertEquals(2, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = errorOfCode(result, "import.belowMin");
         assertEquals("Z4", error.cell());
         assertEquals("年份（2000 ~ 2100）", error.expected());
+        assertAllParametersBlank(result);
     }
 
     @Test
@@ -209,7 +213,7 @@ class TemplateParserTest {
     }
 
     @Test
-    @DisplayName("核算年份超出 int 范围 → import.notInteger，不是溢出或 500")
+    @DisplayName("核算年份超出 int 范围 → import.aboveMax 优先，不是溢出或 500")
     void parse_reportingYearIntOverflow_reportsNotInteger() {
         Map<String, String> data = row("reportingYear", "9999999999", "enterpriseName", "测试发电企业");
 
@@ -217,8 +221,9 @@ class TemplateParserTest {
 
         // 先撞 aboveMax（9999999999 > 2100），不会走到 intValueExact。
         // 这条用例锁定"优先报范围而不是溢出"的顺序语义。
-        assertEquals(1, result.errors().size(), "实际: " + result.errors());
-        assertEquals("import.aboveMax", result.errors().get(0).errorCode());
+        assertEquals(2, result.errors().size(), "实际: " + result.errors());
+        assertEquals("import.aboveMax", errorOfCode(result, "import.aboveMax").errorCode());
+        assertAllParametersBlank(result);
     }
 
     @Test
@@ -243,9 +248,10 @@ class TemplateParserTest {
 
         TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
 
-        assertEquals(1, result.errors().size(), "实际: " + result.errors());
-        assertEquals("import.required", result.errors().get(0).errorCode());
-        assertEquals("Z4", result.errors().get(0).cell());
+        assertEquals(2, result.errors().size(), "实际: " + result.errors());
+        assertEquals("import.required", errorOfCode(result, "import.required").errorCode());
+        assertEquals("Z4", errorOfCode(result, "import.required").cell());
+        assertAllParametersBlank(result);
     }
 
     @Test
@@ -255,15 +261,21 @@ class TemplateParserTest {
 
         TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
 
-        assertEquals(1, result.errors().size(), "实际: " + result.errors());
-        assertEquals("import.required", result.errors().get(0).errorCode());
-        assertEquals("AA4", result.errors().get(0).cell());
+        assertEquals(2, result.errors().size(), "实际: " + result.errors());
+        assertEquals("import.required", errorOfCode(result, "import.required").errorCode());
+        assertEquals("AA4", errorOfCode(result, "import.required").cell());
+        assertAllParametersBlank(result);
     }
 
     @Test
-    @DisplayName("enterpriseName 填数字文本 → 按文本接受，不报 notNumber")
+    @DisplayName("enterpriseName 填数字文本 → 按文本接受，不报 notNumber（补 1 项核算参数保持 valid）")
     void parse_numericTextInEnterpriseName_acceptedAsText() {
-        Map<String, String> data = row("reportingYear", "2024", "enterpriseName", "12345");
+        // 本用例只证明「文本列不做数值解析」。哨兵上线后纯元数据行必然被拒，
+        // 因此补一项有效核算参数让 valid=true 的断言仍然只检验文本列语义。
+        // 刻意选 purchasedElectricity 而不是 rawCoalFc：后者 > 0 会触发
+        // 「消耗量 > 0 则 NCV/CC/OF 必填」的条件必填，把本用例变成另一种错误场景。
+        Map<String, String> data = row("purchasedElectricity", "5000",
+                "reportingYear", "2024", "enterpriseName", "12345");
 
         TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
 
@@ -271,6 +283,52 @@ class TemplateParserTest {
         PowerGenerationCalculationRequest request = assertInstanceOf(
                 PowerGenerationCalculationRequest.class, result.request());
         assertEquals("12345", request.getEnterpriseName());
+    }
+
+    @Test
+    @DisplayName("元数据齐全但 25 项核算参数全空 → valid=false，报 import.allParametersBlank")
+    void parse_metadataOnlyWithEmptyParams_rejected() {
+        // 这正是「两数报告导出全空 25 参表 → 再导入」的归零路径（REQ-S5-01）：
+        // 旧实现把它判为合法并重算出 totalEmission = 0.0000。
+        Map<String, String> data = row("reportingYear", "2024", "enterpriseName", "测试火电厂");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        assertFalse(result.valid(), "全空核算参数行不得判为合法");
+        assertAllParametersBlank(result);
+        assertEquals(1, result.totalErrors(), "元数据齐全时只应报这一条哨兵错误，实际: "
+                + result.errors());
+        ImportErrorItem error = errorOfCode(result, TemplateParser.CODE_ALL_PARAMETERS_BLANK);
+        assertEquals("A4", error.cell(), "错误必须定位到该行第一个数据列");
+        assertEquals(4, error.row());
+        assertEquals("核算参数", error.column());
+    }
+
+    @Test
+    @DisplayName("除元数据外填 1 项有效数值（rawCoalFc=1000）→ 不触发 import.allParametersBlank")
+    void parse_singleValidParam_accepted() {
+        Map<String, String> data = row("rawCoalFc", "1000",
+                "reportingYear", "2024", "enterpriseName", "测试火电厂");
+
+        TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
+
+        // 只断言哨兵未触发。本行确实还会有 3 条条件必填错误（消耗量 > 0 而
+        // NCV/CC/OF 为空），那是另一条既有规则在起作用，与本用例的关注点无关。
+        assertNoAllParametersBlank(result);
+        PowerGenerationCalculationRequest request = assertInstanceOf(
+                PowerGenerationCalculationRequest.class, result.request());
+        assertDecimal("1000", request.getRawCoalFc());
+    }
+
+    @Test
+    @DisplayName("电网模板同样适用哨兵：只填元数据 → import.allParametersBlank")
+    void parse_gridMetadataOnly_reportsAllParametersBlank() {
+        Map<String, String> data = row("reportingYear", "2024", "enterpriseName", "测试电网企业");
+
+        TemplateParseResult result = parseGrid(workbook(TemplateType.POWERGRID_9, List.of(data)));
+
+        assertFalse(result.valid());
+        assertAllParametersBlank(result);
     }
 
     // ==================== 跨字段条件必填 ====================
@@ -457,9 +515,13 @@ class TemplateParserTest {
 
         TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
 
-        assertEquals(1, result.errors().size(), "实际: " + result.errors());
-        assertEquals("import.belowMin", result.errors().get(0).errorCode());
-        assertEquals("AB4", result.errors().get(0).cell());
+        // outputQuantity 走 extraValues，不进 validValues，因此这一行的核算参数仍全空，
+        // 哨兵会再报一条 import.allParametersBlank —— 这是正确行为而非噪音：
+        // 「只填了产量」同样是空参数表。断言按 errorCode 定位，不依赖顺序。
+        assertEquals(2, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = errorOfCode(result, "import.belowMin");
+        assertEquals("AB4", error.cell());
+        assertAllParametersBlank(result);
         assertFalse(result.extraValues().containsKey("outputQuantity"),
                 "非法值不得进入 extraValues");
     }
@@ -472,9 +534,10 @@ class TemplateParserTest {
 
         TemplateParseResult result = parsePowgen(workbook(TemplateType.POWGEN_25, List.of(data)));
 
-        assertEquals(1, result.errors().size(), "实际: " + result.errors());
-        assertEquals("import.notNumber", result.errors().get(0).errorCode());
-        assertEquals("AB4", result.errors().get(0).cell());
+        assertEquals(2, result.errors().size(), "实际: " + result.errors());
+        ImportErrorItem error = errorOfCode(result, "import.notNumber");
+        assertEquals("AB4", error.cell());
+        assertAllParametersBlank(result);
     }
 
     // ==================== 量级自洽矩阵（BLOCKER 2） ====================
@@ -796,5 +859,38 @@ class TemplateParserTest {
         assertTrue(actual != null, "字段不应为 null，期望: " + expected);
         assertEquals(0, new BigDecimal(expected).compareTo(actual),
                 "期望 " + expected + "，实际 " + actual);
+    }
+
+    /**
+     * 按 errorCode 取唯一一条错误。
+     *
+     * <p>不用 {@code errors().get(0)}：哨兵上线后同一行常常同时有两条不同错误，
+     * 依赖下标会让断言在错误顺序调整时无谓地变红。</p>
+     */
+    private static ImportErrorItem errorOfCode(TemplateParseResult result, String code) {
+        List<ImportErrorItem> matched = result.errors().stream()
+                .filter(error -> code.equals(error.errorCode()))
+                .toList();
+        assertEquals(1, matched.size(),
+                "应恰好有 1 条 " + code + "，实际: " + result.errors());
+        return matched.get(0);
+    }
+
+    /** 断言命中全空核算参数哨兵（REQ-S5-01）。 */
+    private static void assertAllParametersBlank(TemplateParseResult result) {
+        List<ImportErrorItem> matched = result.errors().stream()
+                .filter(error -> TemplateParser.CODE_ALL_PARAMETERS_BLANK.equals(error.errorCode()))
+                .toList();
+        assertEquals(1, matched.size(),
+                "应报 1 条 " + TemplateParser.CODE_ALL_PARAMETERS_BLANK + "，实际: " + result.errors());
+    }
+
+    /** 断言未触发全空核算参数哨兵。 */
+    private static void assertNoAllParametersBlank(TemplateParseResult result) {
+        List<ImportErrorItem> matched = result.errors().stream()
+                .filter(error -> TemplateParser.CODE_ALL_PARAMETERS_BLANK.equals(error.errorCode()))
+                .toList();
+        assertTrue(matched.isEmpty(),
+                "不应报 " + TemplateParser.CODE_ALL_PARAMETERS_BLANK + "，实际: " + result.errors());
     }
 }

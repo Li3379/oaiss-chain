@@ -23,7 +23,12 @@ export interface ImportErrorItem {
   column: string
   /** Excel 原生单元格地址，如 "C5" */
   cell: string
-  /** import.required / import.notNumber / import.belowMin / import.aboveMax / ... */
+  /**
+   * 后端机器可读错误码，取值共 8 个：
+   * `import.required` / `import.notNumber` / `import.belowMin` / `import.aboveMax` /
+   * `import.notInteger` / `import.noDataRows` / `import.magnitudeOutOfRange` /
+   * `import.allParametersBlank`（元数据齐全但核算参数全空，REQ-S5-01）
+   */
   errorCode: string
   /** 期望值或取值范围（人读文本） */
   expected: string

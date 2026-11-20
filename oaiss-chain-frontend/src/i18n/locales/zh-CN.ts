@@ -813,6 +813,7 @@ export default {
     errNotInteger: '必须是整数',
     errNoDataRows: '未找到数据行',
     errMagnitudeOutOfRange: '数值量级与列单位不符，请核对单位（如 kJ/kg、tC/TJ）',
+    errAllParametersBlank: '表格核算参数全空，至少需填报 1 项有效核算参数',
     errUnknown: '未识别的错误码',
   },
   priorSource: {
