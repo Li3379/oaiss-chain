@@ -5,21 +5,40 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.H2IntegrationTest;
 import com.oaiss.chain.dto.CarbonReportRequest;
 import com.oaiss.chain.dto.CarbonReportResponse;
+import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
+import com.oaiss.chain.dto.PowerGenerationCalculationResponse;
 import com.oaiss.chain.dto.SignatureResult;
+import com.oaiss.chain.dto.TemplatePreviewResponse;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.User;
+import com.oaiss.chain.excel.EmissionDataMapper;
+import com.oaiss.chain.excel.TemplateField;
+import com.oaiss.chain.excel.TemplateFieldRegistry;
+import com.oaiss.chain.excel.TemplateGenerator;
+import com.oaiss.chain.excel.TemplateParser;
+import com.oaiss.chain.excel.TemplateType;
+import com.oaiss.chain.exception.CarbonException;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.CarbonService;
+import com.oaiss.chain.service.CarbonTemplateService;
 import com.oaiss.chain.service.DigitalSignatureService;
+import com.oaiss.chain.service.PowerGenerationFormulaService;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mock.web.MockMultipartFile;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -126,6 +145,13 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
     @Autowired private CarbonReportRepository carbonReportRepository;
     @Autowired private CarbonService carbonService;
     @Autowired private DigitalSignatureService digitalSignatureService;
+    @Autowired private CarbonTemplateService carbonTemplateService;
+    @Autowired private PowerGenerationFormulaService powerGenerationFormulaService;
+    @Autowired private ObjectMapper objectMapper;
+
+    /** xlsx 的标准 MIME，与 {@code ImportFileGuard} 的允许集合一致。 */
+    private static final String XLSX_MIME =
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
     private User enterpriseUser;
     private Enterprise enterprise;
@@ -301,7 +327,123 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
                         + "（不为 true 说明存量报告的签名载荷被改了，哪怕只追加一个键）");
     }
 
+    // ==================== REQ-S5-01：导出拒绝与导出→导入往返守恒 ====================
+
+    @Test
+    @DisplayName("REQ-S5-01: 存量 25 参报告导出 Excel 并重新导入解析，totalEmission 保持一致")
+    void exportImportRoundTrip_preservesTotal() throws Exception {
+        // ---- 1. 用同一份参数经真实公式生成载荷：库侧 totalEmission 与参数相容 ----
+        //
+        // 关键约束（计划 Task 3 一.1）：绝不能手写与参数不相容的 scope 数组。
+        // 手工按 emission_factor 写出的 scope1 与「导出→重导入」按国标公式算出的值
+        // 会相差 0.3 t 量级，远超本用例 0.0001 的容差 —— 那样断言在构造上不可能通过。
+        PowerGenerationCalculationRequest formulaRequest = new PowerGenerationCalculationRequest();
+        formulaRequest.setReportingYear(2024);
+        formulaRequest.setEnterpriseName("往返守恒火电厂");
+        formulaRequest.setRawCoalFc(new BigDecimal("10000"));
+        formulaRequest.setRawCoalNcv(new BigDecimal("20908"));
+        formulaRequest.setRawCoalCc(new BigDecimal("27.84"));
+        formulaRequest.setRawCoalOf(new BigDecimal("0.98"));
+        formulaRequest.setPurchasedElectricity(new BigDecimal("5000"));
+        formulaRequest.setElectricityEmissionFactor(new BigDecimal("0.5703"));
+        PowerGenerationCalculationResponse formulaResponse =
+                powerGenerationFormulaService.calculate(formulaRequest);
+        String emissionData = EmissionDataMapper.mapPowerGeneration(
+                formulaRequest, formulaResponse, objectMapper, new BigDecimal("45000"));
+
+        CarbonReportRequest createRequest = twoNumberRequest("2024-Q4", "存量 25 参导出往返", 2024, 4);
+        createRequest.setEmissionData(emissionData);
+        createRequest.setOutputQuantity(new BigDecimal("45000"));
+        CarbonReportResponse created = carbonService.createReport(jwt, createRequest);
+
+        CarbonReport beforeExport = carbonReportRepository
+                .findByIdAndDeletedFalse(created.getId())
+                .orElseThrow(() -> new AssertionError("存量报告未落库: id=" + created.getId()));
+        BigDecimal totalBefore = beforeExport.getTotalEmission();
+        assertTrue(totalBefore.compareTo(BigDecimal.ZERO) > 0,
+                "前置条件：存量报告总量必须为正，否则往返守恒无意义，实际: " + totalBefore);
+
+        // ---- 2. 导出（这一半必须真的产出 xlsx，不能被两数守卫拦下） ----
+        byte[] xlsx = carbonTemplateService.exportReportExcel(jwt, beforeExport.getId());
+        assertNotNull(xlsx, "存量 25 参报告必须能导出 Excel");
+        assertTrue(xlsx.length > 0, "导出的 xlsx 不能为空字节");
+
+        // ---- 3. 把导出的字节流重新导入（走生产预览入口） ----
+        TemplatePreviewResponse preview = carbonTemplateService.importAndPreview(
+                new MockMultipartFile("file", "roundtrip.xlsx", XLSX_MIME, xlsx));
+
+        assertTrue(preview.isValid(),
+                "导出的模板必须可再导入且校验通过，实际错误: " + preview.getErrors());
+        assertEquals("POWGEN_25", preview.getTemplateType());
+
+        // ---- 4. 往返守恒：差额绝对值 < 0.0001 ----
+        BigDecimal totalAfter = preview.getTotalEmission();
+        assertNotNull(totalAfter, "往返后必须算出总量");
+        assertTrue(totalBefore.subtract(totalAfter).abs()
+                        .compareTo(new BigDecimal("0.0001")) < 0,
+                "导出→导入往返后 totalEmission 必须守恒：导出前=" + totalBefore
+                        + "，往返后=" + totalAfter);
+    }
+
+    @Test
+    @DisplayName("REQ-S5-01: 两数报告调用 exportReportExcel 抛出 DATA_FORMAT_ERROR 阻断")
+    void twoNumberReportExport_rejected() {
+        CarbonReportRequest request = twoNumberRequest("2026-Q3", "两数导出应被拒", 2026, 3);
+        request.setEmissionData(TWO_NUMBER_EMISSION_DATA);
+        CarbonReportResponse created = carbonService.createReport(jwt, request);
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> carbonTemplateService.exportReportExcel(jwt, created.getId()));
+
+        assertEquals(3003, ex.getCode().intValue(),
+                "两数报告导出的业务码必须是 3003（DATA_FORMAT_ERROR），实际: " + ex.getCode());
+        assertTrue(ex.getMessage().contains("本报告未使用国标参数模板"),
+                "拒绝文案必须明确指向「未使用国标参数模板」，实际: " + ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("REQ-S5-01: 全空参数表格导入重算被拒，杜绝归零风险")
+    void blankExcelImport_rejected() {
+        // 只有元数据（年份 + 企业名）、25 项核算参数全空 —— 这正是两数报告被旧实现
+        // 导出后再导入的形状，旧行为是 valid=true 且 totalEmission=0.0000。
+        byte[] blankExcel = powgenTemplateWithOnlyMetadata();
+
+        TemplatePreviewResponse preview = carbonTemplateService.importAndPreview(
+                new MockMultipartFile("file", "blank.xlsx", XLSX_MIME, blankExcel));
+
+        assertFalse(preview.isValid(), "全空核算参数表必须被判为不合法");
+        assertNull(preview.getTotalEmission(),
+                "不合法预览不得带出总量（否则就是 0.0000 的假成功）");
+        assertTrue(preview.getErrors().stream()
+                        .anyMatch(error -> TemplateParser.CODE_ALL_PARAMETERS_BLANK
+                                .equals(error.errorCode())),
+                "必须报 import.allParametersBlank，实际: " + preview.getErrors());
+    }
+
     // ==================== helpers ====================
+
+    /** 用系统自己的生成器造模板，只填年份与企业名，25 项核算参数保持全空。 */
+    private static byte[] powgenTemplateWithOnlyMetadata() {
+        byte[] base = TemplateGenerator.generate(TemplateType.POWGEN_25);
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(base));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = workbook.getSheetAt(0);
+            Row dataRow = sheet.createRow(TemplateFieldRegistry.dataStartRow());
+            List<TemplateField> fields = TemplateFieldRegistry.fieldsOf(TemplateType.POWGEN_25);
+            for (int i = 0; i < fields.size(); i++) {
+                String key = fields.get(i).key();
+                if ("reportingYear".equals(key)) {
+                    dataRow.createCell(i).setCellValue("2024");
+                } else if ("enterpriseName".equals(key)) {
+                    dataRow.createCell(i).setCellValue("全空参数测试企业");
+                }
+            }
+            workbook.write(out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException("测试 workbook 构造失败", e);
+        }
+    }
 
     private CarbonReportRequest twoNumberRequest(String accountingPeriod, String title,
                                                  int periodYear, int periodQuarter) {
