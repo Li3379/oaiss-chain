@@ -18,6 +18,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -110,11 +111,15 @@ class CarbonScope2IntensityTest {
     }
 
     private void stubBenchmark() {
+        stubBenchmark(BENCHMARK_2026_CLASS_I);
+    }
+
+    private void stubBenchmark(BigDecimal value) {
         when(industryBenchmarkRepository
                 .findByIndustryCodeAndUnitTypeAndBenchmarkYearAndBenchmarkKindAndDeletedFalse(
                         IndustryBenchmark.INDUSTRY_POWER, "I", 2026,
                         IndustryBenchmark.KIND_GENERATION))
-                .thenReturn(Optional.of(benchmark(BENCHMARK_2026_CLASS_I)));
+                .thenReturn(Optional.of(benchmark(value)));
     }
 
     /**
@@ -240,5 +245,80 @@ class CarbonScope2IntensityTest {
                 "260 tCO2/MWh 远超基准 0.7894 的 3 倍，必须提示审核员");
         assertEquals(new BigDecimal("260.000000"), response.getIntensityTco2PerMwh(),
                 "强度是 26000÷100 的真实比值，实际: " + response.getIntensityTco2PerMwh());
+    }
+
+    // ==================== 两数载荷专项（REQ-S5-02 / T-21-06）====================
+
+    /**
+     * 两数报告（只有 scope1 + scope2）在合理产量下必须判 NORMAL。
+     *
+     * <p><b>存在理由：</b>Phase 20 之后企业第一次可以只填两个数就提交，
+     * 这时报告里没有 25 参、没有 rawCoal 折算路径，只有 {@code totalEmission}。
+     * 如果强度公式对「两数报告」另有一套口径（例如拿 scope1 当分子），
+     * 一份完全合规的火电报告会被判成「强度严重偏离基准」，
+     * 审核员看到的是满屏假阳性，而不是真问题（T-21-06 的实质）。</p>
+     *
+     * <p>数值取自真实量级：10000 MWh 发电、化石燃料直接排放 7000 tCO2、
+     * 外购电 1000 MWh × 0.5703 因子 = 570.30 tCO2，总量 7570.30 tCO2。
+     * 7570.30 ÷ 10000 = 0.75703，火电基准 0.8500，落在 1/3~3 倍区间内。</p>
+     *
+     * <p>机组类型必须是 {@code "I"}：真实取值域只有 I/II/III/IV/NA，
+     * 且 {@link #stubBenchmark()} 以 {@code "I"} 为键；写别的字符串查不到基准，
+     * 结论会退化成 NO_BENCHMARK，这条用例就测不到公式本身。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-02: 仅两数载荷下，含合理 scope2 的发电报告强度对标火电基准判定为 NORMAL")
+    void twoNumberReport_withScope2_isNormalAtReasonableOutput() {
+        stubBenchmark(new BigDecimal("0.8500"));
+
+        CarbonReportResponse response = load(storedReport(
+                new BigDecimal("7570.30"), new BigDecimal("7000.00"),
+                new BigDecimal("570.30"), new BigDecimal("10000.00")));
+
+        assertEquals(EmissionIntensitySanity.CODE_NORMAL, response.getIntensityCode(),
+                "0.75703 落在 0.8500 的 1/3~3 倍（0.2833~2.5500）区间内，不得判为越界，实际: "
+                        + response.getIntensityCode());
+        assertTrue(response.getIntensityAssessable(),
+                "两数报告的产量与基准值都齐备，强度必须可评估");
+        assertNotNull(response.getIntensityTco2PerMwh(), "NORMAL 也必须给出强度数值");
+        assertEquals(0, response.getIntensityTco2PerMwh()
+                        .compareTo(new BigDecimal("0.75703")),
+                "强度必须是 7570.30 ÷ 10000 = 0.75703，实际: "
+                        + response.getIntensityTco2PerMwh());
+        assertNull(response.getIntensityDetail(),
+                "只有越界才给可解释文案，NORMAL 必须是 null");
+    }
+
+    /**
+     * 未申报产量时安全降级，且绝不查基准值。
+     *
+     * <p><b>这条守的是两件事：</b>
+     * <ol>
+     *   <li>无产量不得抛异常（配额开关关闭时 {@code outputQuantity} 常为空，
+     *       打开详情页就 500 是不可接受的）；</li>
+     *   <li>结论码必须是 {@code INTENSITY_UNAVAILABLE} 而不是 {@code NO_BENCHMARK}——
+     *       前者意思是「缺产量，算不了」，后者意思是「有产量但没录基准」，
+     *       这两种情况的排障方向完全相反。</li>
+     * </ol>
+     *
+     * <p>{@code verifyNoInteractions} 禁止「产量缺失时拿别的量凑分母」的实现：
+     * 那种实现为了让强度看起来有值，一定会先查一次基准值。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-02: 两数报告未申报产量时，enrichIntensity 安全跳过基准值查询，评定为不可评估")
+    void twoNumberReport_withoutOutputQuantity_skipsBenchmarkAndSetsUnavailable() {
+        CarbonReportResponse response = load(storedReport(
+                new BigDecimal("7570.30"), new BigDecimal("7000.00"),
+                new BigDecimal("570.30"), null));
+
+        assertFalse(response.getIntensityAssessable(),
+                "缺产量无法构成强度，必须不可评估");
+        assertEquals(EmissionIntensitySanity.CODE_UNAVAILABLE, response.getIntensityCode(),
+                "结论码必须是 INTENSITY_UNAVAILABLE（不存在 UNASSESSABLE 这个值），实际: "
+                        + response.getIntensityCode());
+        assertNull(response.getIntensityTco2PerMwh(),
+                "不可评估时不得给出任何强度值");
+        assertNull(response.getIntensityDetail(), "降级不产生提示文案");
+        verifyNoInteractions(industryBenchmarkRepository);
     }
 }

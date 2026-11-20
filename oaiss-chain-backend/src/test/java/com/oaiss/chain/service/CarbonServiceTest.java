@@ -2361,6 +2361,59 @@ class CarbonServiceTest {
         verifyNoInteractions(industryBenchmarkRepository);
     }
 
+    /**
+     * 两数报告的详情端点端到端装配（REQ-S5-02 / T-21-06）。
+     *
+     * <p><b>存在理由：</b>上面三条强度用例都只改 {@code testReport} 的零星字段，
+     * 没有一条同时把「三个排放字段 + 产量 + 机组类型 + 年度」按两数报告的形态摆齐，
+     * 也就没有一条能证明「两数报告从库里读到详情响应」这条完整链路上，
+     * 三个排数字段与强度四字段是同时正确填充的。</p>
+     *
+     * <p><b>为什么要断言带前缀的 {@code INTENSITY_NORMAL}：</b>仓库里没有
+     * {@code IntensitySanityCode} 这个类型，也没有裸 {@code "NORMAL"} 这个值。
+     * 前端按 {@code INTENSITY_*} 前缀分支渲染，裸值会静默不匹配 —— 不报错，只是不显示。
+     * 这类错误在编译期和 500 日志里都看不见，只能靠断言逐字锁住。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-02: getReport 详情对两数报告正确回填 scope1/scope2/total 与强度四字段")
+    void getReport_twoNumberReport_enrichesIntensityFields() {
+        testReport.setScope1Emission(new BigDecimal("7000.00"));
+        testReport.setScope2Emission(new BigDecimal("570.30"));
+        testReport.setTotalEmission(new BigDecimal("7570.30"));
+        testReport.setOutputQuantity(new BigDecimal("10000.00"));
+        testReport.setUnitType("I");
+        testReport.setPeriodYear(2026);
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+        when(enterpriseRepository.findById(1L)).thenReturn(Optional.of(testEnterprise));
+        when(industryBenchmarkRepository
+                .findByIndustryCodeAndUnitTypeAndBenchmarkYearAndBenchmarkKindAndDeletedFalse(
+                        com.oaiss.chain.entity.IndustryBenchmark.INDUSTRY_POWER, "I", 2026,
+                        com.oaiss.chain.entity.IndustryBenchmark.KIND_GENERATION))
+                .thenReturn(Optional.of(benchmark(new BigDecimal("0.8500"))));
+
+        CarbonReportResponse response = carbonService.getReport(currentUser, 1L);
+
+        // 两数载荷原样透出
+        assertEquals(0, response.getScope1Emission().compareTo(new BigDecimal("7000.00")),
+                "scope1 必须原样透出，实际: " + response.getScope1Emission());
+        assertEquals(0, response.getScope2Emission().compareTo(new BigDecimal("570.30")),
+                "scope2 必须原样透出，实际: " + response.getScope2Emission());
+        assertEquals(0, response.getTotalEmission().compareTo(new BigDecimal("7570.30")),
+                "total 必须原样透出，实际: " + response.getTotalEmission());
+
+        // 强度四字段由 enrichIntensity 后置填充
+        assertEquals(Boolean.TRUE, response.getIntensityAssessable(),
+                "产量与基准值齐备，强度必须可评估");
+        assertEquals("INTENSITY_NORMAL", response.getIntensityCode(),
+                "必须是带前缀的 INTENSITY_NORMAL（裸 \"NORMAL\" 不存在），实际: "
+                        + response.getIntensityCode());
+        assertNotNull(response.getIntensityTco2PerMwh(), "NORMAL 也必须给出强度数值");
+        assertEquals(0, response.getIntensityTco2PerMwh().compareTo(new BigDecimal("0.75703")),
+                "强度 = 7570.30 ÷ 10000 = 0.75703，实际: " + response.getIntensityTco2PerMwh());
+        assertNull(response.getIntensityDetail(), "NORMAL 不带可解释文案");
+    }
+
     @Test
     @DisplayName("列表路径 toResponse 不查基准值（N+1 防护）：intensityCode 恒为 INTENSITY_NO_BENCHMARK")
     void testListPathNeverTouchesBenchmarkRepository() {
