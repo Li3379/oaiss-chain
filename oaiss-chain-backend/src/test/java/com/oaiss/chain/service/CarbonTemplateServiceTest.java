@@ -1,6 +1,7 @@
 package com.oaiss.chain.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.dto.ImportErrorItem;
 import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
 import com.oaiss.chain.dto.PowerGenerationCalculationResponse;
@@ -514,11 +515,14 @@ class CarbonTemplateServiceTest {
                 .roles(List.of("REVIEWER"))
                 .build();
 
+        // 本用例的语义是「授权」（审核员可跨企业导出），不是「模板判定」。
+        // 因此夹具必须带 templateType：两数报告（无 templateType）现在会被 REQ-S5-01 的
+        // 导出守卫拒绝，若这里仍写 "{}" 就把授权用例偷换成了拒绝用例，丢掉原有覆盖。
         CarbonReport report = CarbonReport.builder()
                 .reportNo("CR-2024-003")
                 .enterpriseId(99L)
                 .periodYear(2024)
-                .emissionData("{}")
+                .emissionData("{\"nationalStandardInputs\":{\"templateType\":\"POWGEN_25\"}}")
                 .build();
         report.setId(3L);
 
@@ -526,5 +530,127 @@ class CarbonTemplateServiceTest {
 
         byte[] bytes = service.exportReportExcel(reviewerUser, 3L);
         assertNotNull(bytes);
+    }
+
+    // ==================== REQ-S5-01：两数报告导出显式拒绝 ====================
+
+    @Test
+    @DisplayName("REQ-S5-01：两数报告（无 templateType）导出抛出 3003 且文案明确拒绝")
+    void exportReportExcel_twoNumberReport_throwsDataFormatError() {
+        JwtUserDetails reviewerUser = JwtUserDetails.builder()
+                .userId(201L)
+                .roles(List.of("REVIEWER"))
+                .build();
+
+        // 真实两数载荷形状：两个标量 + 电网因子三要素，没有 templateType。
+        CarbonReport twoNumberReport = CarbonReport.builder()
+                .reportNo("CR-2024-TWO")
+                .enterpriseId(99L)
+                .periodYear(2024)
+                .emissionData("{\"scope1\":2000,\"scope2\":24000,\"desulf\":0,"
+                        + "\"nationalStandardInputs\":{\"gridEmissionFactor\":0.5703,"
+                        + "\"gridFactorYear\":2022,\"gridFactorSource\":\"生态环境部通知\"}}")
+                .build();
+        twoNumberReport.setId(4L);
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(4L)).thenReturn(Optional.of(twoNumberReport));
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> service.exportReportExcel(reviewerUser, 4L));
+
+        assertEquals(ErrorCode.DATA_FORMAT_ERROR, ex.getCode().intValue(),
+                "两数报告导出的业务码必须是 3003，实际: " + ex.getCode());
+        assertTrue(ex.getMessage().contains("本报告未使用国标参数模板"),
+                "拒绝文案必须写明未使用国标参数模板，实际: " + ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("REQ-S5-01：emissionData 为空 / \"{}\" / 非法 JSON 时同样拒绝导出，不兜底 POWGEN_25")
+    void exportReportExcel_noTemplateMetadata_alwaysRejected() {
+        JwtUserDetails reviewerUser = JwtUserDetails.builder()
+                .userId(201L)
+                .roles(List.of("REVIEWER"))
+                .build();
+
+        List<String> payloads = Arrays.asList(null, "", "{}",
+                "{\"scope1\":2000,\"scope2\":24000}",
+                "{\"nationalStandardInputs\":{}}",
+                "{\"nationalStandardInputs\":{\"templateType\":\"\"}}",
+                "not-a-json");
+        long reportId = 10L;
+        for (String payload : payloads) {
+            CarbonReport report = CarbonReport.builder()
+                    .reportNo("CR-NO-TEMPLATE-" + reportId)
+                    .enterpriseId(99L)
+                    .periodYear(2024)
+                    .emissionData(payload)
+                    .build();
+            report.setId(reportId);
+            when(carbonReportRepository.findByIdAndDeletedFalse(reportId)).thenReturn(Optional.of(report));
+
+            long id = reportId;
+            CarbonException ex = assertThrows(CarbonException.class,
+                    () -> service.exportReportExcel(reviewerUser, id),
+                    "载荷 " + payload + " 不得被兜底成 POWGEN_25 导出全空表");
+            assertEquals(ErrorCode.DATA_FORMAT_ERROR, ex.getCode().intValue());
+            assertTrue(ex.getMessage().contains("本报告未使用国标参数模板"),
+                    "载荷 " + payload + " 的拒绝文案不对，实际: " + ex.getMessage());
+            reportId++;
+        }
+    }
+
+    @Test
+    @DisplayName("REQ-S5-01：声明了未知 templateType → 仍报 3003，不被当作「没用国标模板」")
+    void exportReportExcel_unknownTemplateType_stillRejectedAsInvalidType() {
+        JwtUserDetails reviewerUser = JwtUserDetails.builder()
+                .userId(201L)
+                .roles(List.of("REVIEWER"))
+                .build();
+
+        CarbonReport report = CarbonReport.builder()
+                .reportNo("CR-2024-BAD")
+                .enterpriseId(99L)
+                .periodYear(2024)
+                .emissionData("{\"nationalStandardInputs\":{\"templateType\":\"NUCLEAR_99\"}}")
+                .build();
+        report.setId(5L);
+        when(carbonReportRepository.findByIdAndDeletedFalse(5L)).thenReturn(Optional.of(report));
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> service.exportReportExcel(reviewerUser, 5L));
+
+        assertEquals(ErrorCode.DATA_FORMAT_ERROR, ex.getCode().intValue());
+        assertTrue(ex.getMessage().contains("不支持模板类型"),
+                "「声明了但不认识」是数据损坏，不能误报成「没用国标模板」，实际: " + ex.getMessage());
+        assertFalse(ex.getMessage().contains("本报告未使用国标参数模板"),
+                "未知 templateType 不应走两数拒绝分支，实际: " + ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("REQ-S5-01：历史 9 参电网报告（POWERGRID_9）导出不受守卫影响")
+    void exportReportExcel_powerGridReport_stillExports() {
+        JwtUserDetails reviewerUser = JwtUserDetails.builder()
+                .userId(201L)
+                .roles(List.of("REVIEWER"))
+                .build();
+
+        CarbonReport report = CarbonReport.builder()
+                .reportNo("CR-2024-GRID")
+                .enterpriseId(99L)
+                .periodYear(2024)
+                .emissionData("{\"nationalStandardInputs\":{\"templateType\":\"POWERGRID_9\","
+                        + "\"gridEmissionFactor\":0.5703,\"generationVolume\":42000,"
+                        + "\"importedElectricity\":0,\"exportedElectricity\":0,"
+                        + "\"soldElectricity\":36000,\"recCapacity\":0,\"recRecovery\":0,"
+                        + "\"repCapacity\":30,\"repRecovery\":0,"
+                        + "\"reportingYear\":2024,\"enterpriseName\":\"华东电网\"}}")
+                .build();
+        report.setId(6L);
+        when(carbonReportRepository.findByIdAndDeletedFalse(6L)).thenReturn(Optional.of(report));
+
+        byte[] bytes = service.exportReportExcel(reviewerUser, 6L);
+
+        assertNotNull(bytes);
+        assertTrue(bytes.length > 0, "9 参报告必须仍能导出");
     }
 }

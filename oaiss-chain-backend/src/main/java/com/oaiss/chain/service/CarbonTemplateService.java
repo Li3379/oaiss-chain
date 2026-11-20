@@ -94,24 +94,41 @@ public class CarbonTemplateService {
     private final CarbonReportRepository carbonReportRepository;
     private final EnterpriseRepository enterpriseRepository;
 
+    /** 两数报告（无国标参数模板）请求导出时给出的显式拒绝文案。 */
+    static final String MSG_NO_NATIONAL_TEMPLATE =
+            "本报告未使用国标参数模板，不支持导出为国标核算参数表";
+
     /**
      * 导出指定报告的标准国标 Excel 模板（带参填报模板）。
      *
      * <p>企业用户只能导出属于自己企业的报告；审核员、管理员、第三方监管机构可导出任意报告。</p>
      *
+     * <p><b>两数报告显式拒绝（REQ-S5-01 / T-21-01）：</b>报告若没有
+     * {@code nationalStandardInputs.templateType}（两数报告只有 {@code scope1} / {@code scope2}
+     * 与电网因子三要素），本方法抛出 3003 而<b>不</b>生成一张 25 参全空的模板。
+     * 空模板一旦被重新导入会被解析器判为合法并重算成 {@code totalEmission = 0}，
+     * 那是不可逆的归档清零；宁可返还 400 并指向页面已有的打印 / 导出 PDF 入口。</p>
+     *
      * @param currentUser 当前登录用户
      * @param reportId    报告 ID
      * @return 填充了报告真实核算参数的 xlsx 字节流
+     * @throws CarbonException 报告不存在（3001）、非国标模板报告拒绝导出（3003）
      */
     @Transactional(readOnly = true)
     public byte[] exportReportExcel(JwtUserDetails currentUser, Long reportId) {
         CarbonReport report = carbonReportRepository.findByIdAndDeletedFalse(reportId)
                 .orElseThrow(() -> CarbonException.reportNotFound(reportId));
 
-        // 企业权限所有权校验（防止水平越权，per T-10-01）
+        // 企业权限所有权校验（防止水平越权，per T-10-01）—— 必须先于模板判定，
+        // 否则跨企业请求会因「无模板」拿到 3003 而看不出其实是越权被拒。
         assertEnterpriseOwnsReport(currentUser, report, "无权导出其他企业的碳报告");
 
         TemplateType type = determineTemplateType(report);
+        if (type == null) {
+            // 无国标参数模板：直接阻断，绝不进入 extractReportFieldValues / TemplateGenerator。
+            log.info("Export report Excel rejected (no national standard template): reportId={}", reportId);
+            throw CarbonException.dataFormatError(MSG_NO_NATIONAL_TEMPLATE);
+        }
         Map<String, Object> values = extractReportFieldValues(report, type);
         log.info("Export report Excel: reportId={}, type={}", reportId, type);
         return TemplateGenerator.generateWithData(type, values);
@@ -137,25 +154,43 @@ public class CarbonTemplateService {
     }
 
     /**
-     * 判定报告采用的模板类型。
+     * 判定报告采用的模板类型；非国标模板报告返回 {@code null}。
+     *
+     * <p><b>为什么返回 null 而不是兜底 {@code POWGEN_25}：</b>历史实现在找不到
+     * {@code templateType} 时无条件 {@code return TemplateType.POWGEN_25}，于是两数报告
+     * （{@code emissionData} 里只有 {@code scope1} / {@code scope2} 与电网因子三要素，
+     * 没有 {@code templateType}）会被当成发电 25 参报告导出 —— 25 项参数一个也提取不到，
+     * 得到的是一张「表头齐全、数据全空」的表格。这张表可再导入，且因数值列全部
+     * {@code required=false} 而被判为合法，重算得 {@code totalEmission = 0}，
+     * 把真实排放静默清零（REQ-S5-01 的根因）。</p>
+     *
+     * <p>未识别的情形一律返回 {@code null}（空载荷、无 {@code nationalStandardInputs}、
+     * 子节点缺 {@code templateType}、{@code templateType} 为空串）。只有<b>显式声明</b>且
+     * 可被 {@link TemplateType#fromCode} 识别时才返回枚举；非法取值仍照旧抛 3003 ——
+     * 「声明了但不认识」与「没声明」是两件事，前者是数据损坏，必须报错。
+     * 因此 {@code fromCode} 刻意放在 try 之外调用：它的 3003 不能被下面的
+     * 「解析失败 → 当作非国标报告」兜底吞掉，否则会把「模板类型写错」误报成「没用国标模板」。</p>
      */
     private TemplateType determineTemplateType(CarbonReport report) {
         String emissionData = report.getEmissionData();
+        String typeCode = null;
         if (emissionData != null && !emissionData.isBlank()) {
             try {
                 JsonNode root = objectMapper.readTree(emissionData);
-                if (root.has("nationalStandardInputs")) {
+                if (root != null && root.isObject() && root.has("nationalStandardInputs")) {
                     JsonNode inputs = root.get("nationalStandardInputs");
-                    if (inputs.has("templateType")) {
-                        String typeCode = inputs.get("templateType").asText();
-                        return TemplateType.fromCode(typeCode);
+                    if (inputs != null && inputs.isObject() && inputs.hasNonNull("templateType")) {
+                        String raw = inputs.get("templateType").asText();
+                        if (raw != null && !raw.isBlank()) {
+                            typeCode = raw;
+                        }
                     }
                 }
             } catch (Exception e) {
                 log.warn("Failed to parse templateType from emissionData for report {}: {}", report.getId(), e.getMessage());
             }
         }
-        return TemplateType.POWGEN_25;
+        return typeCode == null ? null : TemplateType.fromCode(typeCode);
     }
 
     /**
