@@ -491,6 +491,15 @@ public class ChainReconciliationService {
 
     private void checkDecimal(List<String> diffs, String field, BigDecimal db, BigDecimal chain) {
         if (db == null && chain == null) return;
+        // 历史 v2 快照的「未申报」编码（Phase 21 之前的 writer）：
+        // 那时 parseProcessEmissions 对缺失键返回 BigDecimal.ZERO，stringify 出来是 "0"，
+        // 所以 2026-11-20 之前上链的**每一份**快照，过程排放三项都是 "0" 而不是 ""。
+        // 现在库侧对同一份载荷返回 null（未申报语义），链侧仍是 "0" ——
+        // 这是同一事实的两种编码，不是篡改。若不放行，所有历史报告都会被打成
+        // CONTENT_MISMATCH（「链上内容与本地记录不一致」），等于凭空指控未被触碰的审计记录。
+        // 判据必须限定「库侧 null 且链侧恰为 0」：反向（库侧 0 / 链侧 null）以及
+        // 「库侧 null / 链侧非 0」仍然如实记为差异。
+        if (db == null && chain != null && chain.signum() == 0) return;
         if (db == null || chain == null) {
             diffs.add(field); // 仅一侧非空 → 视为差异
             return;

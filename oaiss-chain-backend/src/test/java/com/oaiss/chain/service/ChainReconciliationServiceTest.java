@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -543,5 +544,70 @@ class ChainReconciliationServiceTest {
         org.junit.jupiter.api.Assertions.assertThrows(
                 com.oaiss.chain.exception.BusinessException.class,
                 () -> chainReconciliationService.replayDeadLetter(3L));
+    }
+
+    // ==================== 历史快照编码兼容（REQ-S5-03 / CR-01）====================
+
+    /**
+     * 历史 v2 快照把「未申报」写成了 {@code "0"}。
+     *
+     * <p>Phase 21 之前 {@code parseProcessEmissions} 对缺失键返回 {@code BigDecimal.ZERO}，
+     * {@code stringify} 出来即 {@code "0"}——所以 2026-11-20 之前上链的每一份快照，
+     * 过程排放三项都是 {@code "0"}。改造后库侧对同一份载荷返回 {@code null}。
+     * 若不放行「库侧 null + 链侧 0」，所有历史报告都会被误判成 CONTENT_MISMATCH。</p>
+     *
+     * <p><b>这条用例正是当初缺失、导致缺陷溜过去的那一条</b>：既有夹具 {@code v2Snapshot}
+     * 写的是 {@code ""}（模拟新 writer），从未覆盖「旧 writer 的 0」这个真实历史形态。</p>
+     */
+    @Test
+    @DisplayName("历史快照：未申报过程排放在链上为 \"0\"、库侧为 null → 不得判为篡改")
+    void reconcile_legacyZeroEncodedUndeclaredProcess_isNotMismatch() {
+        alignAllFields();
+        // 库侧没有过程排放键 → parseProcessEmissions 返回 null
+        // 链侧沿用历史 writer 的编码："0"
+        String legacySnapshot = v2Snapshot("tx-001")
+                .replace("\"desulfEmission\":\"\"", "\"desulfEmission\":\"0\"")
+                .replace("\"transmissionLossEmission\":\"\"", "\"transmissionLossEmission\":\"0\"")
+                .replace("\"sf6Emission\":\"\"", "\"sf6Emission\":\"0\"");
+        stubAll(List.of(onChainReport));
+        when(blockchainService.queryReportSnapshot(1L)).thenReturn(legacySnapshot);
+
+        var result = chainReconciliationService.reconcile(1, 10);
+
+        assertEquals(0, result.getContentMismatch(),
+                "历史快照的 \"0\" 是未申报的旧编码，不是篡改，不得计入 mismatch");
+        assertEquals(1, result.getMatched(),
+                "两侧表达同一事实（未申报），结论必须是 MATCHED");
+        // MATCHED 行不挂 mismatchFields（该键只在差异/不足分支写入），
+        // 所以这里断言「要么没有这个键，要么键里不含过程排放三项」。
+        @SuppressWarnings("unchecked")
+        var fields = (List<String>) result.getDetails().get(0).get("mismatchFields");
+        if (fields != null) {
+            assertFalse(fields.contains("desulfEmission"), "脱硫不得上榜");
+            assertFalse(fields.contains("transmissionLossEmission"), "线损不得上榜");
+            assertFalse(fields.contains("sf6Emission"), "SF6 不得上榜");
+        }
+    }
+
+    /**
+     * 放行必须严格限定方向：库侧 null + 链侧**非零**仍是差异，
+     * 否则「链上被改成 99、库里没申报」这种真篡改会被吞掉。
+     */
+    @Test
+    @DisplayName("反向守卫：库侧未申报但链侧为非零值 → 仍必须报差异")
+    void reconcile_legacyZeroTolerance_doesNotSwallowRealTampering() {
+        alignAllFields();
+        String tampered = v2Snapshot("tx-001")
+                .replace("\"desulfEmission\":\"\"", "\"desulfEmission\":\"99\"");
+        stubAll(List.of(onChainReport));
+        when(blockchainService.queryReportSnapshot(1L)).thenReturn(tampered);
+
+        var result = chainReconciliationService.reconcile(1, 10);
+
+        assertEquals(1, result.getContentMismatch(),
+                "库侧未申报、链侧 99 是真差异，必须具备被发现的能力");
+        @SuppressWarnings("unchecked")
+        var fields = (List<String>) result.getDetails().get(0).get("mismatchFields");
+        assertTrue(fields.contains("desulfEmission"), "脱硫必须上榜");
     }
 }
