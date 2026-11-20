@@ -2053,6 +2053,92 @@ class CarbonServiceTest {
         assertTrue(res.getParams().isEmpty(), "未找到时 params 必须为空 map，不得有兜底值");
     }
 
+    /**
+     * 两数报告载荷：只有两个数 + 因子出处三要素，<b>没有 {@code templateType}</b>。
+     *
+     * <p>这个形状来自 {@code TwoNumberPayloadRoundTripTest.TWO_NUMBER_EMISSION_DATA}，
+     * 是生产环境两数报告落库后的真实形态。关键点在于它<b>带着</b>
+     * {@code gridEmissionFactor}——旧实现正是靠这一个键「提取成功」并返回 found=true，
+     * 前端因此展示一个 25 项里只有 1 项有值的参数集。
+     */
+    private static final String TWO_NUMBER_PRIOR_INPUTS =
+            "{\"scope1\":2000,\"scope2\":24000,"
+                    + "\"nationalStandardInputs\":{"
+                    + "\"gridEmissionFactor\":0.5703,"
+                    + "\"gridFactorYear\":2022,"
+                    + "\"gridFactorSource\":\"生态环境部 2023-02-04 通知（环办气候函）\""
+                    + "}}";
+
+    /**
+     * REQ-S5-03 / T-21-08：候选报告是两数报告时，返回到专用原因码并保持 found=false。
+     *
+     * <p><b>它防的是什么：</b>旧实现把两数报告里孤零零的 {@code gridEmissionFactor}
+     * 当作「有可用上期参数」，返回 {@code found=true} + 只有电网因子的参数集。
+     * 用户看到「已沿用上期参数」就以为 25 项都填好了，实际提交的是一份几乎全空的报告——
+     * 这比明确说「没有可沿用的」危险得多，因为它把「没有」伪装成了「有」。</p>
+     *
+     * <p>三条断言缺一不可：{@code found=false}（不许冒充成功）、原因码精确等于常量
+     * （不能退回泛化的「无可用上期参数」，否则用户不知道该走两数口径）、
+     * {@code params} 为空 Map（不许带出那个孤零零的因子）。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-03: 候选报告为两数报告时，沿用上期返回 found=false 与 PRIOR_REASON_TWO_NUMBER")
+    void getPriorPeriodParams_twoNumberCandidate_returnsDedicatedReason() {
+        CarbonReport twoNumber = priorReport(96L, 2025, 4, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q4096", TWO_NUMBER_PRIOR_INPUTS);
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of(twoNumber));
+        useRealObjectMapperFor(TWO_NUMBER_PRIOR_INPUTS);
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, null, 2026, 1);
+
+        assertFalse(res.getFound(), "两数报告没有国标参数可沿用，绝不能返回 found=true");
+        assertEquals(CarbonService.PRIOR_REASON_TWO_NUMBER, res.getReason(),
+                "原因码必须精确等于专用常量，实际: " + res.getReason());
+        assertTrue(res.getParams().isEmpty(),
+                "不得把单独的 gridEmissionFactor 包装成「成功沿用的参数集」，实际: " + res.getParams());
+    }
+
+    /**
+     * REQ-S5-03：最近一期是两数报告、更早一期是国标 25 参报告时，必须穿透回溯。
+     *
+     * <p><b>为什么这条与上一条成对：</b>只有「返回专用原因码」一条时，把循环改成
+     * 「碰到两数报告立刻 break」也能全绿——但那样会让一份 2025-Q4 的真实国标报告
+     * 因为 2026-Q1 用了两数口径而变得不可沿用，企业被迫重填 25 项。
+     * 两数报告只是「这一期不适用」，不构成回溯终点。</p>
+     */
+    @Test
+    @DisplayName("REQ-S5-03: 最近一期为两数报告但更早一期为国标报告时，成功向前回溯并沿用国标参数")
+    void getPriorPeriodParams_twoNumberFollowedByHistorical25Param_backtracksToHistorical() {
+        // 顺序即优先级：candidates 由仓储按期间倒序返回，最近一期在前
+        CarbonReport twoNumber = priorReport(97L, 2026, 1, ReportStatusEnum.APPROVED.getCode(),
+                "CR2026Q1097", TWO_NUMBER_PRIOR_INPUTS);
+        CarbonReport historical = priorReport(98L, 2025, 4, ReportStatusEnum.APPROVED.getCode(),
+                "CR2025Q4098", PRIOR_FULL_INPUTS);
+
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findPriorPeriodByStatus(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of());
+        when(carbonReportRepository.findPriorPeriodCandidates(anyLong(), anyInt(), any(), anyInt(), any(Pageable.class)))
+                .thenReturn(List.of(twoNumber, historical));
+        useRealObjectMapperFor(TWO_NUMBER_PRIOR_INPUTS, PRIOR_FULL_INPUTS);
+
+        PriorPeriodParamsResponse res = carbonService.getPriorPeriodParams(currentUser, null, 2026, 2);
+
+        assertTrue(res.getFound(), "更早期有国标 25 参报告，必须回溯成功");
+        assertEquals(Long.valueOf(98L), res.getPriorReportId(),
+                "必须取更早的那份国标报告，而不是停在两数报告上");
+        assertEquals("POWGEN_25", res.getTemplateType());
+        assertEquals(13, res.getParams().size(),
+                "回溯到的应是完整 13 个稳定键，实际: " + res.getParams().keySet());
+        assertTrue(res.getParams().containsKey("rawCoalNcvKjPerKg"),
+                "国标煤质参数必须被提取，实际: " + res.getParams().keySet());
+    }
+
     @Test
     @DisplayName("沿用上期-该企业无任何历史报告时 found=false 且原因为「无上期报告」，不抛异常")
     void testGetPriorPeriodParamsNoHistory() {

@@ -822,6 +822,7 @@ export default {
     notFoundNoParams: '上期报告未填国标参数，本期需重新录入',
     notFoundUnparsable: '上期报告参数格式异常，本期需重新录入',
     notFoundRejected: '上期报告被驳回，无可用参数',
+    notFoundTwoNumber: '上期报告采用两数填报，无国标参数可沿用',
     skippedRejected: '已跳过被驳回的 {period}',
     tipReportNo: '来源报告',
     tipPeriod: '期间',

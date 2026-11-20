@@ -835,6 +835,22 @@ public class CarbonService {
     private static final String PRIOR_REASON_REJECTED = "上期报告被驳回，无可用参数";
 
     /**
+     * 上期报告是「两数报告」（只有 scope1 + scope2，{@code nationalStandardInputs} 里没有
+     * {@code templateType}）时的专用原因码（REQ-S5-03 / T-21-08）。
+     *
+     * <p><b>为什么必须单独一个码：</b>两数报告的 {@code nationalStandardInputs} 带着
+     * {@code gridEmissionFactor}（因子出处三要素之一），旧实现会把它当成「有可用参数」
+     * 返回 {@code found=true}，前端于是展示一个只有电网因子的参数集——用户以为国标参数
+     * 已沿用，实际 25 项里绝大多数是空的。这是「空参数集冒充成功」，
+     * 比明确说「没有」危险得多。</p>
+     *
+     * <p>也不复用 {@link #PRIOR_REASON_NO_PARAMS}：两数报告不是「填了但没填国标参数」，
+     * 而是<b>本就不适用</b>国标参数模板。用户要做的事不同（按两数口径继续填 vs 找回原文件），
+     * 混成一个码等于把两种不同的下一步指引合并。</p>
+     */
+    public static final String PRIOR_REASON_TWO_NUMBER = "上期报告采用两数填报，无国标参数可沿用";
+
+    /**
      * 取上一期可沿用的稳定参数与来源（REQ-P-04 / REQ-P-05）。
      *
      * <h2>租户边界（T-15-01 / T-15-02）</h2>
@@ -910,6 +926,8 @@ public class CarbonService {
 
         // 逐份回溯：最近一期缺国家参数时继续向前，而不是直接判「无可用上期参数」
         boolean anyUnparsable = false;
+        // 至少碰到过一份「两数报告」候选（有 nationalStandardInputs 但无 templateType）
+        boolean anyTwoNumber = false;
         for (CarbonReport candidate : candidates) {
             InputsProbe probe = readNationalStandardInputs(candidate.getEmissionData());
             if (probe.inputs == null) {
@@ -921,6 +939,12 @@ public class CarbonService {
             }
             ParsedPriorParams p = extractPriorPeriodParams(probe.inputs);
             if (p == null) {
+                // 两数报告（无 templateType）不是「这一期没填」，而是「这一期本就不适用国标模板」。
+                // 标记后继续向前回溯：更早期可能是一份真实的国标 25 参报告，那份仍然可以沿用。
+                String candidateTemplateType = probe.inputs.path("templateType").asText(null);
+                if (candidateTemplateType == null || candidateTemplateType.isBlank()) {
+                    anyTwoNumber = true;
+                }
                 continue;
             }
             String submitterName = userRepository.findById(candidate.getSubmitterId())
@@ -947,11 +971,23 @@ public class CarbonService {
                     .build();
         }
 
-        // 有候选但没有一份能给出稳定参数。全部解析失败时报「格式不可解析」，
-        // 其余报「无可用上期参数」——两种原因企业要做的事不同（删掉重填 vs 补化验单数据）。
+        // 有候选但没有一份能给出稳定参数。原因码按「用户下一步该做什么」分流：
+        //   1. 出现过两数报告 → PRIOR_REASON_TWO_NUMBER：本期走两数口径继续填，不必找国标参数；
+        //   2. 全部解析失败 → PRIOR_REASON_UNPARSABLE：原文件损坏，需要找回或重填；
+        //   3. 其余 → PRIOR_REASON_NO_PARAMS：填了但不含国标参数，需补化验单数据。
+        // 两数优先于「格式不可解析」：一份坏 JSON + 一份两数报告时，告诉用户「上期是两数填报」
+        // 才是指向正确的方向——坏 JSON 那份本来也不该被沿用。
+        String fallbackReason;
+        if (anyTwoNumber) {
+            fallbackReason = PRIOR_REASON_TWO_NUMBER;
+        } else if (anyUnparsable) {
+            fallbackReason = PRIOR_REASON_UNPARSABLE;
+        } else {
+            fallbackReason = PRIOR_REASON_NO_PARAMS;
+        }
         return PriorPeriodParamsResponse.builder()
                 .found(false)
-                .reason(anyUnparsable ? PRIOR_REASON_UNPARSABLE : PRIOR_REASON_NO_PARAMS)
+                .reason(fallbackReason)
                 .params(Map.of())
                 .derivedKeys(List.of())
                 .skippedRejectedPeriods(skippedRejectedPeriods)
@@ -1033,11 +1069,24 @@ public class CarbonService {
      *
      * <p>返回 null 意味着「这一期不可沿用」，调用方应继续向前回溯。</p>
      *
+     * <p><b>没有 {@code templateType} 一律返回 null（REQ-S5-03 / T-21-08）：</b>
+     * 两数报告的 {@code nationalStandardInputs} 只放因子出处三要素，没有
+     * {@code templateType}。那三个键里 {@code gridEmissionFactor} 恰好是
+     * {@link #PRIOR_PERIOD_PLAIN_KEYS} 的一项，因此不加这道闸门就会「提取成功」并返回
+     * 一个只剩电网因子的参数集——前端据此展示「已沿用上期参数」，而 25 项里绝大多数为空。
+     * 闸门放在最前而不是「提取后再判空」：先提取再丢弃会白白算一遍反算值，
+     * 也让「两数报告不可沿用」这个事实在代码里不可见。</p>
+     *
      * <p>键的写入顺序固定为「每个煤种先 CarbonPercent 再 NcvKjPerKg」，与 {@code must_haves}
      * 里列出的键序一致——测试逐字断言过这个顺序，避免后续新增键时顺序随机漂移。</p>
      */
     private ParsedPriorParams extractPriorPeriodParams(JsonNode inputs) {
         String templateType = inputs.path("templateType").asText(null);
+        // 两数报告（无 templateType）不适用国标参数模板：绝不允许把单独的 gridEmissionFactor
+        // 包装成「成功沿用的参数集」返回（T-21-08）。
+        if (templateType == null || templateType.isBlank()) {
+            return null;
+        }
         Map<String, BigDecimal> params = new LinkedHashMap<>();
         List<String> derivedKeys = new ArrayList<>();
 

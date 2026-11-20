@@ -822,6 +822,7 @@ export default {
     notFoundNoParams: 'The prior report has no national-standard params; please enter this period’s values',
     notFoundUnparsable: 'The prior report’s params are malformed; please enter this period’s values',
     notFoundRejected: 'The prior report was rejected, so it cannot be carried over',
+    notFoundTwoNumber: 'Prior period report used two-number filing, no national standard parameters to carry over',
     skippedRejected: 'Skipped rejected period {period}',
     tipReportNo: 'Source report',
     tipPeriod: 'Period',
