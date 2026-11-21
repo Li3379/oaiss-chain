@@ -21,7 +21,7 @@
  *     * GET  /api/v1/reviewer/qualification/my -> getMyReviewerQualification() 执业资质
  * ==============================================================================
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { CircleCheck, CircleClose, Cpu, Key, Odometer, Warning } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -121,6 +121,11 @@ const commentError = ref(false)
 
 /** 聚焦目标：校验失败时把光标送到真正要改的地方，而不是只弹一个 toast */
 const commentInputRef = ref<{ focus?: () => void } | null>(null)
+
+// 输入变化即清掉行内错误：留着一条「请填写」而用户已经在写，是界面在说谎
+watch(() => reviewForm.value.comment, (value) => {
+  if (commentError.value && value.trim()) commentError.value = false
+})
 
 const quickRejectReasons = [
   'quickReasons.voucherMismatch',
@@ -627,10 +632,42 @@ function closeReviewDialog(): void {
 async function submitReview(): Promise<void> {
   if (!reviewForm.value.reportId || reviewSubmitting.value) return
 
-  // 审核意见是留档审计的依据：无论通过/驳回都必须留下一句结论
+  // ===== UI 第一道：审核意见必填（通过/驳回一视同仁，REQ-S3-04 / §S4）=====
+  //
+  // 三件事一起做，缺一件都是半成品：
+  //   ① 行内文案（commentError → auditReview.commentRequiredInline）：toast 三秒就消失，
+  //      而审核员要看的是「哪里错了、改哪一个表单域」；
+  //   ② 聚焦 textarea：光标送到真正要改的地方；
+  //   ③ 保留既有 toast：只读屏用户与既有习惯依赖它。
+  // 提交按钮**不禁用**——禁用而不解释是死路，行内文案已经解释了原因。
   if (!reviewForm.value.comment.trim()) {
+    commentError.value = true
     ElMessage.warning(t('auditList.commentRequired'))
+    await nextTick()
+    commentInputRef.value?.focus?.()
     return
+  }
+
+  // ===== UI 第二道之一：驳回提交前确认（不可逆动作，§S4）=====
+  //
+  // 顺序固定为「必填 → 驳回确认 → 验签确认」：先让审核员写完依据，
+  // 再确认不可逆后果，最后才是验签这个数据完整性提示。反过来会让他
+  // 先被两次弹窗拦住，才发现自己根本没写意见。
+  // 通过**不需要**确认；验签失败的既有 invalidApproveConfirm 逻辑保持不动。
+  if (!reviewForm.value.approved) {
+    try {
+      await ElMessageBox.confirm(
+        t('auditReview.rejectConfirmBody'),
+        t('auditReview.rejectConfirmTitle'),
+        {
+          type: 'warning',
+          confirmButtonText: t('common.confirm'),
+          cancelButtonText: t('common.cancel'),
+        },
+      )
+    } catch {
+      return
+    }
   }
 
   // 验签失败（数据可能被篡改）：通过前必须显式二次确认，杜绝无意识放行
@@ -655,6 +692,22 @@ async function submitReview(): Promise<void> {
       comment: reviewForm.value.comment,
     })
 
+    // ===== 上链未成功的可见提示（消费 22-01 的 chainCommitted / §S4）=====
+    //
+    // 语义边界在 22-01 已定：审核结论已记录、报告停在「审核通过」，
+    // **不回滚也不重试**审核动作。旧实现只写一行后端日志，审核员看到的是
+    // 「审核通过」的成功提示——那份报告其实还没有链上存证。
+    // 因此这里必须换成 warning，并带失败原因与补救页指引（`verifyList.title`
+    // 指向既有的「上链补救」页）。
+    if (resp?.chainCommitted === false) {
+      ElMessage.warning(t('auditReview.chainPendingNote', {
+        reason: resp.chainFailureReason || t('auditList.submitFailed'),
+      }))
+      closeReviewDialog()
+      await Promise.all([fetchData(), fetchStatistics()])
+      return
+    }
+
     // 决策后仅展示一条结果消息（不再叠加签名提示与结论双 toast）
     if (reviewForm.value.approved) {
       if (resp?.signatureValid === false) {
@@ -667,11 +720,32 @@ async function submitReview(): Promise<void> {
     }
     closeReviewDialog()
     await Promise.all([fetchData(), fetchStatistics()])
-  } catch {
-    ElMessage.error(t('auditList.submitFailed'))
+  } catch (error) {
+    // ===== 后端 message 优先原样透出（§S4 的 Error state 规定）=====
+    //
+    // 后端新增的空白意见拦截/状态不可审等返回的都是**可读文案**
+    // （"审核意见不能为空：通过或驳回都必须写明依据"），压成「提交审核失败」
+    // 会让审核员不知道该改什么。取值写法沿用 CarbonReportForm 的
+    // `response.data.message` 优先模式（同类问题的既有解法，不另造一套）。
+    const backendMessage = extractErrorMessage(error)
+    ElMessage.error(backendMessage || t('auditList.submitFailed'))
   } finally {
     reviewSubmitting.value = false
   }
+}
+
+/**
+ * 从 axios 错误里取后端可读 message（`response.data.message` 优先）。
+ *
+ * 返回 null 时调用方退回既有通用文案——**不把 `undefined` 当字符串渲染**，
+ * 那会在界面上出现 "undefined"。
+ */
+function extractErrorMessage(error: unknown): string | null {
+  const message = (error as { response?: { data?: { message?: unknown } } } | null)
+    ?.response?.data?.message
+  if (typeof message !== 'string') return null
+  const trimmed = message.trim()
+  return trimmed ? trimmed : null
 }
 
 async function fetchStatistics(): Promise<void> {

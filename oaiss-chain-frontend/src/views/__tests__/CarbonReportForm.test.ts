@@ -1575,4 +1575,87 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
       wrapper.unmount()
     })
   })
+
+  /* ==================== REQ-S4-02 编辑态四字段回填（回归锁定） ====================
+   *
+   * 【本组只加断言，不改实现】
+   * `CarbonReportForm.vue:693-708` 的编辑态回填（periodYear / periodQuarter /
+   * outputQuantity / unitType，含 parseAccountingPeriod 兜底与年度季度归一）
+   * Phase 20 已交付并锁定。本阶段（Phase 22）的职责是**防止它被后续重构改坏**，
+   * 不是重写一遍。若某条断言与既有实现不符，按「既有行为为准」修断言，
+   * 并把差异记进 SUMMARY——不得为了让断言变绿去改这段实现。
+   */
+  describe('REQ-S4-02 编辑态四字段回填（Phase 20 已交付，本阶段仅锁定）', () => {
+    it('四字段齐全时原样回填，不被任何兜底逻辑覆盖', async () => {
+      const wrapper = mountForm({
+        mode: 'edit',
+        reportId: 88,
+        initial: {
+          id: 88,
+          title: '2026 年二季度报告',
+          periodYear: 2026,
+          periodQuarter: 2,
+          outputQuantity: 800,
+          unitType: 'II',
+          accountingPeriod: '2026-Q2',
+          reportType: 1,
+        },
+      })
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.formModel.periodYear).toBe(2026)
+      expect(vm.formModel.periodQuarter).toBe(2)
+      expect(vm.formModel.outputQuantity).toBe(800)
+      expect(vm.formModel.unitType).toBe('II')
+      wrapper.unmount()
+    })
+
+    it('periodYear / periodQuarter 为 null 的旧报告：从 accountingPeriod 反解出 2025 / 2', async () => {
+      // 历史数据（或经 API 直建未传）的这四列可能是 NULL；
+      // accountingPeriod（如 2025-Q2）里本来就带着年与季度，反解即可，不必让用户重选。
+      const wrapper = mountForm({
+        mode: 'edit',
+        reportId: 89,
+        initial: {
+          id: 89,
+          title: '旧报告',
+          periodYear: null,
+          periodQuarter: null,
+          accountingPeriod: '2025-Q2',
+          reportType: 1,
+        },
+      })
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.formModel.periodYear).toBe(2025)
+      expect(vm.formModel.periodQuarter).toBe(2)
+      wrapper.unmount()
+    })
+
+    it('年度报告（reportType=2）且 periodQuarter 缺失：归一到 0 而不是 null', async () => {
+      // 年度报告的存量行往往 periodQuarter 为 NULL（后端按 quarter <= 0 归一）。
+      // 回填时不归一，打开编辑弹窗就带着「年度 + null」的非法组合，
+      // 用户什么都没动却会在提交时被 periodQuarter 校验拦住。
+      const wrapper = mountForm({
+        mode: 'edit',
+        reportId: 90,
+        initial: {
+          id: 90,
+          title: '2025 年度报告',
+          periodYear: 2025,
+          periodQuarter: null,
+          accountingPeriod: '2025',
+          reportType: 2,
+        },
+      })
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.formModel.periodYear).toBe(2025)
+      expect(vm.formModel.periodQuarter).toBe(0)
+      wrapper.unmount()
+    })
+  })
 })

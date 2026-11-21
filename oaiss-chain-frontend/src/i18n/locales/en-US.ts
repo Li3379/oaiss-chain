@@ -1821,6 +1821,7 @@ export default {
     submitDecision: 'Submit review decision',
     rejectConfirmTitle: 'Reject this report?',
     rejectConfirmBody: 'Rejection reverses the quotas already issued for this report, deducts the enterprise\'s credibility score, and cannot be undone.',
+    chainPendingNote: 'The review decision is recorded, but this report was not committed on-chain and stays in "Approved". Retry from the "On-chain Remediation" page later. Reason: {reason}',
   },
   reviewHistory: {
     breadcrumbAudit: 'Audit Management',

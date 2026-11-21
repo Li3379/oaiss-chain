@@ -50,7 +50,7 @@ import {
   getReviewerInfo,
   getStatistics,
 } from '../../api/reviewer'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 const stubs = {
   'el-card': { template: '<div class="el-card"><slot /></div>' },
@@ -793,6 +793,275 @@ describe('AuditList.vue', () => {
     vm.openReviewDialog({ ...baseReport, status: 1, lastReviewRound: 1 } as unknown as typeof baseReport)
     await flushPromises()
     expect(vm.showReviewRound).toBe(2)
+
+    wrapper.unmount()
+  })
+
+  // ==================== 两道必填校验 + 驳回确认 + 上链失败提示（REQ-S3-04 / §S4）====================
+
+  it('空白意见 + 通过：不调用 reviewReport，渲染行内文案，toast 保留，按钮不禁用', async () => {
+    vi.mocked(getPendingReports).mockResolvedValue({
+      items: [baseReport], total: 1, page: 0, size: 10, totalPages: 1,
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewForm: { reportId: number | null; approved: boolean; comment: string }
+      submitReview: () => Promise<void>
+      commentError: boolean
+    }
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    vm.reviewForm.comment = '   '
+    await vm.submitReview()
+    await flushPromises()
+
+    expect(reviewReport).not.toHaveBeenCalled()
+    expect(vm.commentError).toBe(true)
+    expect(wrapper.find('[data-testid="comment-required-inline"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="comment-required-inline"]').text()).toBe('auditReview.commentRequiredInline')
+    // 既有 toast 保留（只读屏用户与既有习惯依赖它）
+    expect(ElMessage.warning).toHaveBeenCalledWith('auditList.commentRequired')
+    // 提交按钮保持可点：禁用而不解释是死路，行内文案已经解释了原因
+    const footerButtons = wrapper.findAll('.el-dialog button')
+    expect(footerButtons.some((b) => b.attributes('disabled') !== undefined)).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('输入内容后行内错误自动清除（留着「请填写」而用户已在写，是界面在说谎）', async () => {
+    vi.mocked(getPendingReports).mockResolvedValue({
+      items: [baseReport], total: 1, page: 0, size: 10, totalPages: 1,
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewForm: { reportId: number | null; approved: boolean; comment: string }
+      submitReview: () => Promise<void>
+      commentError: boolean
+    }
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    await vm.submitReview()
+    await flushPromises()
+    expect(vm.commentError).toBe(true)
+
+    vm.reviewForm.comment = '有依据了'
+    await flushPromises()
+    expect(vm.commentError).toBe(false)
+    expect(wrapper.find('[data-testid="comment-required-inline"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('驳回 + 有意见：ElMessageBox.confirm 调用一次；取消时不调用 reviewReport', async () => {
+    vi.mocked(getPendingReports).mockResolvedValue({
+      items: [baseReport], total: 1, page: 0, size: 10, totalPages: 1,
+    })
+    // 用户点「取消」：ElMessageBox 的 reject 会进 catch
+    vi.mocked(ElMessageBox.confirm).mockRejectedValueOnce(new Error('cancel') as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewForm: { reportId: number | null; approved: boolean; comment: string }
+      submitReview: () => Promise<void>
+    }
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    vm.reviewForm.approved = false
+    vm.reviewForm.comment = '发票凭证与申报量不符'
+    await vm.submitReview()
+    await flushPromises()
+
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(ElMessageBox.confirm).mock.calls[0][0]).toBe('auditReview.rejectConfirmBody')
+    expect(vi.mocked(ElMessageBox.confirm).mock.calls[0][1]).toBe('auditReview.rejectConfirmTitle')
+    expect(reviewReport).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('驳回 + 有意见 + 确认通过：reviewReport 被调用一次', async () => {
+    vi.mocked(getPendingReports).mockResolvedValue({
+      items: [baseReport], total: 1, page: 0, size: 10, totalPages: 1,
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewForm: { reportId: number | null; approved: boolean; comment: string }
+      submitReview: () => Promise<void>
+    }
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    vm.reviewForm.approved = false
+    vm.reviewForm.comment = '发票凭证与申报量不符'
+    await vm.submitReview()
+    await flushPromises()
+
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(reviewReport).toHaveBeenCalledWith({
+      reportId: 10,
+      approved: false,
+      comment: '发票凭证与申报量不符',
+    })
+
+    wrapper.unmount()
+  })
+
+  it('通过 + 有意见：不弹确认框（验签未失败时 confirm 不被调用）', async () => {
+    vi.mocked(getPendingReports).mockResolvedValue({
+      items: [{ ...baseReport, signatureValid: true }], total: 1, page: 0, size: 10, totalPages: 1,
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewForm: { reportId: number | null; approved: boolean; comment: string }
+      submitReview: () => Promise<void>
+    }
+    vm.openReviewDialog({ ...baseReport, signatureValid: true } as unknown as typeof baseReport)
+    await flushPromises()
+
+    vm.reviewForm.approved = true
+    vm.reviewForm.comment = '数据与佐证一致'
+    await vm.submitReview()
+    await flushPromises()
+
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+    expect(reviewReport).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
+  it('提交失败且响应带 message：ElMessage.error 收到的是该 message 而不是通用文案', async () => {
+    vi.mocked(getPendingReports).mockResolvedValue({
+      items: [baseReport], total: 1, page: 0, size: 10, totalPages: 1,
+    })
+    // 后端新增的空白意见拦截返回可读文案——压成「提交审核失败」会让审核员不知道改什么
+    vi.mocked(reviewReport).mockRejectedValueOnce({
+      response: { data: { message: '审核意见不能为空：通过或驳回都必须写明依据' } },
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewForm: { reportId: number | null; approved: boolean; comment: string }
+      submitReview: () => Promise<void>
+    }
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    vm.reviewForm.comment = '看起来没问题'
+    await vm.submitReview()
+    await flushPromises()
+
+    expect(ElMessage.error).toHaveBeenCalledWith('审核意见不能为空：通过或驳回都必须写明依据')
+    expect(ElMessage.error).not.toHaveBeenCalledWith('auditList.submitFailed')
+
+    wrapper.unmount()
+  })
+
+  it('提交失败且响应无 message：回退到 auditList.submitFailed', async () => {
+    vi.mocked(getPendingReports).mockResolvedValue({
+      items: [baseReport], total: 1, page: 0, size: 10, totalPages: 1,
+    })
+    vi.mocked(reviewReport).mockRejectedValueOnce(new Error('network error') as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewForm: { reportId: number | null; approved: boolean; comment: string }
+      submitReview: () => Promise<void>
+    }
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    vm.reviewForm.comment = '看起来没问题'
+    await vm.submitReview()
+    await flushPromises()
+
+    expect(ElMessage.error).toHaveBeenCalledWith('auditList.submitFailed')
+
+    wrapper.unmount()
+  })
+
+  it('上链未成功：chainCommitted=false 时不弹成功提示，warning 含失败原因', async () => {
+    vi.mocked(getPendingReports).mockResolvedValue({
+      items: [baseReport], total: 1, page: 0, size: 10, totalPages: 1,
+    })
+    vi.mocked(reviewReport).mockResolvedValueOnce({
+      chainCommitted: false,
+      chainFailureReason: 'peers unavailable',
+    } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewForm: { reportId: number | null; approved: boolean; comment: string }
+      submitReview: () => Promise<void>
+    }
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    vm.reviewForm.comment = '通过'
+    await vm.submitReview()
+    await flushPromises()
+
+    // 关键断言：不得报「审核通过」——那份报告其实还没有链上存证
+    expect(ElMessage.success).not.toHaveBeenCalled()
+    expect(ElMessage.warning).toHaveBeenCalledWith(expect.stringContaining('peers unavailable'))
+    expect(vi.mocked(ElMessage.warning).mock.calls.at(-1)?.[0]).toContain('auditReview.chainPendingNote')
+
+    wrapper.unmount()
+  })
+
+  it('上链成功（chainCommitted=true）：仍走既有的成功提示', async () => {
+    vi.mocked(getPendingReports).mockResolvedValue({
+      items: [baseReport], total: 1, page: 0, size: 10, totalPages: 1,
+    })
+    vi.mocked(reviewReport).mockResolvedValueOnce({ chainCommitted: true } as never)
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      reviewForm: { reportId: number | null; approved: boolean; comment: string }
+      submitReview: () => Promise<void>
+    }
+    vm.openReviewDialog(baseReport)
+    await flushPromises()
+
+    vm.reviewForm.comment = '通过'
+    await vm.submitReview()
+    await flushPromises()
+
+    expect(ElMessage.success).toHaveBeenCalledWith(expect.stringContaining('auditList.approveSuccess'))
+    expect(ElMessage.warning).not.toHaveBeenCalled()
 
     wrapper.unmount()
   })

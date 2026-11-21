@@ -1821,6 +1821,7 @@ export default {
     submitDecision: '提交审核结论',
     rejectConfirmTitle: '确认驳回？',
     rejectConfirmBody: '驳回会冲正本报告已发放的配额、扣减企业信誉评分，且不可撤销。',
+    chainPendingNote: '审核结论已记录，但本次未能上链，报告停留在「审核通过」；请稍后在「上链补救」页重试。失败原因：{reason}',
   },
   reviewHistory: {
     breadcrumbAudit: '审核管理',
