@@ -285,4 +285,20 @@ public class CarbonReport extends BaseEntity {
      */
     @Transient
     private Boolean signatureValid;
+
+    /**
+     * 审核轮次（非持久化，<b>列表页专用</b>）。
+     *
+     * <p>值来自 {@code report_review_history} 的 {@code MAX(round_no)}；null 表示尚无审核事件。</p>
+     *
+     * <p><b>为什么加在实体上：</b>{@code ReviewerController} 的待审/历史两个端点直接序列化
+     * {@code Page<CarbonReport>} 实体，不是 DTO。只有加在实体上才能一次覆盖两个标签页。</p>
+     *
+     * <p><b>它不是详情页的通道：</b>{@code getReport} 返回的是 {@code CarbonReportResponse}
+     * DTO，实体上的 {@code @Transient} 值永远不会自动传到 DTO。详情/审核返回走
+     * {@code CarbonReportResponse.lastReviewRound} 同名字段，由
+     * {@code CarbonService.enrichReviewScreenFields} 显式填充。</p>
+     */
+    @Transient
+    private Integer lastReviewRound;
 }

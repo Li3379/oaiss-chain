@@ -55,7 +55,7 @@ class ReviewerServiceTest {
     private UserRepository userRepository;
 
     @Mock
-    private DigitalSignatureService digitalSignatureService;
+    private CarbonService carbonService;
 
     @InjectMocks
     private ReviewerService reviewerService;
@@ -143,12 +143,13 @@ class ReviewerServiceTest {
         when(userRepository.findByIdAndDeletedFalse(11L)).thenReturn(Optional.of(user));
         when(carbonReportRepository.findByStatusAndDeletedFalse(eq(ReportStatusEnum.SUBMITTED.getCode()), any(Pageable.class)))
                 .thenReturn(page);
-        when(digitalSignatureService.verifySignature(1L, "{}", "SIG-VALID")).thenReturn(true);
+        when(carbonService.verifyReportSignature(report)).thenReturn(true);
 
         Page<CarbonReport> result = reviewerService.getPendingReports(11L, 1, 10);
 
         assertTrue(result.getContent().get(0).getSignatureValid());
-        verify(digitalSignatureService, times(1)).verifySignature(1L, "{}", "SIG-VALID");    }
+        verify(carbonService, times(1)).verifyReportSignature(report);
+    }
 
     @Test
     @DisplayName("getPendingReports flags tampered signature as invalid before review")
@@ -160,7 +161,7 @@ class ReviewerServiceTest {
         when(userRepository.findByIdAndDeletedFalse(11L)).thenReturn(Optional.of(user));
         when(carbonReportRepository.findByStatusAndDeletedFalse(eq(ReportStatusEnum.SUBMITTED.getCode()), any(Pageable.class)))
                 .thenReturn(page);
-        when(digitalSignatureService.verifySignature(1L, "{}", "SIG-TAMPERED")).thenReturn(false);
+        when(carbonService.verifyReportSignature(report)).thenReturn(false);
 
         Page<CarbonReport> result = reviewerService.getPendingReports(11L, 1, 10);
 
@@ -177,11 +178,11 @@ class ReviewerServiceTest {
         when(userRepository.findByIdAndDeletedFalse(11L)).thenReturn(Optional.of(user));
         when(carbonReportRepository.findByStatusAndDeletedFalse(eq(ReportStatusEnum.SUBMITTED.getCode()), any(Pageable.class)))
                 .thenReturn(page);
+        when(carbonService.verifyReportSignature(report)).thenReturn(null);
 
         Page<CarbonReport> result = reviewerService.getPendingReports(11L, 1, 10);
 
         assertNull(result.getContent().get(0).getSignatureValid());
-        verify(digitalSignatureService, never()).verifySignature(anyLong(), anyString(), anyString());
     }
 
     private CarbonReport reportWithSignature(String signatureData) {

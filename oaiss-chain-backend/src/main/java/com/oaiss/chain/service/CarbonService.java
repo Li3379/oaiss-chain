@@ -7,7 +7,9 @@ import com.oaiss.chain.dto.BatchCertifyRequest;
 import com.oaiss.chain.dto.BatchCertifyResponse;
 import com.oaiss.chain.dto.CarbonReportRequest;
 import com.oaiss.chain.dto.CarbonReportResponse;
+import com.oaiss.chain.dto.DataSourceDeclarationDto;
 import com.oaiss.chain.dto.MyTodoCountResponse;
+import com.oaiss.chain.dto.PriorEmissionDto;
 import com.oaiss.chain.dto.ReviewRequest;
 import com.oaiss.chain.dto.PriorPeriodParamsResponse;
 import com.oaiss.chain.entity.CarbonReport;
@@ -61,6 +63,14 @@ public class CarbonService {
     private static final String NO_PERMISSION = "No permission to operate this report";
     private static final String REVIEW_STATUS_INVALID = "Report status does not allow review";
     private static final String REVIEW_DECISION_INVALID = "Invalid reviewer decision";
+
+    /**
+     * 空白审核意见的拒绝文案（D-22-09 / T-22-06）。
+     *
+     * <p>直接给用户看（前端优先透出 {@code response.data.message}），所以必须说清
+     * 「改什么」，不能停留在「参数错误」。通过/驳回共用这一句，措辞覆盖两种决定。</p>
+     */
+    private static final String REVIEW_COMMENT_REQUIRED = "审核意见不能为空：通过或驳回都必须写明依据";
     private static final String CERTIFY_STATUS_INVALID = "Only approved reports can be certified";
     private static final String CERTIFY_DECISION_INVALID = "Invalid certification decision";
     private static final String CERTIFICATION_COMMENT_PREFIX = "Certification Comment: ";
@@ -68,6 +78,16 @@ public class CarbonService {
     /** 从核算周期里提取四位年份；范围限定 2000–2100，越界视为录入错误 */
     private static final java.util.regex.Pattern YEAR_PATTERN =
             java.util.regex.Pattern.compile("(?<!\\d)(20\\d{2}|19\\d{2})(?!\\d)");
+
+    /**
+     * 从核算周期里提取季度（{@code YYYY-Qn} 的 n）。
+     *
+     * <p>只认规范写法：{@code 2026-Q3}。年度报告（{@code 2026}）不命中，
+     * 调用方据此按「不限定季度」处理——与 {@code getPriorPeriodParams} 的
+     * {@code effectiveQuarter = null} 口径一致。</p>
+     */
+    private static final java.util.regex.Pattern QUARTER_PATTERN =
+            java.util.regex.Pattern.compile("^\\d{4}\\s*-\\s*Q([1-4])$", java.util.regex.Pattern.CASE_INSENSITIVE);
 
     private final CarbonReportRepository carbonReportRepository;
     private final EnterpriseRepository enterpriseRepository;
@@ -475,6 +495,25 @@ public class CarbonService {
             throw CarbonException.submitFailed(REVIEW_DECISION_INVALID);
         }
 
+        // ===== 空白审核意见拦截（D-22-09 / REQ-S3-04 / T-22-06）=====
+        //
+        // 位置约束（三条一起看才成立）：
+        //   1. 必须在 isReviewerDecision 之后——非法决定报的应当是「决定非法」，
+        //      不能让它被「意见为空」抢先掩盖；
+        //   2. 必须在任何副作用之前（验签、改状态、写事件、上链）——一条无依据的
+        //      驳回一旦写进历史表，留档审计的依据当场失效；且驳回会冲正配额、
+        //      扣企业信誉分，这些都不是能靠事务回滚当作没发生的外部影响；
+        //   3. **不得**改成 ReviewRequest 上的 @NotBlank：Spring 的 @Valid 早于
+        //      @PreAuthorize 执行，加了会让「无权限的请求」拿到 400 而不是 403，
+        //      也会让「状态不可审」这类真实原因被参数校验掩盖。
+        //
+        // 通过/驳回一视同仁：不按 reviewResult 分支。前端早已两者都必填
+        // （AuditList.vue 的 commentRequired），后端只拦驳回就会留下
+        // 「直调 API 可通过无理由」的不对称。
+        if (request.getReviewComment() == null || request.getReviewComment().trim().isEmpty()) {
+            throw CarbonException.submitFailed(REVIEW_COMMENT_REQUIRED);
+        }
+
         // 利益冲突回避原则：审核员不得审核所属企业或本人的报告
         if (currentUser != null && !currentUser.isAdmin()) {
             // 审核资格门禁：资格证被吊销/过期的审核员不得再对报告作出裁决。
@@ -562,6 +601,10 @@ public class CarbonService {
         // 而不是只看到一句「审核完成」。成功时 reason 为 null（不污染正常响应）。
         response.setChainCommitted(chained);
         response.setChainFailureReason(chained ? null : chainFailure[0]);
+        // 审核一屏的只读事实同样下发（来源、因子、上期、轮次）。此时历史行已在本事务内
+        // 写入，JPA 的 AUTO flush 会保证下面的 MAX(round_no) 查询读得到它，
+        // 因此 lastReviewRound 等于刚写入的轮次。
+        enrichReviewScreenFields(response, report);
         return response;
     }
 
@@ -1359,6 +1402,9 @@ public class CarbonService {
         CarbonReportResponse response = toResponseWithSignature(report, verifyReportSignature(report));
         // 强度评估只在这里做（单条，一次查库）。列表路径 toResponse 刻意不查（N+1）。
         enrichIntensity(response, report);
+        // 审核一屏的只读事实：来源声明 / 因子年度与出处 / 净购电量与因子 / 上期 / 轮次。
+        // 同样只走单条路径——列表页不需要来源声明，每行解析一次载荷只会拖慢翻页。
+        enrichReviewScreenFields(response, report);
         return response;
     }
 
@@ -1968,5 +2014,161 @@ public class CarbonService {
         response.setIntensityTco2PerMwh(assessment.intensity());
         response.setIntensityCode(assessment.code());
         response.setIntensityDetail(assessment.detail());
+    }
+
+    /**
+     * 审核一屏的只读事实后置填充（REQ-S3-01..04 / D-22-07 / D-22-10 / D-22-11）。
+     *
+     * <p><b>只允许 getReport（单条详情）与 reviewReport（审核返回）调用。</b>
+     * 列表路径 {@code toResponse} 刻意不填：列表页不展示来源声明与因子，
+     * 每行解析一次载荷 + 查一次上期就是 N+1。</p>
+     *
+     * <p><b>这一组字段为什么必须由服务端下发：</b>前端若自己解析 {@code emissionData}
+     * 取来源与因子，审核员看到的是企业原文而不是服务端确认过的口径，
+     * 也违反本项目的「服务端无法证实就不放行」原则（D-22-07 / D-22-10）。
+     * 因此本方法<b>不回退到前端常量</b>（{@code GRID_FACTOR_YEAR} 之类），
+     * 载荷缺哪个键，对应字段就是 null。</p>
+     *
+     * <p><b>轮次写的是 DTO 字段，不是实体上的 @Transient：</b>{@code getReport} 返回
+     * {@code toResponse} 构造的 DTO，实体上的 {@code @Transient lastReviewRound}
+     * 永远不会自动传过来。列表页那两条路径走实体（{@code ReviewerService}），
+     * 是另一个落点，两者语义相同、通道不同。</p>
+     *
+     * <p>本方法里的上期查询是<b>详情/审核侧唯一的单条查询</b>（一条报告一次）；
+     * 列表批量方法 {@code findMaxRoundNoByReportIds} 只服务分页。</p>
+     */
+    private void enrichReviewScreenFields(CarbonReportResponse response, CarbonReport report) {
+        // (i) 来源声明：判据是 type 非空（与 readDataSourceNode 的验签口径逐字一致）。
+        //     未声明 → 整体 null，前端渲染中性 chip；绝不因 voucherNo 为空判「未声明」。
+        JsonNode dataSourceNode = readDataSourceNode(report.getEmissionData());
+        if (dataSourceNode != null) {
+            response.setDataSource(DataSourceDeclarationDto.builder()
+                    .type(textOrNull(dataSourceNode, "type"))
+                    .voucherNo(textOrNull(dataSourceNode, "voucherNo"))
+                    .issuer(textOrNull(dataSourceNode, "issuer"))
+                    .issuedOn(textOrNull(dataSourceNode, "issuedOn"))
+                    .build());
+        }
+
+        // (ii) 因子与净购电量：只读 nationalStandardInputs 的四个键，缺失即 null。
+        //
+        //     两数载荷与历史 25 参载荷的区别仅在于有没有 templateType，两者都可能带
+        //     这几个键——所以这里不做 templateType 判断（形态分流是前端的事，
+        //     判据也在前端；本方法只负责把载荷里真实存在的值透出）。
+        InputsProbe inputsProbe = readNationalStandardInputs(report.getEmissionData());
+        if (inputsProbe.inputs() != null) {
+            JsonNode inputs = inputsProbe.inputs();
+            response.setGridFactorYear(intOrNull(inputs, "gridFactorYear"));
+            response.setGridFactorSource(textOrNull(inputs, "gridFactorSource"));
+            response.setPurchasedElectricity(decimalOrNull(inputs, "purchasedElectricity"));
+            response.setElectricityEmissionFactor(decimalOrNull(inputs, "electricityEmissionFactor"));
+        }
+
+        // (iii) 上期同一组排放项。口径复用 getPriorPeriodParams 的候选查询：
+        //       严格早于目标周期、排除被驳回的报告。
+        response.setPriorEmission(findPriorEmission(report));
+
+        // (iv) 轮次：无历史必须是 null，不是 0。「第 0 轮」不是一个存在的概念，
+        //      前端自己按 0 兜底算显示值，那是显示层的取法。
+        response.setLastReviewRound(reportReviewHistoryRepository
+                .findMaxRoundNoByReportId(report.getId())
+                .orElse(null));
+    }
+
+    /**
+     * 组装上期排放对比（无上期返回 null）。
+     *
+     * <p><b>年度取法刻意不用 {@link #extractYear(String)}：</b>那个方法的语义是
+     * 「解析不出就退回当前年度」，服务于年度评级——评级必须给一个年份才跑得下去。
+     * 上期查询不能这样：拿当前年度去查会选出真正未来于目标周期的报告，
+     * 等于「拿别的期次冒充上一期」。因此这里解析不出年度就返回 null，
+     * 前端按「无上期」诚实呈现。</p>
+     *
+     * <p>季度：优先取实体列；为 null 时从 {@code accountingPeriod} 的 {@code YYYY-Qn}
+     * 反解；年度报告（quarter 为 null 或 0）按「不限定季度」处理，
+     * 与 {@code getPriorPeriodParams} 的 {@code effectiveQuarter} 口径一致。</p>
+     */
+    private PriorEmissionDto findPriorEmission(CarbonReport report) {
+        Integer year = report.getPeriodYear();
+        Integer quarter = report.getPeriodQuarter();
+        if (year == null) {
+            year = parseYearOrNull(report.getAccountingPeriod());
+        }
+        if (year == null) {
+            // 年度都推不出来：宁可说「无上期」，也不拿最新一份报告冒充上一期。
+            return null;
+        }
+        if (quarter == null) {
+            quarter = parseQuarterOrNull(report.getAccountingPeriod());
+        }
+        Integer effectiveQuarter = (quarter == null || quarter <= 0) ? null : quarter;
+
+        List<CarbonReport> candidates = carbonReportRepository.findPriorPeriodCandidates(
+                report.getEnterpriseId(), year, effectiveQuarter,
+                ReportStatusEnum.REJECTED.getCode(), PageRequest.of(0, 1));
+        if (candidates == null || candidates.isEmpty()) {
+            return null;
+        }
+        CarbonReport prior = candidates.get(0);
+        return PriorEmissionDto.builder()
+                .reportNo(prior.getReportNo())
+                .accountingPeriod(prior.getAccountingPeriod())
+                .scope1Emission(prior.getScope1Emission())
+                .scope2Emission(prior.getScope2Emission())
+                .scope3Emission(prior.getScope3Emission())
+                .totalEmission(prior.getTotalEmission())
+                .build();
+    }
+
+    /** 从核算周期里取年度；解析不出返回 null（与 {@link #extractYear} 的兜底语义相反） */
+    private static Integer parseYearOrNull(String accountingPeriod) {
+        if (accountingPeriod == null || accountingPeriod.isBlank()) {
+            return null;
+        }
+        java.util.regex.Matcher m = YEAR_PATTERN.matcher(accountingPeriod);
+        if (!m.find()) {
+            return null;
+        }
+        int year = Integer.parseInt(m.group());
+        return (year >= 2000 && year <= 2100) ? year : null;
+    }
+
+    /** 从 {@code YYYY-Qn} 取季度；年度报告或格式不符返回 null */
+    private static Integer parseQuarterOrNull(String accountingPeriod) {
+        if (accountingPeriod == null) {
+            return null;
+        }
+        java.util.regex.Matcher m = QUARTER_PATTERN.matcher(accountingPeriod.trim());
+        return m.find() ? Integer.parseInt(m.group(1)) : null;
+    }
+
+    /** 读一个文本键；缺失 / null / 空白一律返回 null（不把空串当成「有值」） */
+    private static String textOrNull(JsonNode parent, String key) {
+        JsonNode node = parent.path(key);
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        String text = node.asText("");
+        return text == null || text.isBlank() ? null : text;
+    }
+
+    /** 读一个整数键；缺失 / null / 非整数一律返回 null */
+    private static Integer intOrNull(JsonNode parent, String key) {
+        JsonNode node = parent.path(key);
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        if (node.isIntegralNumber()) {
+            return node.intValue();
+        }
+        String text = node.asText("").trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(text);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }

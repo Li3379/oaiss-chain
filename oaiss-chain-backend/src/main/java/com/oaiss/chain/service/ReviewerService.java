@@ -43,7 +43,15 @@ public class ReviewerService {
     private final CarbonReportRepository carbonReportRepository;
     private final EnterpriseRepository enterpriseRepository;
     private final UserRepository userRepository;
-    private final DigitalSignatureService digitalSignatureService;
+    private final CarbonService carbonService;
+
+    /**
+     * 审核事件仓储（Phase 22 / D-22-11 的列表页轮次）。
+     *
+     * <p><b>放在构造参数末尾</b>与 {@code CarbonService} 同一约定：既有测试的
+     * {@code new ReviewerService(...)} 会编译失败一次，逼着逐处同步。</p>
+     */
+    private final com.oaiss.chain.repository.ReportReviewHistoryRepository reportReviewHistoryRepository;
 
     /**
      * 获取当前审核员信息
@@ -76,6 +84,7 @@ public class ReviewerService {
             enrichReportDisplayFields(report);
             report.setSignatureValid(verifySignatureOf(report));
         });
+        fillLastReviewRound(reports.getContent());
         return reports;
     }
 
@@ -90,6 +99,7 @@ public class ReviewerService {
         Page<CarbonReport> history = carbonReportRepository.findByReviewerIdAndStatusInAndDeletedFalse(
                 reviewer.getUserId(), HISTORY_STATUSES, pageable);
         history.forEach(this::enrichReportDisplayFields);
+        fillLastReviewRound(history.getContent());
         return history;
     }
 
@@ -150,21 +160,51 @@ public class ReviewerService {
     }
 
     /**
-     * 与 CarbonService.verifyReportSignature 同语义：
+     * 批量回填本页的 {@code lastReviewRound}（D-22-11 的「第 N 次审核」列）。
+     *
+     * <p><b>为什么是批量而不是逐行：</b>每页 10 行 × 两个标签页 × 每次翻页。
+     * 逐行查询就是 20 次往返；本方法只发一条 {@code GROUP BY} 聚合。</p>
+     *
+     * <p><b>写的是实体上的 @Transient：</b>{@code ReviewerController} 的两个列表端点
+     * 直接序列化 {@code Page<CarbonReport>} 实体，不是 DTO。详情/审核返回那条路径
+     * 写的是 {@code CarbonReportResponse.lastReviewRound}，由 {@code CarbonService}
+     * 填充——两条通道落点不同、语义相同（见两处的类注释）。</p>
+     *
+     * <p>无历史的报告保持 null（不写 0）：轮次语义是「尚无审核事件」，
+     * 前端按 0 兜底算显示值，那是显示层的事。</p>
+     */
+    private void fillLastReviewRound(List<CarbonReport> reports) {
+        if (reports == null || reports.isEmpty()) {
+            return;
+        }
+        List<Long> ids = reports.stream()
+                .map(CarbonReport::getId)
+                .filter(id -> id != null)
+                .toList();
+        if (ids.isEmpty()) {
+            return;
+        }
+
+        Map<Long, Integer> maxRounds = new HashMap<>();
+        for (Object[] row : reportReviewHistoryRepository.findMaxRoundNoByReportIds(ids)) {
+            if (row == null || row.length < 2 || row[0] == null || row[1] == null) {
+                continue;
+            }
+            // MAX 在 Hibernate 下可能推导成 Long 而非 Integer，统一走 Number。
+            maxRounds.put(((Number) row[0]).longValue(), ((Number) row[1]).intValue());
+        }
+        for (CarbonReport report : reports) {
+            report.setLastReviewRound(maxRounds.get(report.getId()));
+        }
+    }
+
+    /**
+     * 委派 CarbonService.verifyReportSignature：
+     * 保证待审列表验签载荷（signaturePayload）与详情弹窗、审核上链判定逻辑完全一致，
+     * 杜绝「列表传 emissionData 误报验签失败、弹窗却显示验签通过」的割裂（Image 0 缺陷）。
      * 无签名 → null；验签异常/失败 → false；成功 → true
      */
     private Boolean verifySignatureOf(CarbonReport report) {
-        if (report.getSignatureData() == null || report.getSignatureData().isBlank()) {
-            return null;
-        }
-        try {
-            return digitalSignatureService.verifySignature(
-                    report.getSubmitterId(),
-                    report.getEmissionData(),
-                    report.getSignatureData());
-        } catch (Exception e) {
-            log.warn("Signature verification failed for pending report {}: {}", report.getReportNo(), e.getMessage());
-            return Boolean.FALSE;
-        }
+        return carbonService.verifyReportSignature(report);
     }
 }

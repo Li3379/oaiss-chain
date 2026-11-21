@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -52,4 +53,21 @@ public interface ReportReviewHistoryRepository extends JpaRepository<ReportRevie
      * 与「驳回过多少」的独立指标（{@code decision=4}）
      */
     long countByReviewerIdAndDecisionAndDeletedFalse(Long reviewerId, Integer decision);
+
+    /**
+     * 批量取多份报告的最高轮次（列表页分页回填 {@code lastReviewRound}）。
+     *
+     * <p><b>为什么必须批量：</b>列表页每次翻页要对当前页 10 行各取一次轮次；
+     * 逐行调用 {@link #findMaxRoundNoByReportId} 就是 10 次查询 × 两个标签页。
+     * 页大小 10 不是 N+1 的免责理由。</p>
+     *
+     * <p>返回 {@code Object[]}：{@code [0]=reportId(Long), [1]=MAX(round_no)}。
+     * 只为这一处批量消费建投影接口不值当，service 侧一行适配即可。</p>
+     *
+     * <p><b>MAX 的返回类型是 JPA 的已知坑</b>（Hibernate 可能推导成 Long）：本方法用
+     * {@code Object[]} + 调用侧 {@code Number.intValue()} 适配，绕开这个歧义。</p>
+     */
+    @Query("SELECT h.reportId, MAX(h.roundNo) FROM ReportReviewHistory h "
+            + "WHERE h.reportId IN :reportIds AND h.deleted = false GROUP BY h.reportId")
+    List<Object[]> findMaxRoundNoByReportIds(@Param("reportIds") Collection<Long> reportIds);
 }

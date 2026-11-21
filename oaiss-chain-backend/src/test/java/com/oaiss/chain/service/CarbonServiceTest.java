@@ -1509,6 +1509,68 @@ class CarbonServiceTest {
         assertEquals(ReportStatusEnum.SUBMITTED.getCode(), response.getStatus());
     }
 
+    // ==================== 空白审核意见拦截（D-22-09 / REQ-S3-04 / T-22-06）====================
+    //
+    // 三条一起才完整：null 要拒、纯空白要拒、通过也要拒。只测「驳回 + 空串」时，
+    // 一个只按 reviewResult 分支的实现会全绿，而直调 API 仍可用空内容「通过」一份报告。
+
+    @Test
+    @DisplayName("空白审核意见-通过时 reviewComment 为 null → 拒绝且不写库")
+    void testReviewReportRejectsNullCommentOnApprove() {
+        testReport.setStatus(ReportStatusEnum.SUBMITTED.getCode());
+        ReviewRequest reviewRequest = new ReviewRequest(1L, ReportStatusEnum.APPROVED.getCode(), null);
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> carbonService.reviewReport(currentUser, reviewRequest));
+        assertTrue(ex.getMessage().contains("审核意见不能为空"),
+                "必须给出可读原因（前端会原样透出），实际: " + ex.getMessage());
+        verify(carbonReportRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("空白审核意见-驳回时 reviewComment 纯空白 → 拒绝且不写库")
+    void testReviewReportRejectsBlankCommentOnReject() {
+        testReport.setStatus(ReportStatusEnum.SUBMITTED.getCode());
+        ReviewRequest reviewRequest = new ReviewRequest(1L, ReportStatusEnum.REJECTED.getCode(), "   \n\t ");
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+
+        assertThrows(CarbonException.class, () -> carbonService.reviewReport(currentUser, reviewRequest));
+        // 驳回会冲正配额、扣企业信誉分——一旦执行就无法当作没发生
+        verify(carbonReportRepository, never()).save(any());
+        verify(creditScoreService, never()).deductPoints(any(), any(Integer.class), any(String.class), any(), any());
+    }
+
+    @Test
+    @DisplayName("空白审核意见-通过时 reviewComment 空串 → 拒绝（通过/驳回一视同仁）")
+    void testReviewReportRejectsEmptyCommentOnApprove() {
+        testReport.setStatus(ReportStatusEnum.SUBMITTED.getCode());
+        ReviewRequest reviewRequest = new ReviewRequest(1L, ReportStatusEnum.APPROVED.getCode(), "");
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+
+        assertThrows(CarbonException.class, () -> carbonService.reviewReport(currentUser, reviewRequest));
+        verify(carbonReportRepository, never()).save(any());
+        // 拒绝必须发生在验签与上链之前：链上写入不可回滚
+        verify(blockchainService, never()).commitReportSnapshot(any());
+    }
+
+    @Test
+    @DisplayName("空白审核意见-非法决定优先于空意见报错（决定非法不应被「意见为空」掩盖）")
+    void testReviewReportInvalidDecisionReportedBeforeBlankComment() {
+        testReport.setStatus(ReportStatusEnum.SUBMITTED.getCode());
+        ReviewRequest reviewRequest = new ReviewRequest(1L, 99, null);
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+
+        CarbonException ex = assertThrows(CarbonException.class,
+                () -> carbonService.reviewReport(currentUser, reviewRequest));
+        assertFalse(ex.getMessage().contains("审核意见不能为空"),
+                "决定非法应报「决定非法」——顺序反了会让排查方向完全错，实际: " + ex.getMessage());
+    }
+
     @Test
     @DisplayName("reviewReport-UNDER_REVIEW状态可审核并自动上链")
     void testReviewReportSuccessUnderReviewStatus() {

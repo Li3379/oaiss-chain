@@ -143,4 +143,46 @@ public class CarbonReportResponse {
 
     /** 给审核员看的可解释文案；仅 INTENSITY_OUT_OF_RANGE 时非空 */
     private String intensityDetail;
+
+    // ==================== 审核一屏的只读事实（Phase 22 / REQ-S3-01..04）====================
+    //
+    // 数据源分工与 intensity* 同构：只有 getReport（单条详情）与 reviewReport（审核返回）
+    // 会填这一组；列表路径 toResponse 不填（列表页不需要来源声明，每行都解析一遍载荷
+    // 只会拖慢翻页）。
+    //
+    // 原则：「服务端无法证实就不放行」。以下字段全部由服务端从载荷解析后下发，
+    // 前端不得自行解析 emissionData，也不得回退到 systemPresets 里的常量——
+    // 否则审核员看到的是前端的说法，不是数据的说法（D-22-07 / D-22-10）。
+
+    /**
+     * 数据来源声明；未声明为 null。
+     *
+     * <p>判据是 {@code type} 为空即未声明，<b>不是</b> {@code voucherNo} 为空
+     * （D-22-08：已声明但没填凭证号是合法状态，必须与未声明区分开）。</p>
+     */
+    private DataSourceDeclarationDto dataSource;
+
+    /** 后端确认的电网排放因子年度；载荷未带该键时为 null（不得回退到前端常量） */
+    private Integer gridFactorYear;
+
+    /** 因子权威出处字符串；载荷未带该键时为 null */
+    private String gridFactorSource;
+
+    /** 本期净购入电量（MWh）；载荷未带该键时为 null */
+    private BigDecimal purchasedElectricity;
+
+    /** 本期实际应用的电网排放因子；载荷未带该键时为 null */
+    private BigDecimal electricityEmissionFactor;
+
+    /** 该企业上一期非驳回报告的同一组排放项；无上期为 null（不得补 0） */
+    private PriorEmissionDto priorEmission;
+
+    /**
+     * 审核轮次 = {@code MAX(report_review_history.round_no)}；无审核历史为 null。
+     *
+     * <p><b>不得写 0：</b>null 表示「尚无审核事件」，与「第 0 轮」在业务上不是一回事。
+     * 前端按 {@code 0} 兜底计算显示轮次（{@code lastReviewRound + 1}），但那是显示层的
+     * 取法，不是本字段的语义。</p>
+     */
+    private Integer lastReviewRound;
 }
