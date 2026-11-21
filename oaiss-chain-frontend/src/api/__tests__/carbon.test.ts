@@ -78,8 +78,11 @@ describe('carbon api contract', () => {
     requestMocks.getMock.mockResolvedValueOnce(new Blob(['mock-excel']))
     const result = await exportReportExcel(42)
 
+    // suppressErrorMessage: 两数报告的导出拒绝是永久性的（3003），
+    // 提示权收归调用方（CarbonReportDetail），避免拦截器 toast 与组件 toast 并列。
     expect(requestMocks.getMock).toHaveBeenCalledWith('/carbon/reports/42/export/excel', {
       responseType: 'blob',
+      suppressErrorMessage: true,
     })
     expect(result).toBeInstanceOf(Blob)
   })

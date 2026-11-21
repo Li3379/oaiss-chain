@@ -14,6 +14,10 @@ vi.mock('vue-i18n', () => ({
         ? `${key} ${Object.entries(params).map(([k, v]) => `${k}=${String(v)}`).join(' ')}`
         : key
     ),
+    // reasonText 用 te() 判断插值参数是不是「可翻译的键」（WR-01 修复）。
+    // 这里恒返回 true，于是 type 参数会被再 t() 一次——测试里表现为 `type=t(<键>)`，
+    // 足以证明「参数不是裸键直出」，而无需加载真实语言包。
+    te: () => true,
     locale: ref('zh-CN'),
   }),
 }))

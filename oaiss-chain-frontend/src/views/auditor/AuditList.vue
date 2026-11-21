@@ -58,7 +58,7 @@ import AiAssistantFab from '../../components/AiAssistantFab.vue'
 import { useAppStore } from '../../store'
 import { useAiContext } from '../../composables/useAiContext'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const appStore = useAppStore()
 const { setAiContext, clearAiContext } = useAiContext()
 
@@ -432,7 +432,16 @@ const factorNote = computed(() => {
  */
 function reasonText(row: { reason?: { key: string | null; params?: Record<string, string>; literal?: string } } | null | undefined): string {
   const reason = row?.reason
-  if (reason?.key) return t(reason.key, reason.params ?? {})
+  if (reason?.key) {
+    // `params.type` 可能是 i18n **键名**（buildComparisonRows 的 sourceTypeKey 返回值），
+    // 也可能本身就是文案。vue-i18n 的插值参数不会递归翻译，直接塞进去审核员会看到
+    // 「本期依据：twoNumber.sourceTypeMetered」这种裸 key（WR-01）。
+    // 用 te() 判存在再翻：是键就翻译，不是键（未知枚举或已是文案）原样保留。
+    const params = reason.params
+    const type = params?.type
+    const translated = type && te(type) ? { ...params, type: t(type) } : params
+    return t(reason.key, translated ?? {})
+  }
   return reason?.literal ?? '—'
 }
 
