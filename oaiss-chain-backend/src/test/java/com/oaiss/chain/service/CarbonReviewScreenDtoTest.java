@@ -405,4 +405,40 @@ class CarbonReviewScreenDtoTest {
         assertEquals(1, page.getContent().stream()
                 .filter(r -> Objects.isNull(r.getLastReviewRound())).count());
     }
+
+    // ==================== 未申报 ≠ 0（CR-03）====================
+
+    /**
+     * 两数报告的真实形态：载荷里**根本没有** scope2 键（纯自备电厂不购电）。
+     *
+     * <p>入库时 {@code calculateScopeTotal} 对缺键返回 {@code BigDecimal.ZERO}（求和承重），
+     * 所以实体列是 0。DTO 必须把它还原成 {@code null}，否则前端 R5 判据
+     * （{@code num() === null}）永不触发，审核表把「未申报」渲染成「0」——
+     * 正是 UI-SPEC §S1.1 明令禁止的那件事。</p>
+     */
+    @Test
+    @DisplayName("载荷无 scope2 键 → DTO 下发 null（未申报），不是 0")
+    void scope2AbsentInPayload_deliversNullNotZero() {
+        report.setEmissionData("{\"scope1\":2000}");
+        report.setScope2Emission(java.math.BigDecimal.ZERO); // 模拟入库时被求和逻辑写成 0
+
+        CarbonReportResponse response = carbonService.getReport(currentUser, REPORT_ID);
+
+        assertNull(response.getScope2Emission(),
+                "载荷无 scope2 键时 DTO 必须为 null（未申报）；下发 0 会让审核表显示「0」");
+    }
+
+    /** 反向守卫：载荷**显式**写了 scope2=0 是「申报了 0」，不能也被改成 null。 */
+    @Test
+    @DisplayName("载荷显式 scope2=0 → DTO 保留 0（申报了 0 与未申报是两件事）")
+    void scope2ExplicitZero_staysZero() {
+        report.setEmissionData("{\"scope1\":2000,\"scope2\":0}");
+        report.setScope2Emission(java.math.BigDecimal.ZERO);
+
+        CarbonReportResponse response = carbonService.getReport(currentUser, REPORT_ID);
+
+        assertNotNull(response.getScope2Emission(),
+                "显式申报 0 是真实申报值，不得被降级成「未申报」");
+        assertEquals(0, response.getScope2Emission().compareTo(java.math.BigDecimal.ZERO));
+    }
 }

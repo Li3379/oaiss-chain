@@ -351,6 +351,32 @@ class CarbonServiceTest {
     }
 
     @Test
+    @DisplayName("Phase22 驳回不得下发 chainCommitted=false（否则前端渲染成「未能上链、停留在审核通过」）")
+    void testReviewReportRejectLeavesChainCommittedNull() {
+        testReport.setStatus(ReportStatusEnum.SUBMITTED.getCode());
+        ReviewRequest reviewRequest = new ReviewRequest(1L, ReportStatusEnum.REJECTED.getCode(), "活动数据凭证不符");
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+        when(carbonReportRepository.save(any(CarbonReport.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        CarbonReportResponse response = carbonService.reviewReport(currentUser, reviewRequest);
+
+        assertNotNull(response);
+        assertEquals(ReportStatusEnum.REJECTED.getCode(), response.getStatus());
+
+        // 驳回本就不走上链，`chained` 的初始值 false 不是「尝试失败」。
+        // 若把它当上链结果下发，AuditList 的 `chainCommitted === false` 分支会命中，
+        // 把正常驳回渲染成「未能上链、报告停留在『审核通过』，请去上链补救」——
+        // 报告状态与整改指引双错。因此驳回分支必须留 null。
+        assertNull(response.getChainCommitted(),
+                "驳回未尝试上链，chainCommitted 必须是 null 而不是 false");
+        assertNull(response.getChainFailureReason(), "驳回不得附带上链失败原因");
+
+        // 驳回不得触发链上写入
+        verify(blockchainService, never()).commitReportSnapshot(any());
+    }
+
+    @Test
     @DisplayName("方案A容错: 审核通过自动上链返回null时保持APPROVED状态，TxHash为null，可供后续certify补救")
     void testReviewReportAutoChainReturnsNullKeepsApprovedStatus() {
         testReport.setStatus(ReportStatusEnum.SUBMITTED.getCode());
@@ -1541,6 +1567,29 @@ class CarbonServiceTest {
         // 驳回会冲正配额、扣企业信誉分——一旦执行就无法当作没发生
         verify(carbonReportRepository, never()).save(any());
         verify(creditScoreService, never()).deductPoints(any(), any(Integer.class), any(String.class), any(), any());
+    }
+
+    /**
+     * CR-02：全角空格（U+3000）必须同样被拦。
+     *
+     * <p>中文输入法很容易打出全角空格。{@code String.trim()} 只剥掉 {@code <= ' '} 的字符，
+     * **不包含 U+3000**；而前端 JS 的 {@code trim()} 会剥。用 {@code trim()} 就会留下
+     * 「界面拦住了、直调 API 却能塞进一串全角空格」的不对称，而 {@code review_comment}
+     * 是留痕审计的依据。这条用例在 {@code isBlank()} 下通过、在 {@code trim().isEmpty()} 下必红。</p>
+     */
+    @Test
+    @DisplayName("空白审核意见-全角空格 U+3000 → 必须拒绝（trim() 抓不到，isBlank() 才能）")
+    void testReviewReportRejectsIdeographicSpaceComment() {
+        testReport.setStatus(ReportStatusEnum.SUBMITTED.getCode());
+        // 三个全角空格
+        ReviewRequest reviewRequest =
+                new ReviewRequest(1L, ReportStatusEnum.REJECTED.getCode(), "\u3000\u3000\u3000");
+
+        when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
+
+        assertThrows(CarbonException.class, () -> carbonService.reviewReport(currentUser, reviewRequest),
+                "全角空格不是「有理由的审核意见」；放行等于让审计留痕表收到一行视觉空白的记录");
+        verify(carbonReportRepository, never()).save(any());
     }
 
     @Test

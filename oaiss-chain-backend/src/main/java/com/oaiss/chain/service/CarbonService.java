@@ -512,7 +512,12 @@ public class CarbonService {
         // 通过/驳回一视同仁：不按 reviewResult 分支。前端早已两者都必填
         // （AuditList.vue 的 commentRequired），后端只拦驳回就会留下
         // 「直调 API 可通过无理由」的不对称。
-        if (request.getReviewComment() == null || request.getReviewComment().trim().isEmpty()) {
+        //
+        // 用 isBlank() 而不是 trim().isEmpty()：String.trim() 只剥掉 <= ' ' 的字符，
+        // **不包含全角空格 U+3000**，而中文输入法很容易打出它；JS 的 trim() 则会剥。
+        // 用 trim() 就会出现「界面拦住了、直调 API 却能塞进一串全角空格」——
+        // 正是这段代码声称要消除的那种不对称，而 review_comment 是留痕审计的依据。
+        if (request.getReviewComment() == null || request.getReviewComment().isBlank()) {
             throw CarbonException.submitFailed(REVIEW_COMMENT_REQUIRED);
         }
 
@@ -601,8 +606,16 @@ public class CarbonService {
         CarbonReportResponse response = toResponseWithSignature(report, signatureValid);
         // 上链结果显式下发：审核员必须能看见「停在审核通过、尚未上链」，
         // 而不是只看到一句「审核完成」。成功时 reason 为 null（不污染正常响应）。
-        response.setChainCommitted(chained);
-        response.setChainFailureReason(chained ? null : chainFailure[0]);
+        //
+        // 驳回分支**必须留 null，不能下发 false**：驳回本来就不走 autoCommitToChain，
+        // 那里的 `chained` 只是初始值 false，不代表「尝试上链但失败了」。
+        // 若一并下发 false，前端 AuditList 的 `chainCommitted === false` 分支会命中，
+        // 把一次正常的驳回渲染成「未能上链、报告停留在『审核通过』，请去上链补救」——
+        // 状态与指引双错（报告其实是 REJECTED，也没有待补救的链上缺口）。
+        if (approved) {
+            response.setChainCommitted(chained);
+            response.setChainFailureReason(chained ? null : chainFailure[0]);
+        }
         // 审核一屏的只读事实同样下发（来源、因子、上期、轮次）。此时历史行已在本事务内
         // 写入，JPA 的 AUTO flush 会保证下面的 MAX(round_no) 查询读得到它，
         // 因此 lastReviewRound 等于刚写入的轮次。
@@ -2145,11 +2158,46 @@ public class CarbonService {
         //       严格早于目标周期、排除被驳回的报告。
         response.setPriorEmission(findPriorEmission(report));
 
+        // (v) 「未申报」而非 0：把缺失的 scope2 还原成 null 再下发。
+        //
+        //     为什么需要这一步（CR-03）：入库时 calculateScopeTotal 对**缺键**返回
+        //     BigDecimal.ZERO——那是求和承重逻辑（scope1.add(scope2)... 不能加 null），
+        //     所以两数报告（载荷里根本没有 scope2 键）在 carbon_report 里存的是 0。
+        //     DTO 若原样照抄，前端 R5 判据（num() === null 才算未申报）永不触发，
+        //     审核表就会渲染「0」+「本期依据：…」，而 UI-SPEC §S1.1 明令未申报必须
+        //     渲染「未申报」且「绝不渲染成 0」。
+        //
+        //     只改 DTO、不动实体与计算：实体的 0 仍参与 totalEmission 求和与对账，
+        //     对账侧比的是同一份载荷推出来的两侧值，不受影响。
+        //     scope1 不做同样处理——两数载荷必须显式带 scope1（assertScope1Positive），
+        //     缺键在创建期就被拒，不会走到这里。
+        if (!payloadDeclaresScope(report.getEmissionData(), "scope2")) {
+            response.setScope2Emission(null);
+        }
+
         // (iv) 轮次：无历史必须是 null，不是 0。「第 0 轮」不是一个存在的概念，
         //      前端自己按 0 兜底算显示值，那是显示层的取法。
         response.setLastReviewRound(reportReviewHistoryRepository
                 .findMaxRoundNoByReportId(report.getId())
                 .orElse(null));
+    }
+
+    /**
+     * 载荷里是否显式声明了某个 scope 键。
+     *
+     * <p>只用于 DTO 呈现（区分「申报了 0」与「未申报」），不参与任何求和。
+     * 载荷不可解析时返回 {@code true}（保守：不凭空断言「未申报」，保持实体原值）。</p>
+     */
+    private boolean payloadDeclaresScope(String emissionData, String scopeKey) {
+        if (emissionData == null || emissionData.isBlank()) {
+            return false;
+        }
+        try {
+            return objectMapper.readTree(emissionData).has(scopeKey);
+        } catch (Exception e) {
+            log.warn("审核一屏：emissionData 不可解析，按「已声明」保守处理 {}: {}", scopeKey, e.getMessage());
+            return true;
+        }
     }
 
     /**
