@@ -53,6 +53,32 @@ fabric_exec() {
     "$@"
 }
 
+# ── sequence 必须严格递增（2026-11-22 / Phase 22）────────────────────────────
+# 本脚本的 CC_SEQUENCE 默认值是 1，且**不会**自动递增。对已提交过 seq>=1 的网络，
+# 用旧序号重提会被 Fabric 以 "sequence must be strictly increasing" 拒绝——
+# 但脚本后面仍会打印成功横幅，**升级静默不发生**，运维以为改了其实没改。
+# 因此在打包之前先读回已提交值，发现没有递增就直接退出并给出正确命令。
+# 读不到（网络未起 / 首次部署 / CLI 容器不在）时放行：首次部署本就没有已提交值。
+_committed_seq=""
+if _cc_out=$(
+  fabric_exec -e CORE_PEER_LOCALMSPID=Org1MSP -e CORE_PEER_MSPCONFIGPATH="${ORG_ADMIN_MSP}" \
+    -e CORE_PEER_ADDRESS="${PEER_ADDRESS}" -e CORE_PEER_TLS_ENABLED=true \
+    -e CORE_PEER_TLS_ROOTCERT_FILE="${PEER_TLS_CA}" \
+    "${CLI_CONTAINER}" peer lifecycle chaincode querycommitted \
+    --channelID "${CHANNEL_NAME}" --name "${CC_NAME}" 2>/dev/null
+); then
+  # 不用 grep|grep|head 管道：set -e 下 head 提前关闭会让上游 grep 收 SIGPIPE 退出非 0，
+  # 变量被置空，守卫就静默失效（这正是它本该防的「静默不发生」）。
+  _committed_seq=$(printf '%s\n' "${_cc_out}" | sed -n 's/.*Sequence: *\([0-9][0-9]*\).*/\1/p' | sed -n '1p')
+fi
+if [ -n "${_committed_seq}" ] && [ "${CC_SEQUENCE}" -le "${_committed_seq}" ] 2>/dev/null; then
+  echo "ERROR: CC_SEQUENCE=${CC_SEQUENCE} 不大于网络已提交值 ${_committed_seq}。" >&2
+  echo "       Fabric 会以 'sequence must be strictly increasing' 拒绝，且本脚本仍会打印成功横幅。" >&2
+  echo "       正确用法：bash scripts/ops/deploy-chaincode.sh ${CC_VERSION} $((_committed_seq + 1))" >&2
+  exit 3
+fi
+[ -n "${_committed_seq}" ] && echo "已提交 sequence=${_committed_seq} → 本次提交 ${CC_SEQUENCE}（递增检查通过）"
+
 # Step 1: Package chaincode
 echo "1. Packaging chaincode..."
 fabric_exec -e CORE_PEER_LOCALMSPID=Org1MSP \

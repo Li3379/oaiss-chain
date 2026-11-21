@@ -194,18 +194,31 @@ docker compose -f deploy/compose/docker-compose.infra.yml up -d  # 基础设施
 
 # Fabric 单步（--with-fabric 内部调用的就是这两个）
 bash scripts/bootstrap-fabric.sh          # 建通道 + 链码部署（幂等）
-bash scripts/ops/deploy-chaincode.sh 1.2 4  # 手工升级链码：版本标签 + sequence
+bash scripts/ops/deploy-chaincode.sh 1.3 3  # 手工升级链码：版本标签 + sequence（两个参数都必须给）
 
 # 接手验证（第一件事）
 bash ./scripts/stability-baseline.sh
 ```
 
-> **链码版本政策（2026-11-02 起）**：`FABRIC_CHAINCODE_VERSION`（默认 `1.2`）只是
-> 版本**标签**，包内容始终打包自 `oaiss-chain-chaincode/` 挂载源码；**sequence 由
-> `bootstrap-fabric.sh` 依网络已提交值自动 +1**，不要再手工传 sequence（旧脚本默认
-> `1.0/seq1`，对已升到 v1.2/seq3 的网络会被 Fabric 以 *sequence must be strictly
-> increasing* 拒绝，直接杀死 `start-all --with-fabric`）。链码源码变更 → 上调
-> `.env` 中 `FABRIC_CHAINCODE_VERSION` → 重跑 bootstrap 即自动升级。
+> **链码版本政策（2026-11-22 修正）**：`FABRIC_CHAINCODE_VERSION` 只是版本**标签**，
+> 包内容始终打包自 `oaiss-chain-chaincode/` 挂载源码。`scripts/ops/deploy-chaincode.sh`
+> 的第二个位置参数是 **`CC_SEQUENCE`，脚本默认值为 `1`**（`CC_SEQUENCE="${2:-1}"`），
+> **不会**自动递增——`bootstrap-fabric.sh` 中没有任何 sequence 推导逻辑
+> （旧版本文档称其「依网络已提交值自动 +1」，与代码不符，已更正）。
+>
+> **因此升级链码必须显式给两个参数**，且 sequence 必须严格大于网络已提交值：
+>
+> ```bash
+> # 先读回当前已提交值（唯一权威，别信脚本回显）
+> peer lifecycle chaincode querycommitted -C mychannel -n carbon-chaincode
+> # 再按 当前值 + 1 提交
+> bash scripts/ops/deploy-chaincode.sh <新版本标签> <当前 sequence + 1>
+> ```
+>
+> 省略第二个参数会用 `seq=1` 重提，Fabric 以 *sequence must be strictly increasing* 拒绝，
+> **升级静默不发生**（脚本仍打印成功横幅）。当前网络实测值：`Version: 1.3, Sequence: 2`
+> （2026-11-22，Phase 22 覆盖写上线）。
+>
 > 冒烟测试：`bash scripts/ops/test-bootstrap-fabric.sh`（6 例，含版本判定/升级/幂等）。
 
 > ⚠️ **`scripts/api/aop-test.sh` 会执行 `git checkout --` 回退**
