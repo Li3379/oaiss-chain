@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -16,18 +17,29 @@ import (
 //
 // 嵌入 ChaincodeStubInterface（nil）以获得接口完整性：链码只用得到下面显式实现的
 // 那几个方法，其余方法一旦被调用会 panic —— 这比「静默返回零值」更容易暴露问题。
+//
+// txSeq / historyTx 是为「同键二次写入必须产出不同 TxId」这条断言服务的：
+// 恒返回同一个常量 txid 的旧实现会让覆盖写的关键断言**永远为假**，
+// 而那种红看起来像链码缺陷，实际是 mock 缺能力。见 TestCreateCarbonReportV2_OverwriteSucceedsAndPreservesHistory。
 type MockStub struct {
 	shim.ChaincodeStubInterface
 	mock.Mock
 	state     map[string][]byte
 	history   map[string][][]byte
 	composite []string
+	// txSeq 已完成的写入次数；GetTxID 返回 txSeq+1 但**不自增**
+	// （同一次 invoke 内链码先取 txID、再写多次 PutState，自增会让快照里的
+	// TxHash 与 history 里记录的 txid 错位）。
+	txSeq int
+	// historyTx 逐次记录每个 key 每次写入时的 txid，供 mockHistoryIterator 回放。
+	historyTx map[string][]string
 }
 
 func NewMockStub() *MockStub {
 	return &MockStub{
-		state:   make(map[string][]byte),
-		history: make(map[string][][]byte),
+		state:     make(map[string][]byte),
+		history:   make(map[string][][]byte),
+		historyTx: make(map[string][]string),
 	}
 }
 
@@ -41,11 +53,15 @@ func (ms *MockStub) GetState(key string) ([]byte, error) {
 func (ms *MockStub) PutState(key string, value []byte) error {
 	ms.state[key] = value
 	ms.history[key] = append(ms.history[key], value)
+	ms.historyTx[key] = append(ms.historyTx[key], ms.GetTxID())
+	ms.txSeq++
 	return nil
 }
 
 func (ms *MockStub) GetTxID() string {
-	return "tx_mock_12345"
+	// 只读当前序号，不自增：自增会让同一次 invoke 的两次 PutState 拿到不同 txid，
+	// 而真实 Fabric 里一次交易只有一个 txid。
+	return fmt.Sprintf("tx_mock_%d", ms.txSeq+1)
 }
 
 func (ms *MockStub) DelState(key string) error {
@@ -90,7 +106,7 @@ func (ms *MockStub) GetStateByPartialCompositeKey(objectType string, attributes 
 // GetHistoryForKey 返回该键的历史写入序列（用于 QueryReportHistory）。
 func (ms *MockStub) GetHistoryForKey(key string) (shim.HistoryQueryIteratorInterface, error) {
 	values := ms.history[key]
-	return &mockHistoryIterator{values: values}, nil
+	return &mockHistoryIterator{values: values, txIds: ms.historyTx[key]}, nil
 }
 
 // mockStateIterator 是 StateQueryIteratorInterface 的最小实现。
@@ -115,6 +131,7 @@ func (it *mockStateIterator) Close() error { return nil }
 type mockHistoryIterator struct {
 	shim.HistoryQueryIteratorInterface
 	values [][]byte
+	txIds  []string
 	pos    int
 }
 
@@ -122,8 +139,13 @@ func (it *mockHistoryIterator) HasNext() bool { return it.pos < len(it.values) }
 
 func (it *mockHistoryIterator) Next() (*queryresult.KeyModification, error) {
 	value := it.values[it.pos]
+	// 越界回退到 tx_mock_1 仅为防御（手工构造夹具时可能只给 values 不给 txIds）
+	txID := "tx_mock_1"
+	if it.pos < len(it.txIds) {
+		txID = it.txIds[it.pos]
+	}
 	it.pos++
-	return &queryresult.KeyModification{Value: value, TxId: "tx_mock_12345"}, nil
+	return &queryresult.KeyModification{Value: value, TxId: txID}, nil
 }
 
 func (it *mockHistoryIterator) Close() error { return nil }
@@ -366,18 +388,59 @@ func TestCreateCarbonReportV2_IsCallable(t *testing.T) {
 	assert.Equal(t, "1234.5678", decoded.TotalEmission)
 }
 
-// TestCreateCarbonReportV2_RejectsDuplicate 同一 reportID 二次写入必须报错。
-func TestCreateCarbonReportV2_RejectsDuplicate(t *testing.T) {
+// TestCreateCarbonReportV2_OverwriteSucceedsAndPreservesHistory 同一 reportID 二次写入必须成功且历史保留。
+//
+// 棘轮记录（D-22-06，三行逐字保留）：
+//   原判据：同一 reportID 二次 CreateCarbonReportV2 必须返回 error，且 GetState 不变。
+//   新判据：同一 reportID 二次调用必须成功（返回新 txID），GetState 内容为新版本，
+//           且 GetHistoryForKey 返回 2 个版本、TxId 互不相同。
+//   为何更强：原判据只能证明「拒绝生效」；新判据同时证明「覆盖生效」+「历史未被抹除」。
+//           覆盖写最危险的失败模式是「覆盖成功但历史被清空」，原判据对此零覆盖。
+//
+// 背景（死锁的根因）：审核通过即自动上链，而认证驳回只清 DB 侧 blockchainTxHash，
+// 链上键仍在。旧链码「已存在即拒绝」会让被驳回的报告重提后永久无法上链，
+// 且人工补救走同一个函数、同样被拒——没有出口。
+//
+// 序号推演（mock 逐次产出不同 txid 后的实测值，断言写「不相等」而不写死具体值）：
+// 第一次 invoke：GetTxID → tx_mock_1，PutState(reportID) 记 1，PutState(复合索引键) 记 2；
+// 第二次 invoke：GetTxID → tx_mock_3，PutState(reportID) 记 3。
+// 因此 history["42"] 的 txIds 是 [tx_mock_1, tx_mock_3]，互不相同。
+func TestCreateCarbonReportV2_OverwriteSucceedsAndPreservesHistory(t *testing.T) {
 	cc := &CarbonChaincode{}
 	ctx := newContractContext()
 
-	_, err := cc.CreateCarbonReportV2(ctx, "42", "CR-1", "7", "2026-Q2",
+	first, err := cc.CreateCarbonReportV2(ctx, "42", "CR-1", "7", "2026-Q2",
 		"100", "100", "0", "0", "0", "0", "0", "sig", "{}")
-	assert.NoError(t, err)
+	assert.NoError(t, err, "首次写入必须成功")
+	assert.NotNil(t, first)
 
-	_, err = cc.CreateCarbonReportV2(ctx, "42", "CR-1", "7", "2026-Q2",
-		"100", "100", "0", "0", "0", "0", "0", "sig", "{}")
-	assert.Error(t, err, "账本不可重复写入同一 key")
+	second, err := cc.CreateCarbonReportV2(ctx, "42", "CR-1", "7", "2026-Q2",
+		"200", "200", "0", "0", "0", "0", "0", "sig2", "{}")
+	assert.NoError(t, err, "覆盖写：同一 reportID 二次写入必须成功，不得返回 already exists")
+	assert.NotNil(t, second)
+	assert.NotEqual(t, first.TxHash, second.TxHash, "二次写入必须携带新的 TxId")
+	assert.NotEmpty(t, second.TxHash)
+
+	// GetState 内容是新版本（不是第一次的快照）
+	stored, err := ctx.GetStub().GetState("42")
+	assert.NoError(t, err)
+	assert.NotNil(t, stored)
+	var current CarbonReportSnapshot
+	assert.NoError(t, json.Unmarshal(stored, &current))
+	assert.Equal(t, "200", current.TotalEmission, "GetState 必须返回第二次写入的内容")
+	assert.Equal(t, "sig2", current.Signature)
+	assert.Equal(t, second.TxHash, current.TxHash)
+
+	// 历史保留：恰 2 个版本，TxId 互不相同，内容分别为第一/第二次的快照
+	history, err := cc.QueryReportHistory(ctx, "42")
+	assert.NoError(t, err)
+	assert.Len(t, history, 2, "覆盖写不得抹除历史，GetHistoryForKey 必须返回两个版本")
+	if len(history) == 2 {
+		assert.NotEqual(t, history[0].TxHash, history[1].TxHash,
+			"两个版本必须各有独立的 TxId（这是 mock 逐次产出 txid 的用途）")
+		assert.Equal(t, "100", history[0].TotalEmission, "首个版本是第一写入的快照")
+		assert.Equal(t, "200", history[1].TotalEmission, "第二个版本是覆盖写入的快照")
+	}
 }
 
 // TestCreateTradeRecord_IsCallable 直接调用交易存证函数。

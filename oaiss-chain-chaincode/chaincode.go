@@ -103,6 +103,20 @@ type CarbonReportSnapshot struct {
 //
 // 与 v1 CreateCarbonReport 并存，不破坏已有调用方与历史链上记录。
 // 新记录带 schemaVersion="v2"，查询时可与新老记录区分。
+//
+// <b>本函数是覆盖写（D-22-04）。</b>幂等键 = reportID，`PutState` 语义不变：
+// 同一 reportID 的第二次调用会成功并产生新版本，而不是返回
+// `report %s already exists`。原因：审核通过即自动上链，而认证驳回
+// （`CarbonService.certifyReport`）只清 DB 侧 blockchainTxHash / onChainAt，
+// 链上键仍在；若链码继续「已存在即拒绝」，被驳回的报告重提后永远无法上链，
+// 且不可自愈（人工 certify 走同一个函数，同样被拒）。
+//
+// 历史版本由账本键历史保留（`GetHistoryForKey` / `QueryReportHistory` 可读全部版本），
+// 因此覆盖写不丢信息。**调用方不得据「键已存在」做业务判断**——链码是无状态的，
+// 拿不到 DB 的 status，任何「仅可重提态才覆盖」的实现都会把链码变成业务状态机。
+//
+// v1 `CreateCarbonReport` 保持「已存在即拒绝」不改：它带 @Deprecated 且生产零调用方
+// （`commitReportToChain` 仅有实现与其自身单测引用），改它只会扩大回归面。
 func (cc *CarbonChaincode) CreateCarbonReportV2(
 	ctx contractapi.TransactionContextInterface,
 	reportID string,
@@ -119,14 +133,6 @@ func (cc *CarbonChaincode) CreateCarbonReportV2(
 	signature string,
 	reportData string,
 ) (*CarbonReportSnapshot, error) {
-	existing, err := ctx.GetStub().GetState(reportID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read state: %w", err)
-	}
-	if existing != nil {
-		return nil, fmt.Errorf("report %s already exists", reportID)
-	}
-
 	txID := ctx.GetStub().GetTxID()
 	now := time.Now().Format(time.RFC3339)
 

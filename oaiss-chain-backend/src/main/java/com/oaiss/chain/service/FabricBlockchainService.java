@@ -215,8 +215,19 @@ public class FabricBlockchainService implements BlockchainServicePort {
                     "链上历史无法解析: " + e.getMessage());
         }
 
-        // 链上无该 key 时链码返回空数组；最新一版在末尾（GetHistoryForKey 按时间正序）。
-        return versions.isEmpty() ? null : versions.get(versions.size() - 1).toString();
+        // 链上无该 key 时链码返回空数组。
+        //
+        // ⚠ 历史顺序是**最新在前**（实测，2026-11-21 Phase 22）：
+        // 对同一 key 依次写入 1、2、3 后，QueryReportHistory 返回顺序为 3、2、1。
+        // Fabric 的 GetHistoryForKey 逆序迭代 historyLeveldb（按 blockNum+txNum 复合键
+        // 反向遍历），因此数组首元素才是最新一版。
+        //
+        // 旧实现取 versions.get(size-1)（末元素），注释写的是「最新一版在末尾」。
+        // 那个假设在 reject-on-exists 时代从未被暴露——每个 key 只有一个版本，
+        // 取首取末都一样。覆盖写（D-22-04）之后同一 key 会累积多个版本，该假设
+        // 立刻变成「详情页/对账读到的是最老那一版」：报告明明被重提过，读回的却是
+        // 首审前后那份快照，而且不报任何错。
+        return versions.isEmpty() ? null : versions.get(0).toString();
     }
 
     @Override

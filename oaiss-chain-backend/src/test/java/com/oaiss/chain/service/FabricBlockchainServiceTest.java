@@ -1396,17 +1396,30 @@ class FabricBlockchainServiceTest {
         assertTrue(String.valueOf(record.get("previousHash")).startsWith("0x"));
     }
 
+    // 棘轮记录（D-22-04 覆盖写的连带修正，2026-11-21）：
+    //   原判据：`QueryReportHistory` 返回的数组**末元素**是最新一版，取 get(size-1)。
+    //   新判据：数组**首元素**是最新一版，取 get(0)。
+    //   为何更强：原判据的夹具把版本按「旧→新」排列，于是「取末尾」与「取最新」在
+    //            夹具上恰好一致——测试通过并不能证明假设成立，它只是复述了实现。
+    //            新夹具按 Fabric 真实返回顺序（新→旧，实测 3、2、1）排列，因此
+    //            「取首」与「取末」会给出**不同**答案，断言才有鉴别力；并且额外
+    //            断言返回值不是最老那一版，覆盖写后「读回最老快照」这个真实缺陷
+    //            会被当场判红。
     @Test
     void queryReportSnapshot_shouldReturnLatestVersionFromChaincodeHistory() throws Exception {
+        // Fabric GetHistoryForKey 逆序迭代：同一 key 依次写 100、200 后返回 200 在前。
         when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("42")))
-                .thenReturn(("[{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"100\"},"
-                        + "{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"200\"}]")
+                .thenReturn(("[{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"200\"},"
+                        + "{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"100\"}]")
                         .getBytes(StandardCharsets.UTF_8));
 
         String snapshot = service.queryReportSnapshot(42L);
 
         assertNotNull(snapshot);
-        assertTrue(snapshot.contains("\"totalEmission\":\"200\""), "必须返回最新一版快照");
+        assertTrue(snapshot.contains("\"totalEmission\":\"200\""),
+                "必须返回最新一版快照（数组首元素；覆盖写后末元素是最老那一版）");
+        assertFalse(snapshot.contains("\"totalEmission\":\"100\""),
+                "不得返回最老一版——这正是覆盖写上线后详情页/对账会读错的形态");
     }
 
     @Test
