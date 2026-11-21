@@ -108,6 +108,18 @@ class CarbonServiceTest {
     private com.oaiss.chain.repository.ReportChainRecordRepository reportChainRecordRepository;
 
     /**
+     * 审核事件表依赖（Phase 22 / REQ-S6-03）。
+     *
+     * <p><b>不能漏这个 mock：</b>{@code @InjectMocks} 少一个依赖就是 null，
+     * {@code reviewReport} 写历史时会 NPE。那个 NPE 会被调用方当成「审核失败」，
+     * 但根因是测试装配缺失，与被测逻辑无关。
+     * 默认返回 {@code Optional.empty()}（= 尚无历史，round_no 从 1 开始），
+     * 与真实库上的首次审核一致。</p>
+     */
+    @Mock
+    private com.oaiss.chain.repository.ReportReviewHistoryRepository reportReviewHistoryRepository;
+
+    /**
      * 量级校验依赖的换算服务。
      *
      * <p><b>不能留空 mock：</b>{@code kjPerKgToGjPerT} 返回 null 会让量级判定静默放行
@@ -301,6 +313,12 @@ class CarbonServiceTest {
         verify(blockchainService, times(1)).commitReportSnapshot(any());
         verify(creditScoreService, times(1)).addBonusPoints(eq(1L), eq(5), any(), eq(1L));
         verify(carbonReportRepository, times(1)).save(any(CarbonReport.class));
+
+        // Phase 22：上链成功必须显式告诉审核员「已上链」，且不得带上失败原因。
+        // 加这两条断言的理由：`chainCommitted` 若恒为 null 或恒为 false，
+        // 前端会把每次成功审核都渲染成「尚未上链」，而既有断言全绿。
+        assertEquals(Boolean.TRUE, response.getChainCommitted());
+        assertNull(response.getChainFailureReason(), "成功时不得有失败原因");
     }
 
     @Test
@@ -322,6 +340,14 @@ class CarbonServiceTest {
         assertNull(testReport.getBlockchainTxHash());
         verify(blockchainService, times(1)).commitReportSnapshot(any());
         verify(carbonReportRepository, times(1)).save(any(CarbonReport.class));
+
+        // Phase 22（ROADMAP scope note「autoCommitToChain 不再把上链异常吞成 chained=false」）：
+        // 失败必须**可见**。旧实现只写一行后端日志，审核员在界面上只看到「审核完成」，
+        // 完全不知道这份报告停在 APPROVED 而未上链。
+        assertEquals(Boolean.FALSE, response.getChainCommitted());
+        assertNotNull(response.getChainFailureReason(), "上链失败必须带可读原因");
+        assertTrue(response.getChainFailureReason().contains("Fabric network timeout"),
+                "原因里必须包含原始异常的可读片段，实际: " + response.getChainFailureReason());
     }
 
     @Test

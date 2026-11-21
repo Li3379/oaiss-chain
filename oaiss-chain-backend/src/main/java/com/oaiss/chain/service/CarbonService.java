@@ -13,6 +13,7 @@ import com.oaiss.chain.dto.PriorPeriodParamsResponse;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.ReportChainRecord;
+import com.oaiss.chain.entity.ReportReviewHistory;
 import com.oaiss.chain.excel.MagnitudeValidator;
 import com.oaiss.chain.excel.TemplateType;
 import com.oaiss.chain.entity.User;
@@ -26,6 +27,7 @@ import com.oaiss.chain.exception.CarbonException;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.ReportChainRecordRepository;
+import com.oaiss.chain.repository.ReportReviewHistoryRepository;
 import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.util.CommonUtils;
@@ -90,6 +92,15 @@ public class CarbonService {
      * 编译失败一次，逼着每一处构造同步——比运行时 NPE 更早暴露。
      */
     private final ReportChainRecordRepository reportChainRecordRepository;
+
+    /**
+     * 审核事件表（{@code report_review_history}）的唯一生产写入口。
+     *
+     * <p>与 {@link #reportChainRecordRepository} 同理，放在构造参数**末尾**：
+     * 既有测试的 {@code new CarbonService(...)} 会全部编译失败一次，逼着逐处同步。
+     * 这是 Phase 22 的第二个"末尾参数"，不是漏改的信号。</p>
+     */
+    private final ReportReviewHistoryRepository reportReviewHistoryRepository;
 
     /**
      * 配额发放总开关。
@@ -487,6 +498,19 @@ public class CarbonService {
         report.setReviewComment(CommonUtils.sanitizeHtml(CommonUtils.sanitizeInput(request.getReviewComment())));
         report.setReviewedAt(LocalDateTime.now());
 
+        // 决定只可能是 3（通过）或 4（驳回）——isReviewerDecision 已保证。
+        //
+        // 注意 decision 取自**审核员的决定**，而不是下面写入后的 report.getStatus()：
+        // 通过分支里 status 可能是 3（上链失败停在 APPROVED）或 5（上链成功），
+        // 两者都是「通过」。若直取 status，同一次通过事件会因链端抖动落成 5，
+        // 与「事件只有 3/4」的语义脱钩，按 decision 聚合就会漏掉这些行。
+        boolean approved = Objects.equals(request.getReviewResult(), ReportStatusEnum.APPROVED.getCode());
+
+        // 上链结果与失败原因（ROADMAP scope note「不再吞成 chained=false」）。
+        // 用长度 1 的局部数组做出参，不用实例字段——CarbonService 是单例。
+        boolean chained = false;
+        String[] chainFailure = new String[1];
+
         if (Objects.equals(request.getReviewResult(), ReportStatusEnum.REJECTED.getCode())) {
             report.setStatus(ReportStatusEnum.REJECTED.getCode());
             // 原生需求 03-项目详细方案 D3.2 规定：审核不通过退回，系统自动扣除该企业一定信誉分
@@ -506,7 +530,7 @@ public class CarbonService {
             // 方案 A（依据 docs/raw 原始需求）：「当数据审核员点击提交碳排放报告后，
             // 系统后台自动将该报告进行上链」——审核通过即自动上链，无第二道人工核准。
             report.setStatus(ReportStatusEnum.APPROVED.getCode());
-            boolean chained = autoCommitToChain(report, currentUser.getUserId());
+            chained = autoCommitToChain(report, currentUser.getUserId(), chainFailure);
             if (chained) {
                 report.setStatus(ReportStatusEnum.ON_CHAIN.getCode());
                 // ===== 配额发放（上链成功后）=====
@@ -518,11 +542,55 @@ public class CarbonService {
             }
         }
 
+        // ===== 审核事件落库（REQ-S6-03 / D-22-01）=====
+        //
+        // 位置约束：必须在两个决策分支**全部执行完**、且在本方法唯一的
+        // carbonReportRepository.save(report) **之前**。理由：
+        //   · 历史行与报告行在同一 @Transactional 与同一把 report:review:* 分布式锁内，
+        //     (report_id, round_no) 唯一键兜住任何并发漏网；
+        //   · 若放在 save 之后，一旦 save 成功而历史写入失败（或被截断），
+        //     「报告已改状态但没有事件」会变成一个无人可查的窗口——
+        //     通过率与轮次都少一次，而报告状态看起来完全正常。
+        recordReviewEvent(report, approved);
+
         report = carbonReportRepository.save(report);
         log.info("Carbon report reviewed: {} -> status={}, signatureValid={}, autoChained={}",
-                report.getReportNo(), report.getStatus(), signatureValid,
-                Objects.equals(report.getStatus(), ReportStatusEnum.ON_CHAIN.getCode()));
-        return toResponseWithSignature(report, signatureValid);
+                report.getReportNo(), report.getStatus(), signatureValid, chained);
+
+        CarbonReportResponse response = toResponseWithSignature(report, signatureValid);
+        // 上链结果显式下发：审核员必须能看见「停在审核通过、尚未上链」，
+        // 而不是只看到一句「审核完成」。成功时 reason 为 null（不污染正常响应）。
+        response.setChainCommitted(chained);
+        response.setChainFailureReason(chained ? null : chainFailure[0]);
+        return response;
+    }
+
+    /**
+     * 写一条审核事件（一事件一行，轮次写入时落列）。
+     *
+     * <p><b>轮次来自 {@code MAX(round_no) + 1}，不是「一次审核必为 1」。</b>
+     * 被驳回后重提再通过会产生 round_no=2；详情页的「第 N 次审核」与
+     * 通过率的按事件聚合都读这个数。</p>
+     *
+     * <p><b>为什么只在 reviewReport 调用：</b>{@code certifyReport} 的追偿驳回路径
+     * 不写历史。追偿是「审核之后的资产纠偏」，不是送审轮次事件；写进去会让
+     * {@code round_no} 与「送审序」脱钩（D-22-11 的「第 N 次审核」显示公式依赖
+     * 「轮次 = 送审序」）。驳回后重提的轮次应由企业重新送审、审核员再次审核产生。</p>
+     */
+    private void recordReviewEvent(CarbonReport report, boolean approved) {
+        int nextRound = reportReviewHistoryRepository
+                .findMaxRoundNoByReportId(report.getId())
+                .orElse(0) + 1;
+        ReportReviewHistory event = ReportReviewHistory.builder()
+                .reportId(report.getId())
+                .roundNo(nextRound)
+                .reviewerId(report.getReviewerId())
+                .decision(approved ? ReportStatusEnum.APPROVED.getCode()
+                        : ReportStatusEnum.REJECTED.getCode())
+                .reviewComment(report.getReviewComment())
+                .reviewedAt(report.getReviewedAt())
+                .build();
+        reportReviewHistoryRepository.save(event);
     }
 
     /**
@@ -644,9 +712,16 @@ public class CarbonService {
      * 否则审核员工作会因链端抖动而丢失。失败时保持 APPROVED，
      * 由 {@code /carbon/certify} 幂等补救入口重试。
      *
+     * <p><b>失败原因必须回传（ROADMAP scope note「不再把上链异常吞成 chained=false」）：</b>
+     * 旧实现只写一行 {@code log.error} 然后 {@code return false}，审核员在界面上
+     * 只会看到「审核完成」，根本不知道这份报告停在 APPROVED 而未上链。
+     * 现在通过 {@code chainFailure[0]} 把原因带回响应——用数组/局部变量回传而不是
+     * 实例字段：{@code CarbonService} 是单例，任何实例级可变状态在并发审核下都会串号。</p>
+     *
+     * @param chainFailure 长度 1 的出参；失败时写入可读原因，成功时保持为 {@code null}
      * @return true 表示已成功上链并写入 TxHash
      */
-    private boolean autoCommitToChain(CarbonReport report, Long operatorUserId) {
+    private boolean autoCommitToChain(CarbonReport report, Long operatorUserId, String[] chainFailure) {
         try {
             applyApprovedReportSideEffects(report, operatorUserId);
             return report.getBlockchainTxHash() != null;
@@ -664,8 +739,30 @@ public class CarbonService {
             clearChainRecordQuietly(report.getId());
             report.setBlockchainTxHash(null);
             report.setOnChainAt(null);
+            if (chainFailure != null && chainFailure.length > 0) {
+                chainFailure[0] = describeChainFailure(e);
+            }
             return false;
         }
+    }
+
+    /**
+     * 把上链异常整理成审核员能照做的提示。
+     *
+     * <p>只取 {@code getMessage()} 的**首行**并截断：Fabric 的异常消息常带整段
+     * endorsement 详情与栈帧引用，原样塞进响应既超长又会泄露内部拓扑。
+     * 首行足以区分「链被拒（already exists）」与「副作用抛异常」这两类根因。</p>
+     */
+    private static String describeChainFailure(Exception e) {
+        String raw = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        int nl = raw.indexOf('\n');
+        String firstLine = (nl > 0 ? raw.substring(0, nl) : raw).trim();
+        String sanitized = CommonUtils.sanitizeHtml(CommonUtils.sanitizeInput(firstLine));
+        if (sanitized.isEmpty()) {
+            sanitized = e.getClass().getSimpleName();
+        }
+        String prefix = "报告已审核通过，但上链未成功，尚未形成链上存证；可稍后在「上链补救」重试。原因：";
+        return sanitized.length() > 200 ? prefix + sanitized.substring(0, 200) + "…" : prefix + sanitized;
     }
 
     /**
@@ -792,7 +889,7 @@ public class CarbonService {
         }
     }
 
-    private Boolean verifyReportSignature(CarbonReport report) {
+    public Boolean verifyReportSignature(CarbonReport report) {
         if (report.getSignatureData() == null || report.getSignatureData().isBlank()) {
             return null; // 无签名（存量/无钥放行）
         }
@@ -1180,6 +1277,13 @@ public class CarbonService {
                 issueCoinQuietly(report, currentUser.getUserId());
             }
         } else {
+            // 注意：本分支**刻意不写 report_review_history**（D-22-01 / D-22-11）。
+            //
+            // 追偿驳回是「审核之后的资产纠偏」（报告已经过审、已上链，此处只是撤回
+            // 其合规效力），不是一次送审轮次事件。写进去会让 round_no 与「送审序」
+            // 脱钩：详情页的「第 N 次审核」按 round_no 显示，而这份报告实际只被
+            // 送审过 N-1 次，审核员会以为有一轮记录缺失。
+            // 驳回后重新送审的轮次，应由企业重新 submit、审核员再次 review 产生。
             if (request.getReviewComment() != null && !request.getReviewComment().isBlank()) {
                 String sanitizedComment = CommonUtils.sanitizeHtml(CommonUtils.sanitizeInput(request.getReviewComment()));
                 report.setReviewComment(mergeCertificationComment(report.getReviewComment(), sanitizedComment));

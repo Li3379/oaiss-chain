@@ -47,6 +47,28 @@ public class CarbonReportResponse {
     private LocalDateTime onChainAt;
 
     /**
+     * 本次审核是否已成功上链（Phase 22 / D-22-04 的连带要求）。
+     *
+     * <p><b>只在「审核」响应里被赋值</b>，其它读取路径保持 null——它回答的是
+     * 「刚才这次操作的结果」，不是报告的一个持久属性（持久属性看
+     * {@link #blockchainTxHash} 与 {@link #status}）。</p>
+     *
+     * <p>为什么需要它：上链失败时 {@code autoCommitToChain} 会把报告留在
+     * APPROVED 并清空哈希，但旧实现只写一条后端日志，审核员在界面上只看到
+     * 「审核完成」，无法知道这份报告尚未形成链上存证。</p>
+     */
+    private Boolean chainCommitted;
+
+    /**
+     * 上链失败的可读原因；{@link #chainCommitted} 为 true 时为 null。
+     *
+     * <p>文案已在服务端组装成「报告已审核通过，但上链未成功……原因：X」，
+     * 前端直接展示即可，不需要再拼。截断与脱敏都在服务端完成
+     * （Fabric 异常常带整段 endorsement 详情）。</p>
+     */
+    private String chainFailureReason;
+
+    /**
      * 链上存证标记：NULL-正常，HISTORICAL_MOCK-历史 Mock 假哈希（链上不存在，已确认）
      *
      * <p>必须透出给前端：否则企业会看到「已上链」却不知道这条存证在链上并不存在。</p>

@@ -8,6 +8,7 @@ import com.oaiss.chain.enums.ReportStatusEnum;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.ReportChainRecordRepository;
+import com.oaiss.chain.repository.ReportReviewHistoryRepository;
 import com.oaiss.chain.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -55,6 +56,7 @@ class CarbonChainDoubleWriteTest {
     private EmissionRatingService emissionRatingService;
     private BlockchainServicePort blockchainService;
     private ReportChainRecordRepository reportChainRecordRepository;
+    private ReportReviewHistoryRepository reportReviewHistoryRepository;
     private CarbonService carbonService;
 
     private CarbonReport report;
@@ -67,6 +69,7 @@ class CarbonChainDoubleWriteTest {
         emissionRatingService = mock(EmissionRatingService.class);
         blockchainService = mock(BlockchainServicePort.class);
         reportChainRecordRepository = mock(ReportChainRecordRepository.class);
+        reportReviewHistoryRepository = mock(ReportReviewHistoryRepository.class);
 
         carbonService = new CarbonService(
                 reportRepository,
@@ -82,7 +85,8 @@ class CarbonChainDoubleWriteTest {
                 mock(com.oaiss.chain.repository.IndustryBenchmarkRepository.class),
                 new UnitConversionService(),
                 mock(CarbonCoinService.class),
-                reportChainRecordRepository);
+                reportChainRecordRepository,
+                reportReviewHistoryRepository);
 
         report = CarbonReport.builder()
                 .reportNo("CR20260101001")
@@ -111,7 +115,11 @@ class CarbonChainDoubleWriteTest {
 
     /** 同上，返回 boolean 便于断言失败分支 */
     private boolean invokeAutoCommit() {
-        Boolean result = ReflectionTestUtils.invokeMethod(carbonService, "autoCommitToChain", report, 7L);
+        // Phase 22 起 autoCommitToChain 多了一个 String[] 出参（回传上链失败原因，
+        // 供审核响应带出可操作提示）。反射调用必须同步这个签名，否则报
+        // "Method not found"——那是签名漂移，不是双写逻辑的问题。
+        Boolean result = ReflectionTestUtils.invokeMethod(
+                carbonService, "autoCommitToChain", report, 7L, new String[1]);
         return Boolean.TRUE.equals(result);
     }
 

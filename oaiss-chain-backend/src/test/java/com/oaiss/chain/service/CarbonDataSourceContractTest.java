@@ -103,7 +103,8 @@ class CarbonDataSourceContractTest {
                 mock(com.oaiss.chain.repository.IndustryBenchmarkRepository.class),
                 new UnitConversionService(),
                 mock(CarbonCoinService.class),
-                mock(com.oaiss.chain.repository.ReportChainRecordRepository.class));
+                mock(com.oaiss.chain.repository.ReportChainRecordRepository.class),
+                mock(com.oaiss.chain.repository.ReportReviewHistoryRepository.class));
     }
 
     private CarbonReportRequest request(String emissionData) {

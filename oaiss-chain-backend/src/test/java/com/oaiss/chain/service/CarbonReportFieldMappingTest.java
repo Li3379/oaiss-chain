@@ -73,7 +73,8 @@ class CarbonReportFieldMappingTest {
                 mock(com.oaiss.chain.repository.IndustryBenchmarkRepository.class),
                 new UnitConversionService(),
                 org.mockito.Mockito.mock(CarbonCoinService.class),
-                org.mockito.Mockito.mock(com.oaiss.chain.repository.ReportChainRecordRepository.class));
+                org.mockito.Mockito.mock(com.oaiss.chain.repository.ReportChainRecordRepository.class),
+                org.mockito.Mockito.mock(com.oaiss.chain.repository.ReportReviewHistoryRepository.class));
     }
 
     /** 与前端 CarbonUpload 提交的最小合法载荷一致（scope1 为正标量，其余可缺省） */

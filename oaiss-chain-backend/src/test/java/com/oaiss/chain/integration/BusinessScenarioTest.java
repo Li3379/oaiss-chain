@@ -39,6 +39,8 @@ class BusinessScenarioTest extends H2IntegrationTest {
     @Autowired private PasswordEncoder passwordEncoder;
 
     @Autowired private CarbonService carbonService;
+    /** Phase 22：审核事件表，用于断言「驳回留了一行、轮次为 1」 */
+    @Autowired private com.oaiss.chain.repository.ReportReviewHistoryRepository reportReviewHistoryRepository;
     @Autowired private TradeService tradeService;
     @Autowired private CarbonCoinService carbonCoinService;
     @Autowired private CreditScoreService creditScoreService;
@@ -225,6 +227,11 @@ class BusinessScenarioTest extends H2IntegrationTest {
                     .build();
 
             CarbonReportResponse draft = carbonService.createReport(enterpriseDetails, createRequest);
+            // REQ-S4-03：重提不换编号。先把编号钉住，后面两处各断言一次——
+            // 这是最容易被「重提顺手换个编号」的重构悄悄破坏的点。
+            String reportNoAtDraft = draft.getReportNo();
+            assertNotNull(reportNoAtDraft, "建报告必须产出 reportNo");
+
             carbonService.submitReport(enterpriseDetails, draft.getId());
 
             JwtUserDetails reviewerDetails = createJwtDetails(reviewerUser, "REVIEWER");
@@ -236,9 +243,19 @@ class BusinessScenarioTest extends H2IntegrationTest {
 
             CarbonReportResponse rejected = carbonService.reviewReport(reviewerDetails, rejectRequest);
             assertEquals(ReportStatusEnum.REJECTED.getCode(), rejected.getStatus());
+            assertEquals(reportNoAtDraft, rejected.getReportNo(), "驳回不得改变报告编号");
+
+            // Phase 22 / REQ-S6-03：驳回必须留一行审核事件，且轮次为 1。
+            // 断言「行数与轮次」而不是「save 被调用过」——后者在「写了两行」时同样绿。
+            var historyAfterReject =
+                    reportReviewHistoryRepository.findByReportIdAndDeletedFalseOrderByRoundNoAsc(draft.getId());
+            assertEquals(1, historyAfterReject.size(), "一次驳回必须恰好留一行审核事件");
+            assertEquals(1, historyAfterReject.get(0).getRoundNo(), "首次审核轮次必须是 1");
+            assertEquals(ReportStatusEnum.REJECTED.getCode(), historyAfterReject.get(0).getDecision());
 
             CarbonReportResponse resubmitted = carbonService.submitReport(enterpriseDetails, draft.getId());
             assertEquals(ReportStatusEnum.SUBMITTED.getCode(), resubmitted.getStatus());
+            assertEquals(reportNoAtDraft, resubmitted.getReportNo(), "重提不得改变报告编号（REQ-S4-03）");
         }
 
         @Test

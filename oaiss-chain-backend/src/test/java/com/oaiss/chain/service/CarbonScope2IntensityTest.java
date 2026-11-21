@@ -95,7 +95,8 @@ class CarbonScope2IntensityTest {
                 industryBenchmarkRepository,
                 new UnitConversionService(),
                 mock(CarbonCoinService.class),
-                mock(com.oaiss.chain.repository.ReportChainRecordRepository.class));
+                mock(com.oaiss.chain.repository.ReportChainRecordRepository.class),
+                mock(com.oaiss.chain.repository.ReportReviewHistoryRepository.class));
     }
 
     /** 2026 年度 I 类机组基准值夹具，照抄 {@code CarbonServiceTest.benchmark(...)}。 */
