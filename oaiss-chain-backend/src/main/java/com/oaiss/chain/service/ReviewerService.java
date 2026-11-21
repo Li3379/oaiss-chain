@@ -106,11 +106,27 @@ public class ReviewerService {
     /**
      * 获取审核统计数据
      *
-     * <p>口径约定：总审核数/通过数/驳回数均按「该审核员实际审结且未删除的报告」统计，
-     * 与「审核历史」列表同源，保证 通过数+驳回数=总审核数 恒成立；
-     * 通过率由前端用 passed/completed 计算，分子分母同口径。
-     * 不再使用 Reviewer.completedReviews 累加计数器——该计数器含历史已删除报告的审核，
-     * 会随测试数据清理而漂移，曾出现 156(生涯) vs 17(实存) 的口径错位。</p>
+     * <p><b>三张卡量纲不同，这是 D-22-03 之后的正确形态（REQ-S6-03）：</b></p>
+     * <ul>
+     *   <li>{@code completedReviews} = {@code report_review_history} 里该审核员的<b>审核事件数</b>
+     *       （一次通过或一次驳回各记一条）。驳回后重提再通过记 2 次，因此它**不再**等于
+     *       {@code passedCount + rejectedCount}。</li>
+     *   <li>{@code passedCount} / {@code rejectedCount} = <b>当前处于该终态的报告数</b>，
+     *       与「审核历史」列表同源。保持报告口径：一份报告被驳回后通过时，
+     *       它只算一份通过的报告，不会因为两次事件而被数两遍。</li>
+     * </ul>
+     *
+     * <p><b>为什么必须改成事件计数：</b>按当前状态反推时，一份「驳回 → 重提 → 通过」的报告
+     * 在统计里只算「通过」，「驳回」凭空消失，于是通过率恒虚高、勤勉审核员与橡皮图章
+     * 无法区分。事件口径下通过率 = 通过事件 / 全部审核事件，与当前状态解耦。</p>
+     *
+     * <p><b>为什么不复用 {@code Reviewer.completedReviews}：</b>该生涯累加计数器含历史已删除报告的审核，
+     * 会随测试数据清理而漂移，曾出现 156(生涯) vs 17(实存) 的口径错位。本方法读的是现存的
+     * {@code report_review_history} 行（软删的不计），不是那个计数器。</p>
+     *
+     * <p>{@code totalReviews} 与 {@code completedReviews} 同值下发：前端通过率提示里的
+     * {@code {count}} 必须与旁边的百分比同分母，显式字段比让前端靠
+     * {@code completedReviews ?? totalReviews} 猜要可靠。</p>
      */
     @Transactional(readOnly = true)
     public Map<String, Object> getStatistics(Long userId) {
@@ -123,17 +139,22 @@ public class ReviewerService {
         long pendingCount = carbonReportRepository.countByStatusAndDeletedFalse(ReportStatusEnum.SUBMITTED.getCode());
         stats.put("pendingCount", pendingCount);
 
+        // 报告口径：当前处于通过终态（APPROVED / ON_CHAIN）的报告数。不得改成事件计数。
         long passedCount = carbonReportRepository.countByReviewerIdAndStatusInAndDeletedFalse(
                 reviewer.getUserId(),
                 List.of(ReportStatusEnum.APPROVED.getCode(), ReportStatusEnum.ON_CHAIN.getCode()));
         stats.put("passedCount", passedCount);
 
+        // 报告口径：当前处于驳回终态的报告数。不得改成事件计数。
         long rejectedCount = carbonReportRepository.countByReviewerIdAndStatusInAndDeletedFalse(
                 reviewer.getUserId(),
                 List.of(ReportStatusEnum.REJECTED.getCode()));
         stats.put("rejectedCount", rejectedCount);
 
-        stats.put("completedReviews", passedCount + rejectedCount);
+        // 事件口径：审核事件的条数（通过 + 驳回各一条，一份报告可贡献多条）。
+        long completedReviews = reportReviewHistoryRepository.countByReviewerIdAndDeletedFalse(reviewer.getUserId());
+        stats.put("completedReviews", completedReviews);
+        stats.put("totalReviews", completedReviews);
 
         return stats;
     }

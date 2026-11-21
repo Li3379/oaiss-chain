@@ -786,13 +786,17 @@ const overviewStats = computed(() => {
   const rows = tableData.value
   const pendingRows = rows.filter((row) => REVIEWABLE_STATUSES.has(Number(row.status))).length
   const stats = normalizedStatistics.value
+  // `decided` 只决定第 4 张卡是否着色（有没有已办结工单）。它是「报告数之和」，
+  // 而通过率的分母是「审核事件数」——两者不是同一个量，因此 decided
+  // **不得**再进入 statPassRateHint 的插值（§S6 / Gate Impact :598）。
   const decided = stats.approvedCount + stats.rejectedCount
 
   return [
     {
       label: t('auditList.statTotalReviews'),
       value: stats.totalReviews,
-      unit: t('auditList.statUnitReports'),
+      // 事件计数，单位「次」：与下面两张卡的报告口径（份）刻意不同
+      unit: t('auditList.statUnitTimes'),
       delta: t('auditList.statTotalReviewsHint', { count: pendingRows }),
       tone: 'neu' as const,
       icon: Odometer,
@@ -816,7 +820,9 @@ const overviewStats = computed(() => {
     {
       label: t('auditList.statPassRate'),
       value: stats.approvalRate,
-      delta: t('auditList.statPassRateHint', { count: decided }),
+      // {count} 必须就是产生该比值的分母（stats.totalReviews，:597 的 value 用它算出），
+      // 否则「已办结 N …」与旁边的百分比可以互相矛盾（§S6 的核心修复）
+      delta: t('auditList.statPassRateHint', { count: stats.totalReviews }),
       tone: decided > 0 ? ('pos' as const) : ('neu' as const),
       icon: Key,
     },
@@ -904,6 +910,15 @@ onUnmounted(() => clearAiContext())
         <el-table-column prop="statusText" :label="t('auditList.colStatus')" min-width="100">
           <template #default="{ row }">
             <StatusTag domain="report" :status="row.status" />
+          </template>
+        </el-table-column>
+        <!-- 审核轮次紧跟状态列：轮次是报告事实（§S5 谓词 B），只读 status + lastReviewRound，
+             与 activeTab 无关，因此同一行在两个标签页里显示同一个值。 -->
+        <el-table-column :label="t('auditList.colReviewRound')" min-width="110">
+          <template #default="{ row }">
+            <el-tag type="info" effect="plain" size="small">
+              {{ t('auditList.reviewRound', { n: reviewRoundOf(row) }) }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column :label="t('auditList.colSignature')" min-width="110" align="center">

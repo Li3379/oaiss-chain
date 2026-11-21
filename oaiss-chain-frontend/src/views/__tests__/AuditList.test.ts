@@ -82,7 +82,9 @@ const stubs = {
   'el-table-column': {
     // 六列对照表在 stub 下只渲染 data[0]；逐行断言必须走 vm 计算属性
     // （comparisonRows），不能数 DOM 行——这是既有事实，不是本轮的妥协。
-    template: '<td><slot :row="row ?? {}" :$index="0" /></td>',
+    // data-label 把列头键透出到 DOM：真实 el-table 渲染表头，stub 不渲染，
+    // 于是「列头用的是哪个 i18n 键」这条只能靠它断言（否则无法证明列存在）。
+    template: '<td :data-label="label"><slot :row="row ?? {}" :$index="0" /></td>',
     props: ['prop', 'label', 'minWidth', 'width', 'fixed', 'showOverflowTooltip', 'row', 'align', 'headerAlign'],
   },
   'el-tag': {
@@ -797,8 +799,78 @@ describe('AuditList.vue', () => {
     wrapper.unmount()
   })
 
-  // ==================== 两道必填校验 + 驳回确认 + 上链失败提示（REQ-S3-04 / §S4）====================
+  it('统计条「配置 A」：completedReviews 是事件数，与 passed+rejected 不等时不被派生覆盖', async () => {
+    // UI-SPEC §S6 的判别用例：10 ≠ 6 + 3。若有人把 completedReviews 改回
+    // passed+rejected（配置 B），本用例立刻红——这正是它存在的意义。
+    vi.mocked(getStatistics).mockResolvedValueOnce({
+      completedReviews: 10,
+      passedCount: 6,
+      rejectedCount: 3,
+    })
 
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      normalizedStatistics: { totalReviews: number; approvedCount: number; rejectedCount: number; approvalRate: string }
+      overviewStats: Array<{ label: string; value: unknown; unit: string; delta: string }>
+    }
+
+    expect(vm.normalizedStatistics.totalReviews).toBe(10)
+    expect(vm.normalizedStatistics.approvalRate).toBe('60.0%')
+
+    // 第 1 张卡：事件数 + 单位「次」；第 4 张卡：{count} 与百分比同分母（10）
+    expect(vm.overviewStats[0]).toMatchObject({
+      label: 'auditList.statTotalReviews',
+      value: 10,
+      unit: 'auditList.statUnitTimes',
+    })
+    expect(vm.overviewStats[3].delta).toBe('auditList.statPassRateHint count=10')
+    // 分母不得回落到 decided（6 + 3 = 9）：那会让句子里的 N 与百分比不同基
+    expect(vm.overviewStats[3].delta).not.toContain('count=9')
+    // 通过/驳回两张卡仍是报告口径 + 单位「份」
+    expect(vm.overviewStats[1]).toMatchObject({ value: 6, unit: 'auditList.statUnitReports' })
+    expect(vm.overviewStats[2]).toMatchObject({ value: 3, unit: 'auditList.statUnitReports' })
+
+    wrapper.unmount()
+  })
+
+  it('列表「审核轮次」列：reviewRoundOf 只读 status + lastReviewRound，不读 activeTab', async () => {
+    vi.mocked(getPendingReports).mockResolvedValue({
+      items: [
+        { ...baseReport, status: 1, lastReviewRound: 1 } as unknown as typeof baseReport,
+        { ...baseReport, id: 11, reportNo: 'RPT-011', status: 4, lastReviewRound: 1 } as unknown as typeof baseReport,
+      ],
+      total: 2, page: 0, size: 10, totalPages: 1,
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      activeTab: string
+      tableData: Array<{ status: number; lastReviewRound?: number | null }>
+      reviewRoundOf: (row: { status: number; lastReviewRound?: number | null }) => number
+    }
+
+    const resubmitted = vm.tableData[0]
+    const rejected = vm.tableData[1]
+
+    // 同一输入在两个标签页里结果相同——这是「不读 activeTab」的可执行证据
+    expect(vm.reviewRoundOf(resubmitted)).toBe(2)
+    expect(vm.reviewRoundOf(rejected)).toBe(1)
+
+    vm.activeTab = 'all'
+    expect(vm.reviewRoundOf(resubmitted)).toBe(2)
+    expect(vm.reviewRoundOf(rejected)).toBe(1)
+
+    // 列头已落在模板里（stub 的 el-table 只渲染 data[0]，故断言列定义键而非 DOM 表头）
+    expect(wrapper.html()).toContain('auditList.colReviewRound')
+
+    wrapper.unmount()
+  })
+
+  // ==================== 两道必填校验 + 驳回确认 + 上链失败提示（REQ-S3-04 / §S4）====================
   it('空白意见 + 通过：不调用 reviewReport，渲染行内文案，toast 保留，按钮不禁用', async () => {
     vi.mocked(getPendingReports).mockResolvedValue({
       items: [baseReport], total: 1, page: 0, size: 10, totalPages: 1,

@@ -26,6 +26,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -56,6 +57,9 @@ class ReviewerServiceTest {
 
     @Mock
     private CarbonService carbonService;
+
+    @Mock
+    private com.oaiss.chain.repository.ReportReviewHistoryRepository reportReviewHistoryRepository;
 
     @InjectMocks
     private ReviewerService reviewerService;
@@ -233,7 +237,7 @@ class ReviewerServiceTest {
     }
 
     @Test
-    @DisplayName("getStatistics 按审核员实审口径统计：通过+驳回=总审核数")
+    @DisplayName("getStatistics: completedReviews 按审核事件计，passed/rejected 仍按报告计（D-22-03）")
     void getStatistics_aggregatesCounts() {
         when(reviewerRepository.findByUserIdAndDeletedFalse(11L)).thenReturn(Optional.of(reviewer));
         when(userRepository.findByIdAndDeletedFalse(11L)).thenReturn(Optional.of(user));
@@ -244,16 +248,46 @@ class ReviewerServiceTest {
         when(carbonReportRepository.countByReviewerIdAndStatusInAndDeletedFalse(
                 eq(11L), argThat(list -> list.size() == 1
                         && list.contains(ReportStatusEnum.REJECTED.getCode())))).thenReturn(2L);
+        // 10 次审核事件 vs 11 份通过报告 + 2 份驳回报告：两者量纲不同，不再相等
+        when(reportReviewHistoryRepository.countByReviewerIdAndDeletedFalse(11L)).thenReturn(10L);
 
         Map<String, Object> stats = reviewerService.getStatistics(11L);
 
-        // completedReviews 由通过+驳回派生（同审核历史口径），不再取生涯累加计数器(3)
-        assertEquals(13L, stats.get("completedReviews"));
+        // completedReviews 是事件数（不是 passed+rejected=13），也不再取生涯累加计数器(3)
+        assertEquals(10L, stats.get("completedReviews"));
+        assertEquals(10L, stats.get("totalReviews"));
         assertEquals(2, stats.get("level"));
         assertEquals("OAISS Review", stats.get("organization"));
         assertEquals(4L, stats.get("pendingCount"));
         assertEquals(11L, stats.get("passedCount"));
         assertEquals(2L, stats.get("rejectedCount"));
+    }
+
+    @Test
+    @DisplayName("getStatistics: completedReviews 与 passed+rejected 不等也不被派生覆盖（配置 A 判别）")
+    void getStatistics_eventCountNotDerivedFromStatusCounts() {
+        when(reviewerRepository.findByUserIdAndDeletedFalse(11L)).thenReturn(Optional.of(reviewer));
+        when(userRepository.findByIdAndDeletedFalse(11L)).thenReturn(Optional.of(user));
+        when(carbonReportRepository.countByStatusAndDeletedFalse(ReportStatusEnum.SUBMITTED.getCode())).thenReturn(0L);
+        when(carbonReportRepository.countByReviewerIdAndStatusInAndDeletedFalse(
+                eq(11L), argThat(list -> list.contains(ReportStatusEnum.APPROVED.getCode())
+                        && list.contains(ReportStatusEnum.ON_CHAIN.getCode())))).thenReturn(6L);
+        when(carbonReportRepository.countByReviewerIdAndStatusInAndDeletedFalse(
+                eq(11L), argThat(list -> list.size() == 1
+                        && list.contains(ReportStatusEnum.REJECTED.getCode())))).thenReturn(3L);
+        // 10 次事件 ≠ 6 + 3 = 9：若有人把 completedReviews 改回 passed+rejected 派生，本用例立刻红
+        when(reportReviewHistoryRepository.countByReviewerIdAndDeletedFalse(11L)).thenReturn(10L);
+
+        Map<String, Object> stats = reviewerService.getStatistics(11L);
+
+        assertEquals(10L, stats.get("completedReviews"));
+        assertEquals(10L, stats.get("totalReviews"));
+        assertEquals(6L, stats.get("passedCount"));
+        assertEquals(3L, stats.get("rejectedCount"));
+        assertNotEquals(
+                ((Long) stats.get("passedCount")) + ((Long) stats.get("rejectedCount")),
+                stats.get("completedReviews"),
+                "completedReviews 必须是事件计数，不得退化为 passed+rejected");
     }
 
     @Test

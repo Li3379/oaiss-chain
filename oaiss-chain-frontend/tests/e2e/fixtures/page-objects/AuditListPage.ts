@@ -13,7 +13,8 @@ export class AuditListPage {
   }
 
   async expectAuditTable(): Promise<void> {
-    const headers = ['报告编号', '企业名称', '报告标题', '总排放量', '状态', '创建时间', '操作']
+    // 「审核轮次」紧跟「状态」：数组不校验列数，加一项供后续用例定位（§Gate Impact）
+    const headers = ['报告编号', '企业名称', '报告标题', '总排放量', '状态', '审核轮次', '创建时间', '操作']
     for (const h of headers) {
       await expect(this.page.getByRole('columnheader', { name: h })).toBeVisible()
     }
