@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# 「V1 的 30 张表 ↔ Hibernate 实体集合」对账（只读）
+# 「V1 ∪ V3 的业务表 ↔ Hibernate 实体集合」对账（只读）
 #
 # 本脚本**只读**：仅执行 SELECT，不含任何会执行的 DDL/DML，
 # 可安全在任何环境反复运行（沿用 verify-db-baseline.sh 的只读约定）。
@@ -23,15 +23,16 @@
 #   启动通过、单测通过，但那张表永远没人能读写。
 #
 #   Phase 17 删了 4 列、加了 3 张表；Phase 18 删了 Certificate、
-#   把 EnterpriseAdmission 改名为 EnterpriseQualification。
+#   把 EnterpriseAdmission 改名为 EnterpriseQualification；
+#   Phase 22 用 V3 重建了 report_review_history（28 张表 / 28 个实体）。
 #   这条静默缺口是最容易复发的地方，所以这里用真实库做双向核对。
 #
 # ── 实体清单与 EntityTableMappingGuardTest 的关系 ────────────────────────
 #
-#   组 4 硬编码的 30 个实体类名与
+#   组 4 硬编码的 28 个实体类名与
 #   oaiss-chain-backend/src/test/java/com/oaiss/chain/config/EntityTableMappingGuardTest.java
 #   的 ENTITY_CLASS_NAMES 逐字一致。两处刻意重复而非共享：
-#   测试读的是 classpath 里的 V1 文本（不连库），本脚本读的是真实库
+#   测试读的是 classpath 里的 V1/V3 文本（不连库），本脚本读的是真实库
 #   （不连 Java）。共享一份清单需要额外构建步骤，而重复的代价只是
 #   改一处时两处都要改 —— 漏改的那一侧会立刻红，正是想要的信号。
 # ============================================================================
@@ -172,6 +173,7 @@ BUSINESS_TABLES=(
     quota_transaction
     regulatory_finding
     report_chain_record
+    report_review_history
     reviewer
     reviewer_qualification
     rsa_key_pair
@@ -181,7 +183,7 @@ BUSINESS_TABLES=(
     user
 )
 
-# ── 清单：27 个实体类名（与 EntityTableMappingGuardTest 逐字一致）──────────
+# ── 清单：28 个实体类名（与 EntityTableMappingGuardTest 逐字一致）──────────
 ENTITY_CLASSES=(
     AccountPermissionList
     AuctionOrder
@@ -203,6 +205,7 @@ ENTITY_CLASSES=(
     QuotaTransaction
     RegulatoryFinding
     ReportChainRecord
+    ReportReviewHistory
     Reviewer
     ReviewerQualification
     RsaKeyPair
@@ -212,8 +215,8 @@ ENTITY_CLASSES=(
     User
 )
 
-EXPECTED_TABLE_COUNT=27
-EXPECTED_ENTITY_COUNT=27
+EXPECTED_TABLE_COUNT=28
+EXPECTED_ENTITY_COUNT=28
 
 # 实体类名 → 表名。规则：驼峰转下划线小写。
 # User 的 @Table 写作 "`user`"（反引号），去引号后即 user，规则无需特例。
@@ -237,16 +240,28 @@ check_eq "业务表总数（排除 flyway_schema_history）" "$EXPECTED_TABLE_CO
     "D-18-06 / V1 基线"
 
 for table in "${BUSINESS_TABLES[@]}"; do
-    check_table_exists "$table" "D-18-06 / V1 基线"
+    check_table_exists "$table" "D-18-06 / V1 基线 + V3（Phase 22）"
 done
+
+# 棘轮记录（D-22-01 / REQ-S6-03）：
+#   原判据：report_review_history 必须不存在（2026-11-19 按「全仓零读写」切除）。
+#   新判据：report_review_history 必须存在，且仅由 V3 创建（V1 里不得出现）。
+#   为何更强：原判据只证明「死结构消失」；新判据同时证明「审核事件事实源回来了」
+#            +「它按版本引入而非回填基线」——后一半由 EntityTableMappingGuardTest 的
+#            tableNamesFromV1() 不包含它来交叉锁定。
+#
+# 这条断言在 BUSINESS_TABLES 已含该表的前提下是**冗余**的，但刻意保留：
+# 它让这张表的失败直接点名自己，而不是淹没在循环里的一行「表 X 不存在」。
+check_table_exists "report_review_history" "Phase 22 / V3 重建（REQ-S6-03）"
 
 # ══════════════════════════════════════════════════════════════════════════
 echo
 echo "【组 2】死表缺席"
 # ══════════════════════════════════════════════════════════════════════════
+# 注：user_type_list 与 entry_permission 仍属死表；report_review_history 已按 V3
+# 重建，不再属于本组，见上方组 1 的显式断言。
 
 check_table_absent "user_type_list" "2026-11-19 死重切除"
-check_table_absent "report_review_history" "2026-11-19 死重切除"
 check_table_absent "entry_permission" "2026-11-19 死重切除"
 check_table_absent "certificate" "D-18-03（Certificate 实体已删）"
 check_table_absent "enterprise_admission" "D-18-02（改名为 enterprise_qualification）"

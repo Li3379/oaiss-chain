@@ -13,9 +13,13 @@
 #   --db <name>  临时库名，默认 oaiss_phase17_fk。
 #                **永不允许指向真实库**（oaiss_chain 或 $DB_NAME），命中即退出 3。
 #
-# 生命周期：DROP DATABASE IF EXISTS → CREATE DATABASE → 灌 V1（--to-version 1）
-#          → 插入最小数据集 → 三条断言（顺序固定 2 → 1 → 3）→
+# 生命周期：DROP DATABASE IF EXISTS → CREATE DATABASE →
+#          灌 V1（`--to-version 1`）+ V3（report_review_history，由本脚本补灌）→
+#          插入最小数据集 → 三条断言（顺序固定 2 → 1 → 3）→
 #          **无论成败都 DROP DATABASE（trap ... EXIT）** → 汇总并退出。
+#
+#         为什么补灌 V3 而不是把 --to-version 改成 3：V2 的种子与探针的固定 ID
+#         冲突（详见调用处的说明），本脚本只需「V1 + V3」这一组合。
 #
 # 退出码：0 全部通过   1 存在失败断言   2 未找到客户端/连接失败   3 指向真实库
 #
@@ -126,6 +130,22 @@ mysql_run_capture() {
     fi
 }
 
+# mysql_run_file <db> <file> —— 把 SQL 文件通过 stdin 灌入（不在命令行里拼 SQL 正文）
+#
+# 与 apply-baseline-scratch.sh 的同名 helper 逐字同源（那边第 114-124 行）。
+# 本文件此前只有 mysql_run / mysql_run_capture，故此处照抄 8 行，而不是给共享脚本
+# 加参数：本脚本只需要「V1 + V3」这一个组合，为一个探针的需求去扩大被多个门禁
+# 共用的 apply-baseline-scratch.sh 的参数面，收益不抵风险。
+mysql_run_file() {
+    local db="$1" file="$2"
+    if [ "$CLIENT_MODE" = "docker" ]; then
+        "$DOCKER_BIN" exec -i "$MYSQL_CONTAINER" \
+            sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$@"' sh "$db" < "$file"
+    else
+        "$MYSQL_BIN" -h"$DB_HOST" -P"$DB_PORT" -u"$DB_USERNAME" -p"$DB_PASSWORD" "$db" < "$file"
+    fi
+}
+
 FAILURES=0
 CHECKS=0
 
@@ -185,11 +205,25 @@ if ! mysql_run "-" "CREATE DATABASE \`$DB_NAME\` DEFAULT CHARACTER SET utf8mb4 C
 fi
 
 # 复用 apply-baseline-scratch.sh 的 --to-version 1（它会自己 DROP+CREATE，无害）
+#
+# 只灌 V1，**不改 --to-version 3**：V2 的种子会插入 user(1) / enterprise(1) /
+# reviewer(1) 等固定 ID 行（V2__seed_data.sql:29,74,109），而下面探针自己的最小数据集
+# 也用 user(1) / user(4) / enterprise(1) / reviewer(1)，两批固定 ID 直接主键冲突，
+# 种子阶段就会 Duplicate entry 退出 2。也就是说「改 3」只是把一个失败换成另一个失败。
 if ! bash "$REPO_ROOT/scripts/db/apply-baseline-scratch.sh" --db "$DB_NAME" --to-version 1 >/dev/null; then
     echo "V1 灌入失败（apply-baseline-scratch.sh 非零退出）。" >&2
     exit 2
 fi
 echo "  ✓ V1 已灌入临时库"
+
+# Phase 22（REQ-S6-03）：单独补灌 V3，把 report_review_history 建出来。
+# V1 → V3 的顺序满足外键前置（V3 的 fk_rrh_report 指向 V1 已建的 carbon_report），
+# 且 V3 不依赖 V2 的任何数据。
+if ! mysql_run_file "$DB_NAME" "$REPO_ROOT/oaiss-chain-backend/src/main/resources/db/migration/V3__report_review_history.sql"; then
+    echo "V3 灌入失败（report_review_history 缺失会导致种子插入失败）。" >&2
+    exit 2
+fi
+echo "  ✓ V1 + V3 已灌入临时库"
 
 # ── 2. 最小数据集（只需满足外键可插入，不需要业务完整性）───────────────────
 # 每条 INSERT 用显式列清单，不用 SELECT *。
@@ -214,12 +248,22 @@ INSERT INTO \`carbon_report\`
 VALUES (1, NOW(), NOW(), 0, 'FK-PROBE-RPT-001', 1, 1,
         '2024-Q1', 'FK Probe Report', 1, '{}', 0, 2024, 1, 0);
 
--- 2026-11-20：report_review_history 已随三张死表一并删除（并行会话的决定）。
--- CASCADE 判据改用 enterprise_qualification（fk_eq_enterprise，同样 ON DELETE CASCADE）：
--- 删企业 → 其准入证书级联消失，语义与原判据等价且该表仍在。
+-- 2026-11-20：report_review_history 曾随三张死表一并删除；Phase 22 依据 REQ-S6-03
+-- 由 V3 重建。CASCADE 判据恢复为「删报告 → 历史归零」，同时保留 enterprise_qualification
+-- 一条（fk_eq_enterprise 同为 ON DELETE CASCADE，两条一起才覆盖「两条不同的 CASCADE 外键」）。
 INSERT INTO \`enterprise_qualification\`
     (\`id\`,\`created_at\`,\`updated_at\`,\`is_deleted\`,\`enterprise_id\`,\`certificate_no\`,\`status\`)
 VALUES (1, NOW(6), NOW(6), 0, 1, 'FK-PROBE-CERT-001', 1);
+
+-- created_at / updated_at 必须显式给值：与 V1 所有业务表一致，这两列是
+-- DATETIME NOT NULL 且**无默认值**，省略即触发 1364（strict mode 下
+-- Field 'created_at' doesn't have a default value）。
+-- reviewer_id=4 是探针自己的 user(4)（reviewer(1) 挂在其上），不是 reviewer.id——
+-- 该列不加外键（V3 只加 report_id 一条），填 user.id 是本表语义（审核人），
+-- 与 carbon_report.reviewer_id 的口径一致。
+INSERT INTO \`report_review_history\`
+    (\`id\`,\`created_at\`,\`updated_at\`,\`is_deleted\`,\`report_id\`,\`round_no\`,\`reviewer_id\`,\`decision\`,\`review_comment\`,\`reviewed_at\`)
+VALUES (1, NOW(), NOW(), 0, 1, 1, 4, 3, 'FK probe approve', NOW());
 
 INSERT INTO \`report_chain_record\`
     (\`id\`,\`created_at\`,\`updated_at\`,\`is_deleted\`,\`entity_type\`,\`entity_id\`,\`tx_hash\`,\`marked_by\`)
@@ -249,9 +293,22 @@ else
 fi
 
 echo
-echo "【断言 1】CASCADE：删企业 → enterprise_qualification 行消失"
-# 先删 carbon_report(1) 解除 RESTRICT，再删 enterprise(1) 让 CASCADE 生效。
+echo "【断言 1】CASCADE：删报告 → report_review_history 行消失；删企业 → enterprise_qualification 行消失"
+# 双判据 + 一条防真空断言。
+#
+# 为什么需要「先断言 carbon_report(1) 确实已被删掉」：
+# 「删报告静默失败 + 历史还在」与「删报告成功 + 历史级联消失」两种状态
+# 都会让下面的 history 计数断言得到同一个 **0**（前者若历史本来就没有行也一样是 0），
+# 只有后者才是要证明的。先钉死「父行已消失」，history=0 才能被解释为级联生效。
+#
+# 顺序仍是 2 → 1 → 3（见文件头论证）：先删 carbon_report(1) 解除 RESTRICT，
+# 再删 enterprise(1) 让 CASCADE 生效；打乱会踩出一串假失败。
 mysql_run "$DB_NAME" "DELETE FROM \`carbon_report\` WHERE id=1" >/dev/null 2>&1 || true
+check_eq "[CASCADE] 删报告后 carbon_report 行数（父行必须已消失，否则下面的 0 不成立）" "0" \
+    "$(mysql_run "$DB_NAME" "SELECT COUNT(*) FROM carbon_report WHERE id=1")"
+check_eq "[CASCADE] 删报告后 report_review_history 行数（fk_rrh_report CASCADE）" "0" \
+    "$(mysql_run "$DB_NAME" "SELECT COUNT(*) FROM report_review_history WHERE report_id=1")"
+
 mysql_run "$DB_NAME" "DELETE FROM \`enterprise\` WHERE id=1" >/dev/null 2>&1 || true
 check_eq "[CASCADE] 删企业后 enterprise_qualification 行数" "0" \
     "$(mysql_run "$DB_NAME" "SELECT COUNT(*) FROM enterprise_qualification WHERE enterprise_id=1")"

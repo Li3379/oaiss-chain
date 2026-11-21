@@ -47,11 +47,12 @@ class EntityTableMappingGuardTest {
     private static final String ENTITY_PACKAGE = "com.oaiss.chain.entity.";
 
     private static final String V1_RESOURCE = "db/migration/V1__init_schema.sql";
+    private static final String V3_RESOURCE = "db/migration/V3__report_review_history.sql";
 
     /**
-     * V1 声明的 27 张业务表。顺序保持与 V1 的文件顺序一致，便于人工核对。
+     * 实体类名清单。顺序保持与「V1 文件顺序 + V3 追加项」一致，便于人工核对。
      *
-     * <p>清单即断言：漏写一张 → 表集合比实体集合多一张 → 红灯。
+     * <p>清单即断言：漏写一个 → 表集合比实体集合多一张 → 红灯。</p>
      */
     private static final List<String> ENTITY_CLASS_NAMES = List.of(
             "AccountPermissionList",
@@ -74,6 +75,7 @@ class EntityTableMappingGuardTest {
             "QuotaTransaction",
             "RegulatoryFinding",
             "ReportChainRecord",
+            "ReportReviewHistory",
             "Reviewer",
             "ReviewerQualification",
             "RsaKeyPair",
@@ -82,7 +84,19 @@ class EntityTableMappingGuardTest {
             "Transaction",
             "User");
 
-    private static final int EXPECTED_TABLE_COUNT = 27;
+    /**
+     * V1 声明的业务表数。**永远只有 27 张**——V1 是终态基线，不允许回头追加。
+     *
+     * <p>与 {@link #EXPECTED_TABLE_COUNT} 分开是必要的：两者曾是同一个常量，
+     * 直接把它改成 28 会让 {@code v1DeclaresTwentySevenBusinessTables()} 立刻红
+     * （V1 里不可能有 28 张）。</p>
+     */
+    private static final int V1_TABLE_COUNT = 27;
+
+    /**
+     * 「V1 ∪ V3 合并后」的业务表数，也是实体数（双向锁死）。
+     */
+    private static final int EXPECTED_TABLE_COUNT = 28;
 
     /** 只匹配 {@code CREATE TABLE `name`}——V1 用反引号包裹表名 */
     private static final Pattern CREATE_TABLE = Pattern.compile("CREATE TABLE `([^`]+)`");
@@ -92,25 +106,25 @@ class EntityTableMappingGuardTest {
         Set<String> tables = tableNamesFromV1();
 
         assertThat(tables)
-                .as("V1 应声明 %d 张业务表，实际 %d 张：%s", EXPECTED_TABLE_COUNT, tables.size(), tables)
-                .hasSize(EXPECTED_TABLE_COUNT);
+                .as("V1 应声明 %d 张业务表，实际 %d 张：%s", V1_TABLE_COUNT, tables.size(), tables)
+                .hasSize(V1_TABLE_COUNT);
     }
 
     @Test
-    void entityTableNamesEqualV1TableNames() throws IOException {
-        Set<String> v1Tables = tableNamesFromV1();
+    void entityTableNamesEqualV1AndV3TableNames() throws IOException {
+        Set<String> businessTables = mergedBusinessTables();
         Set<String> entityTables = entityTableNames();
 
         // 失败消息里带上两个差集：只知道「不相等」无法定位漏了哪张表
-        Set<String> missingEntities = new TreeSet<>(v1Tables);
+        Set<String> missingEntities = new TreeSet<>(businessTables);
         missingEntities.removeAll(entityTables);
         Set<String> orphanEntities = new TreeSet<>(entityTables);
-        orphanEntities.removeAll(v1Tables);
+        orphanEntities.removeAll(businessTables);
 
         assertThat(entityTables)
-                .as("实体 @Table 集合必须与 V1 表集合相等。表无实体=%s，实体无表=%s",
+                .as("实体 @Table 集合必须与「V1 ∪ V3」表集合相等。表无实体=%s，实体无表=%s",
                         missingEntities, orphanEntities)
-                .isEqualTo(v1Tables);
+                .isEqualTo(businessTables);
     }
 
     @Test
@@ -122,7 +136,7 @@ class EntityTableMappingGuardTest {
         assertThat(v1Tables).doesNotContain("flyway_schema_history");
         assertThat(entityTables).doesNotContain("flyway_schema_history");
         assertThat(entityTables)
-                .as("27 张业务表对应 27 个实体，没有额外实体")
+                .as("28 张业务表对应 28 个实体，没有额外实体")
                 .hasSize(EXPECTED_TABLE_COUNT);
     }
 
@@ -136,11 +150,31 @@ class EntityTableMappingGuardTest {
                 .as("certificate 与 enterprise_admission 两张表应已删除")
                 .doesNotContain("certificate", "enterprise_admission");
 
-        // 2026-11-19 死重切除：三张零运行期访问的表（仓库零注入、零写入）
+        // 2026-11-19 死重切除留下的两张确实零运行期访问的表。
+        //
+        // report_review_history 也仍在实参里——但它断言的是「缺席于 V1 基线」，
+        // 不是「这张表不该存在」。该表是活结构，由 V3 按版本引入（见本方法末尾的
+        // 三条追加断言），所以「不能回填进 V1」这条守卫仍然为真且仍然有意义。
         assertThat(v1Tables)
-                .as("user_type_list / report_review_history / entry_permission "
-                        + "三张表已确认零注入零写入，应从 V1 移除")
+                .as("user_type_list / entry_permission 已确认零注入零写入、应从 V1 移除；"
+                        + "report_review_history 不属于 V1 基线（Phase 22 由 V3 重建，见 REQ-S6-03）")
                 .doesNotContain("user_type_list", "report_review_history", "entry_permission");
+
+        // 棘轮记录（D-22-01 / REQ-S6-03）：
+        //   原判据：report_review_history 必须不存在（2026-11-19 按「全仓零读写」切除死表）。
+        //   新判据：report_review_history 必须存在，由 V3 建出，且**不属于** V1 基线。
+        //   为何更强：原判据只证明「死结构消失」；新判据同时证明「活结构按版本引入」
+        //            +「没有回填进基线」——后一半正是本类原本守不住的地方。
+        Set<String> v3Tables = tableNamesFromV3();
+        assertThat(mergedBusinessTables())
+                .as("merge 后的业务表集合必须包含 report_review_history（Phase 22 由 V3 重建）")
+                .contains("report_review_history");
+        assertThat(v3Tables)
+                .as("V3 必须声明 report_review_history")
+                .contains("report_review_history");
+        assertThat(v1Tables)
+                .as("report_review_history 不得出现在 V1 基线里——它由 V3 按版本引入，不能回填基线")
+                .doesNotContain("report_review_history");
 
         assertThrows(ClassNotFoundException.class,
                 () -> Class.forName(ENTITY_PACKAGE + "Certificate"),
@@ -157,7 +191,28 @@ class EntityTableMappingGuardTest {
 
     /** 从 V1 的 SQL 文本提取 {@code CREATE TABLE} 的表名集合 */
     private Set<String> tableNamesFromV1() throws IOException {
-        String sql = new ClassPathResource(V1_RESOURCE)
+        return tableNamesFrom(V1_RESOURCE);
+    }
+
+    /** 从 V3 的 SQL 文本提取 {@code CREATE TABLE} 的表名集合 */
+    private Set<String> tableNamesFromV3() throws IOException {
+        return tableNamesFrom(V3_RESOURCE);
+    }
+
+    /**
+     * V1 ∪ V3 的业务表并集。
+     *
+     * <p>用 {@link TreeSet} 保证失败消息里两个差集的排序稳定——否则同一次失败
+     * 两次运行可能打印不同顺序，diff 时噪音大。</p>
+     */
+    private Set<String> mergedBusinessTables() throws IOException {
+        Set<String> merged = new TreeSet<>(tableNamesFromV1());
+        merged.addAll(tableNamesFromV3());
+        return merged;
+    }
+
+    private Set<String> tableNamesFrom(String resource) throws IOException {
+        String sql = new ClassPathResource(resource)
                 .getContentAsString(StandardCharsets.UTF_8);
         Set<String> tables = new LinkedHashSet<>();
         Matcher matcher = CREATE_TABLE.matcher(sql);
@@ -168,7 +223,7 @@ class EntityTableMappingGuardTest {
     }
 
     /**
-     * 反射读取 27 个实体类的 {@code @Table(name)}，组成表名集合。
+     * 反射读取实体类的 {@code @Table(name)}，组成表名集合。
      *
      * <p>{@code User} 的注解写作 {@code @Table(name = "`user`")}，取 {@code name()}
      * 后必须剥离反引号，否则集合永不相等——这是本类最容易被忽略的一处。

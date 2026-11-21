@@ -4,6 +4,15 @@
 #
 # 本脚本**只读**：不含任何会执行的 DDL/DML，可安全在任何环境反复运行。
 #
+# ── 当前基线（Phase 22 更新）──────────────────────────────────────────────
+#   业务表 28 = V1 的 27 张 + V3 重建的 report_review_history（REQ-S6-03）
+#   外键 25   = V1 的 24 条 + V3 的 fk_rrh_report
+#   CASCADE 16 / RESTRICT 5 / SET NULL 4
+#   Flyway  V1 + V2 + V3（V3 由 Phase 22 依据 REQ-S6-03 重建 report_review_history）
+#   2026-11-19 死重切除删掉了 user_type_list / report_review_history / entry_permission
+#   三张表；其中只有 report_review_history 是活结构，Phase 22 用 V3 把它建了回来，
+#   另两张仍属死表（见 verify-entity-table-parity.sh 的组 2）。
+#
 # 用法：
 #   bash scripts/db/verify-db-baseline.sh [--db <name>] [--require-flyway-history] [--sql "<SELECT>"]
 #
@@ -271,9 +280,9 @@ echo
 echo "【组 1】表与 Flyway 历史（判据 1）"
 # ══════════════════════════════════════════════════════════════════════════
 
-check_eq "业务表数量（排除 flyway_schema_history）" "27" \
+check_eq "业务表数量（排除 flyway_schema_history）" "28" \
     "$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_type='BASE TABLE' AND table_name <> 'flyway_schema_history'")" \
-    "判据 1（27 张业务表；2026-11-20 并行会话删除 user_type_list / entry_permission / report_review_history 三张死表后更新）"
+    "判据 1（28 张业务表 = V1 的 27 张 + V3 重建的 report_review_history）"
 
 HISTORY_EXISTS=$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND table_name='flyway_schema_history'")
 
@@ -281,12 +290,12 @@ if [ "$HISTORY_EXISTS" = "1" ]; then
     # 必须带库名限定：docker 容器内的 mysql 客户端不带默认库，
     # 未限定的表名会直接报 "No database selected"，q() 吞掉 stderr 后
     # 得到空串——四条断言会全部以「实际值: <空>」失败，看起来像库有问题。
-    check_eq "flyway_schema_history 行数" "2" \
+    check_eq "flyway_schema_history 行数" "3" \
         "$(q "SELECT COUNT(*) FROM \`$DB_NAME\`.flyway_schema_history")" \
-        "判据 1（只跑 V1、V2）"
-    check_eq "flyway_schema_history 的 version 集合" "1,2" \
+        "判据 1（V1、V2、V3 三条）"
+    check_eq "flyway_schema_history 的 version 集合" "1,2,3" \
         "$(q "SELECT GROUP_CONCAT(version ORDER BY CAST(version AS DECIMAL(10,2))) FROM \`$DB_NAME\`.flyway_schema_history")" \
-        "判据 1（版本集合恰为 {1,2}）"
+        "判据 1（版本集合恰为 {1,2,3}）"
     check_eq "无 BASELINE 行（version IS NULL）" "0" \
         "$(q "SELECT COUNT(*) FROM \`$DB_NAME\`.flyway_schema_history WHERE version IS NULL")" \
         "判据 1（不得出现 BASELINE 行）"
@@ -311,13 +320,13 @@ echo
 echo "【组 2】外键（判据 2）"
 # ══════════════════════════════════════════════════════════════════════════
 
-check_eq "外键总数" "24" \
+check_eq "外键总数" "25" \
     "$(q "SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_schema='$DB_NAME' AND constraint_type='FOREIGN KEY'")" \
-    "判据 2（外键数 = 24）"
+    "判据 2（外键数 = 25 = V1 的 24 条 + V3 的 fk_rrh_report）"
 
-check_eq "DELETE_RULE=CASCADE 的数量" "15" \
+check_eq "DELETE_RULE=CASCADE 的数量" "16" \
     "$(q "SELECT COUNT(*) FROM information_schema.referential_constraints WHERE constraint_schema='$DB_NAME' AND delete_rule='CASCADE'")" \
-    "判据 2（CASCADE = 15）"
+    "判据 2（CASCADE = 16 = V1 的 15 条 + fk_rrh_report）"
 
 check_eq "DELETE_RULE=RESTRICT 的数量" "5" \
     "$(q "SELECT COUNT(*) FROM information_schema.referential_constraints WHERE constraint_schema='$DB_NAME' AND delete_rule='RESTRICT'")" \
@@ -337,7 +346,7 @@ echo "【组 3】索引对齐真实查询（判据 3）"
 # ══════════════════════════════════════════════════════════════════════════
 
 echo "  -- 3.1 外键列索引与自动索引 --"
-check_eq "24 个外键列逐一有前导索引（缺一条即失败）" "0" \
+check_eq "25 个外键列逐一有前导索引（缺一条即失败）" "0" \
     "$(q "SELECT COUNT(*) FROM information_schema.key_column_usage k WHERE k.table_schema='$DB_NAME' AND k.referenced_table_name IS NOT NULL AND NOT EXISTS (SELECT 1 FROM information_schema.statistics s WHERE s.table_schema=k.table_schema AND s.table_name=k.table_name AND s.column_name=k.column_name AND s.seq_in_index=1)")" \
     "判据 3（外键列必须有索引）"
 
@@ -420,6 +429,25 @@ check_index_prefix "carbon_neutral_project" "verifier_id,is_deleted" \
     "映射 20a: findByVerifierIdInAndVerificationStatusAndDeletedFalse → (verifier_id,is_deleted)" "判据 3（§9.2 映射 20）"
 check_index_prefix "carbon_neutral_project" "status,is_deleted" \
     "映射 20b: findByVerificationStatusAndDeletedFalse → (status,is_deleted)" "判据 3（§9.2 映射 20）"
+
+echo "  -- 3.2b Phase 22 重建的审核事件表（V3，REQ-S6-03） --"
+# (report_id, round_no) 唯一键是「并发撞号变成数据库拒绝」这条设计的落点：
+# 没有它，两位审核员同时处理同一份报告会静默产生两行 round_no=2，
+# 而通过率与「第 N 次审核」从此两个口径各说各话。
+check_unique_key "report_review_history" "report_id,round_no" \
+    "report_review_history(report_id, round_no) UNIQUE —— 并发撞号由数据库拒绝" "判据 3（D-22-01）"
+check_index_prefix "report_review_history" "report_id,reviewed_at" \
+    "report_review_history(report_id, reviewed_at) —— 详情页事件流按时间读" "判据 3（D-22-01）"
+check_index_prefix "report_review_history" "reviewer_id,decision,is_deleted" \
+    "report_review_history(reviewer_id, decision, is_deleted) —— 通过率按事件聚合" "判据 3（D-22-03）"
+# 列数断言：漏掉任何一列（典型是 review_comment 的 TEXT）会让实体侧 validate 在
+# 启动时报「wrong column type」，但那时才发现的代价是一次启动失败 + 一轮排查。
+check_eq "report_review_history 列数（id/created_at/updated_at/is_deleted/report_id/round_no/reviewer_id/decision/review_comment/reviewed_at）" "10" \
+    "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='$DB_NAME' AND table_name='report_review_history'")" \
+    "判据 3（V3 的 10 列必须全部落库）"
+check_eq "report_review_history.review_comment 类型为 text（实体侧 columnDefinition=TEXT）" "text" \
+    "$(q "SELECT DATA_TYPE FROM information_schema.columns WHERE table_schema='$DB_NAME' AND table_name='report_review_history' AND column_name='review_comment'")" \
+    "判据 3（TEXT 必须显式声明，否则 validate 拿 varchar 比 TEXT 会失败）"
 
 echo "  -- 3.3 其余结构索引 --"
 check_index_prefix "auction_order" "direction,status,is_deleted" \
