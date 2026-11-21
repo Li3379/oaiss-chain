@@ -150,13 +150,25 @@ export function batchCertifyReports(data: BatchCertifyRequest): Promise<BatchCer
 
 /**
  * 【业务功能】：根据报告ID查询单个碳核算报告的完整明细数据与结构化因子
- * 【对应前端页面】：CarbonUpload.vue 详情抽屉, AuditList.vue 审核抽屉
- * 【界面触发操作】：点击报告列表中的【查看详情】按钮
- * 【后端对应端点】：CarbonController -> GET /carbon/reports/{id}
+ * 【对应前端页面】：CarbonUpload.vue 详情抽屉, AuditList.vue 审核抽屉,
+ *                 CarbonReportDetail.vue 详情页（上链履历）
+ * 【界面触发操作】：点击报告列表中的【查看详情】按钮；详情页展开「上链履历」
+ * 【后端对应端点】：CarbonController -> GET /carbon/reports/{id}?includeChainHistory=true
+ *
+ * <p><b>为什么履历走同一端点的可选参数：</b>详情页是企业（ENTERPRISE）唯一路由，
+ * 而 `/blockchain/report/{id}` 明确排除企业角色（Phase 8 R1 / CR-01 的安全边界）。
+ * 用可选参数让「展开才请求」成为显式契约，且不新增端点。</p>
+ *
+ * <p>既有调用方不传第二参，请求形态与之前完全一致（不带 query string）。</p>
  */
-export function getReport(reportId: number): Promise<CarbonReportResponse> {
+export function getReport(
+  reportId: number,
+  options?: { includeChainHistory?: boolean },
+): Promise<CarbonReportResponse> {
   if (!reportId) return Promise.reject(new Error('Report ID is required'))
-  return request.get(`/carbon/reports/${reportId}`)
+  return request.get(`/carbon/reports/${reportId}`, {
+    params: options?.includeChainHistory ? { includeChainHistory: true } : undefined,
+  })
 }
 
 /**

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { nextTick, h, cloneVNode } from 'vue'
+import { nextTick, h, cloneVNode, defineComponent, computed, provide, inject } from 'vue'
+import type { ComputedRef, PropType } from 'vue'
 
 vi.mock('../../api/carbon', () => ({
   getReport: vi.fn(),
@@ -103,6 +104,44 @@ const stubs = {
   },
   'el-icon': {
     template: '<i class="el-icon"><slot /></i>',
+  },
+  /**
+   * 折叠区 stub 必须**真的按 modelValue 决定是否渲染折叠体**。
+   *
+   * 若像 AuditList 的 stub 那样无条件渲染默认插槽，「收起时不渲染 hint / 不请求」
+   * 这条断言就变成了空转——DOM 里永远有内容，测试却「通过」。
+   * 用 provide/inject 把展开状态传给 el-collapse-item（这里用 defineComponent
+   * 而不是对象字面量：`this` 在对象式 stub 里没有 props 类型，vue-tsc 会报错）。
+   */
+  'el-collapse': defineComponent({
+    name: 'ElCollapseStub',
+    props: { modelValue: { type: Array as PropType<string[]>, default: () => [] } },
+    emits: ['update:modelValue', 'change'],
+    setup(props, { slots }) {
+      provide('collapseExpandedNames', computed(() => (props.modelValue ?? []) as string[]))
+      return () => h('div', { class: 'el-collapse' }, slots.default?.())
+    },
+  }),
+  'el-collapse-item': defineComponent({
+    name: 'ElCollapseItemStub',
+    props: { title: { type: String, default: '' }, name: { type: String, default: '' } },
+    setup(props, { slots }) {
+      const expandedNames = inject<ComputedRef<string[]>>(
+        'collapseExpandedNames',
+        computed(() => [] as string[]),
+      )
+      return () =>
+        h('div', { class: 'el-collapse-item' }, [
+          h('div', { class: 'el-collapse-item__title' }, [props.title, slots.title?.()]),
+          expandedNames.value.includes(props.name)
+            ? h('div', { class: 'el-collapse-item__content' }, slots.default?.())
+            : null,
+        ])
+    },
+  }),
+  'el-skeleton': {
+    template: '<div class="el-skeleton" data-testid="el-skeleton"></div>',
+    props: ['rows', 'animated'],
   },
   // 悬浮球不是本文件被测对象（其行为由 AiContextHosts / AiAssistantFab 专测覆盖），
   // stub 掉避免整条 api → request → router 链被加载：本文件只 mock 了 useRoute/useRouter，
@@ -259,8 +298,169 @@ describe('CarbonReportDetail.vue', () => {
     wrapper.unmount()
   })
 
-  it('用例 4 (REQ-R2-08 导出交互): 触发 Excel 导出与 PDF 打印', async () => {
+  // ==================== 上链履历（REQ-S4-05 / D-22-05 / §S5 / T-22-16）====================
+
+  it('履历默认收起：只请求一次详情且不带 includeChainHistory（不展开不打 Fabric）', async () => {
     vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
+
+    const wrapper = mountDetail()
+    await flush()
+
+    // 首次详情请求不带第二参：请求形态与 Phase 22 之前完全一致
+    expect(getReport).toHaveBeenCalledTimes(1)
+    expect(getReport).toHaveBeenCalledWith(42)
+
+    // 折叠体不渲染 → hint 与四态都不可见
+    expect(wrapper.find('.chain-history-hint').exists()).toBe(false)
+    expect(wrapper.text()).toContain('上链履历')
+    expect(wrapper.text()).not.toContain('正在读取链上版本')
+
+    wrapper.unmount()
+  })
+
+  it('展开后才发起第二次请求，且显式带 includeChainHistory: true', async () => {
+    vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
+    vi.mocked(getReport).mockResolvedValueOnce({
+      ...mockReport,
+      chainVersions: [
+        { createdAt: '2026-09-01T00:00:00', accountingPeriod: '2026-Q3', totalEmission: '12500', schemaVersion: 'v2' },
+        { createdAt: '2026-03-01T00:00:00', accountingPeriod: '2026-Q1', totalEmission: '11000', schemaVersion: 'v2' },
+      ],
+    } as never)
+
+    const wrapper = mountDetail()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { historyExpanded: string[] }
+    vm.historyExpanded = ['history']
+    await flush()
+
+    expect(getReport).toHaveBeenCalledTimes(2)
+    expect(getReport).toHaveBeenLastCalledWith(42, { includeChainHistory: true })
+
+    // 展开后才渲染静态说明
+    expect(wrapper.find('.chain-history-hint').exists()).toBe(true)
+
+    // 倒序：第 1 行是「第 2 版」（最新一版）
+    const text = wrapper.text()
+    expect(text).toContain('第 2 版')
+    expect(text).toContain('第 1 版')
+    expect(text.indexOf('第 2 版')).toBeLessThan(text.indexOf('第 1 版'))
+    // 多版本 → overwrittenNote 带 count=2
+    expect(text).toContain('链上保留')
+    expect(text).not.toContain('尚未发生覆盖写')
+
+    wrapper.unmount()
+  })
+
+  it('单版本渲染 firstVersionNote，且不渲染 overwrittenNote', async () => {
+    vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
+    vi.mocked(getReport).mockResolvedValueOnce({
+      ...mockReport,
+      chainVersions: [
+        { createdAt: '2026-09-01T00:00:00', accountingPeriod: '2026-Q3', totalEmission: '12500', schemaVersion: 'v2' },
+      ],
+    } as never)
+
+    const wrapper = mountDetail()
+    await flush()
+    ;(wrapper.vm as unknown as { historyExpanded: string[] }).historyExpanded = ['history']
+    await flush()
+
+    const text = wrapper.text()
+    expect(text).toContain('仅一个版本，尚未发生覆盖写')
+    expect(text).not.toContain('链上保留')
+
+    wrapper.unmount()
+  })
+
+  it('空列表渲染中性空态，不当作错误（链上确实没有版本）', async () => {
+    vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
+    vi.mocked(getReport).mockResolvedValueOnce({ ...mockReport, chainVersions: [] } as never)
+
+    const wrapper = mountDetail()
+    await flush()
+    ;(wrapper.vm as unknown as { historyExpanded: string[] }).historyExpanded = ['history']
+    await flush()
+
+    const text = wrapper.text()
+    expect(text).toContain('链上暂无该报告的版本记录')
+    expect(text).not.toContain('上链履历暂不可用')
+
+    wrapper.unmount()
+  })
+
+  it('T-22-16 关键一条：详情成功但 chainVersions 为 null → error 态，绝不是 empty', async () => {
+    // 这是后端吞掉 BlockchainException 的形态（Task 2 六的取舍）：请求整体 200，
+    // 但 chainVersions 留 null。若实现把本地 versions 初始化为 []，
+    // `length === 0` 恒成立 → 渲染中性的「链上暂无」，把「取不到」伪装成「确实没有」。
+    vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
+    vi.mocked(getReport).mockResolvedValueOnce({ ...mockReport, chainVersions: null } as never)
+
+    const wrapper = mountDetail()
+    await flush()
+    ;(wrapper.vm as unknown as { historyExpanded: string[] }).historyExpanded = ['history']
+    await flush()
+
+    const text = wrapper.text()
+    expect(text).toContain('上链履历暂不可用')
+    expect(text).not.toContain('链上暂无该报告的版本记录')
+
+    // error 态必须带重试入口：用户要有办法把「暂时」变成「拿到」
+    expect(wrapper.find('.chain-history-error').exists()).toBe(true)
+    const refreshBtn = wrapper.findAll('button').find((b) => b.text().includes('刷新'))
+    expect(refreshBtn).toBeDefined()
+
+    wrapper.unmount()
+  })
+
+  it('请求失败渲染 error 态 + 刷新按钮（HTTP 层失败，与上一条是不同输入）', async () => {
+    vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
+    vi.mocked(getReport).mockRejectedValueOnce(new Error('Network Error'))
+
+    const wrapper = mountDetail()
+    await flush()
+    ;(wrapper.vm as unknown as { historyExpanded: string[] }).historyExpanded = ['history']
+    await flush()
+
+    const text = wrapper.text()
+    expect(text).toContain('上链履历暂不可用')
+    expect(text).not.toContain('链上暂无该报告的版本记录')
+
+    wrapper.unmount()
+  })
+
+  it('履历 DOM 永不含 txHash / 交易哈希 / 区块浏览器，即使 fixture 塞了假哈希字段', async () => {
+    vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
+    vi.mocked(getReport).mockResolvedValueOnce({
+      ...mockReport,
+      chainVersions: [
+        {
+          createdAt: '2026-09-01T00:00:00',
+          accountingPeriod: '2026-Q3',
+          totalEmission: '12500',
+          schemaVersion: 'v2',
+          // 后端 DTO 不含该字段；这里刻意硬塞，验证前端也不透传未知字段
+          txHash: 'FAKE-HASH-SHOULD-NEVER-RENDER',
+        },
+      ],
+    } as never)
+
+    const wrapper = mountDetail()
+    await flush()
+    ;(wrapper.vm as unknown as { historyExpanded: string[] }).historyExpanded = ['history']
+    await flush()
+
+    const html = wrapper.html()
+    expect(html).not.toContain('FAKE-HASH-SHOULD-NEVER-RENDER')
+    expect(html).not.toContain('txHash')
+    expect(html).not.toContain('transactionHash')
+    expect(wrapper.text()).not.toContain('区块浏览器')
+
+    wrapper.unmount()
+  })
+
+  it('用例 4 (REQ-R2-08 导出交互): 触发 Excel 导出与 PDF 打印', async () => {    vi.mocked(getReport).mockResolvedValueOnce(mockReport as never)
     vi.mocked(exportReportExcel).mockResolvedValueOnce(new Blob(['mock-excel']))
 
     const wrapper = mountDetail()

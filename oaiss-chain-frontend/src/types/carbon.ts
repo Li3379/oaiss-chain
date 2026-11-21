@@ -124,6 +124,35 @@ export interface CarbonReportResponse {
   chainCommitted?: boolean | null
   /** 上链失败的可读原因；chainCommitted 为 true 时为 null */
   chainFailureReason?: string | null
+  /**
+   * 链上全部版本（「上链履历」）。**只有 `includeChainHistory=true` 时才下发**。
+   *
+   * 三种取值语义完全不同，页面必须分开渲染（T-22-16）：
+   * - `undefined` / `null`：未请求或请求失败 → error 态 + 刷新；
+   * - `[]`：请求成功且链上确实没有版本 → 中性空态；
+   * - 非空：按「最新在前」排列。
+   */
+  chainVersions?: ChainReportVersion[] | null
+}
+
+/**
+ * 链上某一版快照的最低披露字段（后端 `ChainReportVersionDto`）。
+ *
+ * **刻意不含任何哈希字段**：企业端不得看到交易哈希（Phase 8 R1 / T-10-03），
+ * 后端在类型层面就不下发，前端也没有可渲染的字段。
+ */
+export interface ChainReportVersion {
+  /** 上链时间（RFC3339，链码写入） */
+  createdAt: string
+  /** 核算周期，如 2026-Q1；v1 老记录没有 */
+  accountingPeriod: string
+  /** 总排放量（tCO2e，字符串保精度）；v1 老记录没有 */
+  totalEmission: string
+  scope1Emission?: string
+  scope2Emission?: string
+  scope3Emission?: string
+  /** 快照版本：'v1' | 'v2'；未知值原样显示 */
+  schemaVersion: string
 }
 
 /**

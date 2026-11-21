@@ -32,7 +32,7 @@ import {
 } from '@element-plus/icons-vue'
 import { getReport, exportReportExcel } from '../../api/carbon'
 import { getPresignedUrl } from '../../api/file'
-import type { CarbonReportResponse } from '../../types'
+import type { CarbonReportResponse, ChainReportVersion } from '../../types'
 import { formatAttachmentSize, formatDateTime, formatNumber } from '../../utils/format'
 import PageHeader, { type PageHeaderAction } from '../../components/pen/PageHeader.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
@@ -400,6 +400,109 @@ const loadReport = async () => {
 }
 
 watch(reportId, () => { void loadReport() }, { immediate: true })
+
+/* ==================== 上链履历（REQ-S4-05 / D-22-05 / §S5）==================== */
+
+/**
+ * 折叠区展开状态。初值空数组 = **默认收起**——这正是「不展开就不打 Fabric」的起点。
+ */
+const historyExpanded = ref<string[]>([])
+
+/**
+ * 是否已经拿到过履历结果（成功或失败都算）。
+ *
+ * 用途：区分「还没请求」与「请求过但结果为空」。没有它时，`versions === null`
+ * 既可能是「尚未展开」也可能是「请求失败」，两者都要走 error 态就无法区分。
+ */
+const historyRequested = ref(false)
+const historyLoading = ref(false)
+
+/**
+ * 履历版本。**类型必须是 `ChainReportVersion[] | null`，不能初始化为 `[]`**。
+ *
+ * <p>`null` → 「取不到」（请求失败 / 后端吞了 BlockchainException / 从未请求）；
+ * `[]` → 「查到了，链上确实一个版本都没有」。</p>
+ *
+ * <p>若初始化为 `[]`，那么 `versions.length === 0` 在 Fabric 掉线时也恒成立，
+ * 页面会显示中性的「链上暂无该报告的版本记录」——把「取不到」伪装成「确实没有」，
+ * 正是 T-22-16 声称要消除的混同，而那时其余所有用例仍然全绿。</p>
+ */
+const chainVersions = ref<ChainReportVersion[] | null>(null)
+
+/** 四态：loading → error → empty → populated（error 先于 empty 判定） */
+const chainHistoryState = computed<'loading' | 'error' | 'empty' | 'populated'>(() => {
+  if (historyLoading.value) return 'loading'
+  const versions = chainVersions.value
+  if (versions === null || versions === undefined) return 'error'
+  return versions.length === 0 ? 'empty' : 'populated'
+})
+
+/** 版本数提示二选一（§S5：不并排、不加第三句计数） */
+const chainVersionCount = computed(() => chainVersions.value?.length ?? 0)
+
+/**
+ * 倒序表格行：最新在第 1 行，版本号从总数递减到 1。
+ *
+ * 后端已按「最新在前」返回，这里只负责把绝对版本号配上——
+ * 版本号是**位置事实**（第 n 版 = 第 n 次上链），不是数组下标。
+ */
+const chainHistoryRows = computed(() => {
+  const versions = chainVersions.value ?? []
+  const total = versions.length
+  return versions.map((version, index) => ({ version, number: total - index }))
+})
+
+/** 快照版本 → 文案；未知值原样显示（§S5） */
+function schemaVersionText(schemaVersion?: string | null): string {
+  if (schemaVersion === 'v1') return t('chainHistory.schemaV1')
+  if (schemaVersion === 'v2') return t('chainHistory.schemaV2')
+  return schemaVersion || '—'
+}
+
+/**
+ * 请求链上履历（只应在展开时调用）。
+ *
+ * <p><b>失败时把 chainVersions 置 null，不置空数组：</b>这是 error 态与 empty 态
+ * 的唯一区分点。异常不能吞成 `[]`，否则前端无法把「Fabric 取不到」讲给用户。</p>
+ */
+async function loadChainHistory(): Promise<void> {
+  if (!reportId.value) return
+  historyLoading.value = true
+  historyRequested.value = true
+  try {
+    const detail = await getReport(reportId.value, { includeChainHistory: true })
+    // 后端在链码异常时把 chainVersions 留 null（详情主数据仍成功返回），
+    // 因此「请求成功但没有字段」= 取不到，必须是 null 而不是 []
+    chainVersions.value = detail?.chainVersions ?? null
+  } catch {
+    chainVersions.value = null
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+/**
+ * 展开即请求，且只请求一次。
+ *
+ * <p>收起不发请求；重复展开不重复请求（用户点「刷新」才重试）。
+ * 报告切换（路由参数变化）时清空，避免上一份报告的履历显示在下一份上。</p>
+ *
+ * <p>用 {@code watch} 而不是 {@code el-collapse} 的 {@code @change}：两者语义等价，
+ * 但 watcher 让「展开 → 请求」这条链在测试里可以直接由 ref 赋值驱动，
+ * 不必依赖组件库事件签名（那层一旦变化，测试会静默退化成不验任何东西）。</p>
+ */
+watch(historyExpanded, (names) => {
+  if (!names || names.length === 0) return
+  if (historyRequested.value) return
+  void loadChainHistory()
+})
+
+watch(reportId, () => {
+  historyExpanded.value = []
+  historyRequested.value = false
+  historyLoading.value = false
+  chainVersions.value = null
+})
 
 /**
  * AI 上下文：本页是「当前实体」最完整的宿主——实体主键直接来自路由参数，
@@ -810,6 +913,75 @@ onUnmounted(() => clearAiContext())
           <div v-else class="text-muted">
             {{ t('carbonReportDetail.notOnChainYet') }}
           </div>
+
+          <!-- ============ 上链履历（§S5：在同一分区内，不新增第 7 个 DataPanel）============ -->
+          <!-- 默认收起；展开才请求（不展开不打 Fabric）。
+               本页是企业（ENTERPRISE）唯一路由，Phase 8 R1（T-10-03）明令企业端不暴露
+               任何交易哈希与外部浏览器链接；版本身份只用「第 N 版 + 时间 + 周期」表达。
+               注意：连注释里也不写那两个被禁的词——DOM 断言是逐字扫描 html 的。 -->
+          <el-collapse
+            v-model="historyExpanded"
+            class="chain-history"
+            data-testid="chain-history"
+          >
+            <el-collapse-item name="history" :title="t('chainHistory.title')">
+              <!-- 第一行恒为静态说明：与四态无关，也不触发任何请求 -->
+              <p class="chain-history-hint">{{ t('chainHistory.hint') }}</p>
+
+              <div v-if="chainHistoryState === 'loading'" class="chain-history-state">
+                <el-skeleton :rows="1" animated />
+                <span class="chain-history-muted">{{ t('chainHistory.loading') }}</span>
+              </div>
+
+              <!-- error 必须先于 empty：null（取不到）与 []（确实没有）是两种输入 -->
+              <div v-else-if="chainHistoryState === 'error'" class="chain-history-state">
+                <span class="chain-history-error">{{ t('chainHistory.error') }}</span>
+                <el-button size="small" @click="loadChainHistory">{{ t('common.refresh') }}</el-button>
+              </div>
+
+              <div v-else-if="chainHistoryState === 'empty'" class="chain-history-state">
+                <span class="chain-history-muted">{{ t('chainHistory.empty') }}</span>
+              </div>
+
+              <template v-else>
+                <el-table :data="chainHistoryRows" size="small" class="chain-history-table">
+                  <!-- 表头复用 versionLabel（「第 N 版」），单元格填真实序号：
+                       §S5 规定 chainHistory 只有 14 键，col* 四个键各管一列，
+                       版本列的文案由 versionLabel 承担，不新增第 15 个键。 -->
+                  <el-table-column :label="t('chainHistory.versionLabel', { n: 'N' })" min-width="90">
+                    <template #default="{ row }">
+                      {{ t('chainHistory.versionLabel', { n: row.number }) }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column :label="t('chainHistory.colTime')" min-width="170">
+                    <template #default="{ row }">{{ formatDateTime(row.version.createdAt) }}</template>
+                  </el-table-column>
+                  <el-table-column :label="t('chainHistory.colPeriod')" min-width="110">
+                    <template #default="{ row }">{{ row.version.accountingPeriod || '—' }}</template>
+                  </el-table-column>
+                  <el-table-column :label="t('chainHistory.colTotal')" min-width="140" align="right">
+                    <template #default="{ row }">
+                      <span class="tabular-nums">
+                        {{ row.version.totalEmission
+                          ? `${formatNumber(Number(row.version.totalEmission))} tCO₂e`
+                          : '—' }}
+                      </span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column :label="t('chainHistory.colSchema')" min-width="130">
+                    <template #default="{ row }">{{ schemaVersionText(row.version.schemaVersion) }}</template>
+                  </el-table-column>
+                </el-table>
+
+                <!-- 版本数提示互斥二选一（§S5：不并排、不加第三句计数） -->
+                <p class="chain-history-note">
+                  {{ chainVersionCount > 1
+                    ? t('chainHistory.overwrittenNote', { count: chainVersionCount })
+                    : t('chainHistory.firstVersionNote') }}
+                </p>
+              </template>
+            </el-collapse-item>
+          </el-collapse>
         </div>
       </DataPanel>
 
@@ -1019,6 +1191,47 @@ onUnmounted(() => clearAiContext())
   font-size: 14px;
   color: var(--el-text-color-placeholder);
   padding: var(--space-2) 0;
+}
+
+/* ==================== 上链履历（§S5）==================== */
+/* 只用既有令牌：零裸 hex、零 gradient、零 box-shadow、零新字号。 */
+.chain-history {
+  margin-top: var(--space-4);
+  border-top: 1px solid var(--pen-border);
+}
+
+.chain-history-hint {
+  margin: 0 0 var(--space-3);
+  font-size: var(--fs-sub);
+  font-weight: 400;
+  color: var(--pen-muted);
+}
+
+.chain-history-state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+}
+
+.chain-history-muted {
+  font-size: var(--fs-sub);
+  color: var(--pen-muted);
+}
+
+.chain-history-error {
+  font-size: var(--fs-sub);
+  color: var(--el-color-warning);
+}
+
+.chain-history-note {
+  margin: var(--space-3) 0 0;
+  font-size: var(--fs-sub);
+  color: var(--pen-muted);
+}
+
+.chain-history-table .tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 .detail-bottom-actions {
