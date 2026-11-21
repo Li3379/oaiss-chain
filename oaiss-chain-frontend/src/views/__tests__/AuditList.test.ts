@@ -5,7 +5,15 @@ import { ref } from 'vue'
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key,
+    // 默认直出 key（既有 13 条用例依赖这个行为，不能改成返回真实文案）。
+    // 但带插值的调用要能把参数拼进去：`formulaLine` / `factorNoteOfficial` /
+    // `reasonBasis*` / `auditList.reviewRound` 的断言就是「参数到底有没有被填」，
+    // 只拿到裸 key 等于什么都没验。
+    t: (key: string, params?: Record<string, unknown>) => (
+      params && Object.keys(params).length > 0
+        ? `${key} ${Object.entries(params).map(([k, v]) => `${k}=${String(v)}`).join(' ')}`
+        : key
+    ),
     locale: ref('zh-CN'),
   }),
 }))
@@ -33,6 +41,7 @@ vi.mock('element-plus', async (importOriginal) => {
 })
 
 import AuditList from '../auditor/AuditList.vue'
+import EmissionDataPanel from '../../components/EmissionDataPanel.vue'
 import { getReport, reviewReport } from '../../api/carbon'
 import {
   getMyReviewerQualification,
@@ -71,10 +80,35 @@ const stubs = {
     props: ['data', 'border', 'emptyText'],
   },
   'el-table-column': {
+    // 六列对照表在 stub 下只渲染 data[0]；逐行断言必须走 vm 计算属性
+    // （comparisonRows），不能数 DOM 行——这是既有事实，不是本轮的妥协。
     template: '<td><slot :row="row ?? {}" :$index="0" /></td>',
-    props: ['prop', 'label', 'minWidth', 'width', 'fixed', 'showOverflowTooltip', 'row'],
+    props: ['prop', 'label', 'minWidth', 'width', 'fixed', 'showOverflowTooltip', 'row', 'align', 'headerAlign'],
   },
-  'el-tag': { template: '<span class="el-tag"><slot /></span>', props: ['type'] },
+  'el-tag': {
+    template: '<span class="el-tag"><slot /></span>',
+    props: ['type', 'effect', 'size', 'closable'],
+  },
+  'el-collapse': {
+    template: '<div class="el-collapse"><slot /></div>',
+    props: ['modelValue'],
+    emits: ['update:modelValue'],
+  },
+  'el-collapse-item': {
+    // 必须同时透出 #title 与默认插槽：折叠标题（auditList.emissionDetail）与
+    // 折叠体（nationalDetailHint + EmissionDataPanel）都要能被断言看到。
+    // 组件用的是 `:title` 属性而不是 #title 插槽，故 stub 把它渲染进标题行。
+    template: '<div class="el-collapse-item"><div class="el-collapse-item__title">{{ title }}<slot name="title" /></div><div class="el-collapse-item__content"><slot /></div></div>',
+    props: ['title', 'name'],
+  },
+  'el-descriptions': {
+    template: '<div class="el-descriptions"><slot /></div>',
+    props: ['column', 'border', 'size'],
+  },
+  'el-descriptions-item': {
+    template: '<div class="el-descriptions-item"><span class="el-descriptions-item__label">{{ label }}</span><span class="el-descriptions-item__content"><slot /></span></div>',
+    props: ['label'],
+  },
   'el-pagination': {
     template: '<div class="el-pagination"></div>',
     props: ['currentPage', 'pageSize', 'background', 'pageSizes', 'layout', 'total'],
@@ -530,6 +564,235 @@ describe('AuditList.vue', () => {
     await flushPromises()
     expect(vm.reviewingRow?.reportNo).toBe('RPT-011')
     expect(vm.reviewingRow?.intensityCode).toBe('INTENSITY_NORMAL')
+
+    wrapper.unmount()
+  })
+
+  // ==================== 审核一屏四块（REQ-S3-01..04）====================
+
+  it('两数报告：弹窗内不出现国标参数术语，也不挂载 EmissionDataPanel', async () => {
+    // 两数载荷**确实带** nationalStandardInputs（含因子三要素），但没有 templateType。
+    // 这是 REQ-S3-03 要防的真实误伤：若按「有没有该节点」判断就会误挂 25 参明细面板。
+    const emissionData = JSON.stringify({
+      scope1: 2000,
+      scope2: [{ name: '净购入电量', activity_data: 12345, emission_factor: 0.5703 }],
+      nationalStandardInputs: {
+        purchasedElectricity: 12345,
+        electricityEmissionFactor: 0.5703,
+        gridEmissionFactor: 0.5703,
+        gridFactorYear: 2022,
+        gridFactorSource: '生态环境部 2023-02-04 通知（环办气候函）',
+      },
+      dataSource: { type: 'METERED', voucherNo: 'V-001', issuer: '某机构', issuedOn: '2026-03-15' },
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      showNationalDetail: boolean
+    }
+    vm.openReviewDialog({ ...baseReport, emissionData } as unknown as typeof baseReport)
+    await flushPromises()
+
+    // 判据落在 templateType 上：两数载荷 → false
+    expect(vm.showNationalDetail).toBe(false)
+    // 整块不渲染：不是「渲染一个空的折叠项」
+    expect(wrapper.find('.el-collapse').exists()).toBe(false)
+    expect(wrapper.findComponent(EmissionDataPanel).exists()).toBe(false)
+    // 禁用词断言（UI-SPEC Forbidden Terms 的验收原文）
+    expect(wrapper.html()).not.toMatch(/国标参数|NCV|碳氧化率|基准值|低位发热量/)
+
+    wrapper.unmount()
+  })
+
+  it('历史 25 参报告：折叠区存在且默认收起（model-value 为空数组）', async () => {
+    const emissionData = JSON.stringify({
+      scope1: [{ name: '原煤', activity_data: 100, emission_factor: 2.5 }],
+      nationalStandardInputs: { templateType: 'POWGEN_25', rawCoalNcv: 20000, rawCoalCc: 26.18 },
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      showNationalDetail: boolean
+      nationalDetailExpanded: string[]
+    }
+    vm.openReviewDialog({ ...baseReport, emissionData } as unknown as typeof baseReport)
+    await flushPromises()
+
+    expect(vm.showNationalDetail).toBe(true)
+    expect(wrapper.find('.el-collapse').exists()).toBe(true)
+    // 默认收起：展开态数组为空，否则主信息会被挤出「一屏」
+    expect(vm.nationalDetailExpanded).toEqual([])
+    expect(wrapper.find('.el-collapse').text()).toContain('auditList.emissionDetail')
+    expect(wrapper.find('.el-collapse').text()).toContain('auditReview.nationalDetailHint')
+    // 历史载荷允许在折叠区内出现原始参数（Forbidden Terms 只约束两数报告的新增文案）
+    expect(wrapper.findComponent(EmissionDataPanel).exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('来源未声明：渲染中性 chip 与说明；判据是 type，不是 voucherNo', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      hasDeclaredSource: boolean
+    }
+
+    // 只有凭证编号、没有来源类型 → 未声明（不得因 voucherNo 非空就判成已声明）
+    vm.openReviewDialog({
+      ...baseReport,
+      dataSource: { type: '', voucherNo: 'X-1' },
+      emissionData: '{}',
+    } as unknown as typeof baseReport)
+    await flushPromises()
+
+    expect(vm.hasDeclaredSource).toBe(false)
+    const chip = wrapper.find('[data-testid="source-undeclared"]')
+    expect(chip.exists()).toBe(true)
+    expect(chip.text()).toBe('auditReview.sourceUndeclared')
+    expect(wrapper.text()).toContain('auditReview.sourceEmptyHint')
+    // 不得渲染成 warning / danger（未声明不是违规）
+    expect(wrapper.find('[data-testid="source-undeclared"]').classes()).not.toContain('el-tag--danger')
+    expect(wrapper.find('.el-descriptions').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('来源已声明：四行 el-descriptions 可见（凭证编号为空时渲染 —）', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      hasDeclaredSource: boolean
+      sourceTypeLabel: string
+    }
+    vm.openReviewDialog({
+      ...baseReport,
+      dataSource: { type: 'THIRD_PARTY_REPORT', voucherNo: '', issuer: '山西省生态环境厅', issuedOn: '2026-03-15' },
+      emissionData: '{}',
+    } as unknown as typeof baseReport)
+    await flushPromises()
+
+    expect(vm.hasDeclaredSource).toBe(true)
+    expect(vm.sourceTypeLabel).toBe('twoNumber.sourceTypeThirdPartyReport')
+    expect(wrapper.find('[data-testid="source-undeclared"]').exists()).toBe(false)
+    const descriptions = wrapper.find('.el-descriptions')
+    expect(descriptions.exists()).toBe(true)
+    // 已声明但没填凭证号是合法状态：单元格渲染 —，而不是把整块判成「未声明」
+    expect(descriptions.findAll('.el-descriptions-item')).toHaveLength(4)
+    expect(descriptions.text()).toContain('—')
+
+    wrapper.unmount()
+  })
+
+  it('对照表无上期：整列 priorMissing / consistentUncomparable / deltaNotApplicable', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      comparisonRows: Array<{ prior: number | null; consistency: string; deltaText: string | null; reason: { key: string | null; literal?: string } }>
+    }
+    vm.openReviewDialog({
+      ...baseReport,
+      emissionData: '{}',
+      priorEmission: null,
+    } as unknown as typeof baseReport)
+    await flushPromises()
+
+    // 逐行断言走 vm 计算属性：el-table stub 只渲染 data[0]，数 DOM 行会得出错误结论
+    expect(vm.comparisonRows.length).toBeGreaterThanOrEqual(3)
+    expect(vm.comparisonRows.every((r) => r.prior === null)).toBe(true)
+    expect(vm.comparisonRows.every((r) => r.consistency === 'uncomparable')).toBe(true)
+    expect(vm.comparisonRows.every((r) => r.deltaText === null)).toBe(true)
+    // 本期有值 → R6「—」；本期 null → R5「本期未申报」（R5 优先于 R6）
+    for (const row of vm.comparisonRows) {
+      if (row.reason.key === null) {
+        expect(row.reason.literal).toBe('—')
+      } else {
+        expect(row.reason.key).toBe('auditReview.reasonCurrentUndeclared')
+      }
+    }
+
+    wrapper.unmount()
+  })
+
+  it('scope2 算式：三要素齐全时渲染算式行；缺电量或因子时渲染不可用文案', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      closeReviewDialog: () => void
+      scope2Formula: { available: boolean; text: string }
+      factorNote: { kind: string; text: string }
+    }
+
+    vm.openReviewDialog({
+      ...baseReport,
+      emissionData: '{}',
+      purchasedElectricity: 12345,
+      electricityEmissionFactor: 0.5703,
+      scope2Emission: 7040.3637,
+      gridFactorYear: 2022,
+      gridFactorSource: '生态环境部 2023-02-04 通知（环办气候函）',
+    } as unknown as typeof baseReport)
+    await flushPromises()
+
+    expect(vm.scope2Formula.available).toBe(true)
+    // t() 在测试里被 mock 成「key + 参数」：断言的是参数真的被填进去了
+    expect(vm.scope2Formula.text).toContain('electricity=12,345')
+    expect(vm.scope2Formula.text).toContain('factor=0.5703')
+    expect(vm.scope2Formula.text).toContain('scope2=7,040.36')
+    expect(vm.factorNote.kind).toBe('official')
+    expect(vm.factorNote.text).toContain('year=2022')
+
+    vm.closeReviewDialog()
+    await flushPromises()
+
+    // 缺因子 → 不可用，**不用 0 代替缺失**
+    vm.openReviewDialog({
+      ...baseReport,
+      emissionData: '{}',
+      purchasedElectricity: 12345,
+      electricityEmissionFactor: null,
+      scope2Emission: null,
+    } as unknown as typeof baseReport)
+    await flushPromises()
+
+    expect(vm.scope2Formula.available).toBe(false)
+    expect(vm.scope2Formula.text).toBe('auditReview.formulaUnavailable')
+    expect(vm.scope2Formula.text).not.toContain('0')
+
+    wrapper.unmount()
+  })
+
+  it('轮次 chip 用 reviewRoundOf（status=4,last=1 → 第 1 次；status=1,last=1 → 第 2 次）', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      openReviewDialog: (row: typeof baseReport) => void
+      showReviewRound: number
+    }
+
+    // 被驳回（status=4, last=1）→ 第 1 次（刚走完第 1 轮）
+    vm.openReviewDialog({ ...baseReport, status: 4, lastReviewRound: 1 } as unknown as typeof baseReport)
+    await flushPromises()
+    expect(vm.showReviewRound).toBe(1)
+
+    // 同一 lastReviewRound，但重提待审（status=1）→ 第 2 次
+    vm.openReviewDialog({ ...baseReport, status: 1, lastReviewRound: 1 } as unknown as typeof baseReport)
+    await flushPromises()
+    expect(vm.showReviewRound).toBe(2)
 
     wrapper.unmount()
   })

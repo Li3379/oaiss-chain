@@ -102,6 +102,57 @@ export interface CarbonReportResponse {
   intensityCode?: string | null
   /** 给审核员看的可解释文案；仅 INTENSITY_OUT_OF_RANGE 时非空 */
   intensityDetail?: string | null
+  // ===== 审核一屏的只读事实（Phase 22 / REQ-S3-01..04，只有详情与审核返回会填）=====
+  //
+  // 这一组全部由**服务端**从载荷解析后下发，前端不得自行解析 emissionData，
+  // 也不得回退到 systemPresets 的 GRID_FACTOR_* 常量（D-22-07 / D-22-10）。
+  /** 数据来源声明；未声明为 null（判据是 type 为空，不是 voucherNo 为空） */
+  dataSource?: DataSourceDeclaration | null
+  /** 后端确认的电网排放因子年度；载荷未带该键为 null */
+  gridFactorYear?: number | null
+  /** 因子权威出处字符串；载荷未带该键为 null */
+  gridFactorSource?: string | null
+  /** 本期净购入电量（MWh）；载荷未带该键为 null */
+  purchasedElectricity?: number | null
+  /** 本期实际应用的电网排放因子；载荷未带该键为 null */
+  electricityEmissionFactor?: number | null
+  /** 该企业上一期非驳回报告的同一组排放项；无上期为 null（不得补 0） */
+  priorEmission?: PriorEmission | null
+  /** 最近一次审核轮次 = MAX(round_no)；无审核历史为 null（不是 0） */
+  lastReviewRound?: number | null
+  /** 本次审核是否已成功上链（只在审核响应里被赋值） */
+  chainCommitted?: boolean | null
+  /** 上链失败的可读原因；chainCommitted 为 true 时为 null */
+  chainFailureReason?: string | null
+}
+
+/**
+ * 数据来源声明（后端 `DataSourceDeclarationDto`）。
+ *
+ * 未声明时整个对象为 null：判据是 `type` 为空——只填了凭证编号而没有来源类型的
+ * 对象不是可判定的声明（D-22-08）。已声明但没填凭证号是合法状态，必须区分开。
+ */
+export interface DataSourceDeclaration {
+  /** METERED / OFFICIAL_DEFAULT / THIRD_PARTY_REPORT */
+  type: string
+  voucherNo?: string | null
+  issuer?: string | null
+  issuedOn?: string | null
+}
+
+/**
+ * 上期同一组排放项（后端 `PriorEmissionDto`）。
+ *
+ * 缺字段时该行的「排放报告(核查前)」格渲染「无上期」，**不得补 0**：
+ * 0 表示「上期确实没有这项排放」，与「没有上期报告」是两件事。
+ */
+export interface PriorEmission {
+  reportNo?: string | null
+  accountingPeriod?: string | null
+  scope1Emission?: number | null
+  scope2Emission?: number | null
+  scope3Emission?: number | null
+  totalEmission?: number | null
 }
 
 /** 审核请求 */

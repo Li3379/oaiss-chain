@@ -41,6 +41,12 @@ import type {
   ReviewerStatisticsResponse,
 } from '../../types'
 import { formatAttachmentSize, formatDateTime, formatNumber } from '../../utils/format'
+import {
+  buildComparisonRows,
+  hasNationalParams,
+  REVIEWABLE_STATUSES,
+  reviewRoundOf,
+} from '../../utils/auditReviewScreen'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
@@ -103,6 +109,18 @@ const qualificationLoadState = ref<'loading' | 'loaded' | 'failed'>('loading')
 const reviewDialogVisible = ref(false)
 const reviewForm = ref<ReviewFormState>({ ...EMPTY_REVIEW_FORM })
 const reviewSubmitting = ref(false)
+
+/**
+ * 审核意见为空的行内校验标记（Task 3 的 UI 第一道，REQ-S3-04 / §S4）。
+ *
+ * 为什么是布尔而不是只在 toast 里说：toast 三秒就消失，而审核员此刻要看的是
+ * 「哪里错了、改哪一个表单域」。行内文案留在 textarea 下方，直到他输入内容。
+ * 提交按钮**不禁用**——禁用而不解释是死路，行内文案已经解释了原因。
+ */
+const commentError = ref(false)
+
+/** 聚焦目标：校验失败时把光标送到真正要改的地方，而不是只弹一个 toast */
+const commentInputRef = ref<{ focus?: () => void } | null>(null)
 
 const quickRejectReasons = [
   'quickReasons.voucherMismatch',
@@ -309,7 +327,134 @@ const applyRulePrecheckComment = () => {
   ElMessage.success(t('auditList.appliedRulePrecheckTip'))
 }
 
-const REVIEWABLE_STATUSES = new Set([1, 2])
+/* ==================== 审核一屏四块（REQ-S3-01..04） ==================== */
+
+/**
+ * 本次审核的轮次（§S5 谓词 B）。
+ *
+ * 直接调 `reviewRoundOf`，只传 `status` 与 `lastReviewRound`——**刻意不传 activeTab**。
+ * 轮次是报告自身属性，与审核员此刻在哪个队列里看它无关；把 tab 传进来就会让
+ * 同一条重提报告在两个标签页显示两个值（§S5 的修正点）。
+ */
+const showReviewRound = computed(() => reviewRoundOf(reviewingRow.value))
+
+/**
+ * 面板形态分流（REQ-S3-03）：判据是 `templateType`，不是「有没有 nationalStandardInputs」。
+ * 两数载荷也带 nationalStandardInputs（含因子三要素），按存在性判断会误挂 25 参明细。
+ */
+const showNationalDetail = computed(() => hasNationalParams(reviewingRow.value?.emissionData))
+
+/** 历史明细折叠区默认收起（§S1：默认展开会把主信息挤出「一屏」） */
+const nationalDetailExpanded = ref<string[]>([])
+
+/** 对照表行集（六列 × 七种取值状态全部由纯函数穷举，见 auditReviewScreen.test.ts） */
+const comparisonRows = computed(() => buildComparisonRows(
+  reviewingRow.value,
+  reviewingRow.value?.priorEmission ?? null,
+  reviewingRow.value?.dataSource ?? null,
+))
+
+/** 来源已声明：`dataSource` 非空且 type 非空（判据是 type，不是 voucherNo） */
+const hasDeclaredSource = computed(() => {
+  const ds = reviewingRow.value?.dataSource
+  return Boolean(ds && (ds.type ?? '').trim())
+})
+
+/** 来源类型枚举 → i18n key（复用企业侧既有 twoNumber.sourceType*） */
+const sourceTypeLabel = computed(() => {
+  switch ((reviewingRow.value?.dataSource?.type ?? '').trim()) {
+    case 'METERED':
+      return t('twoNumber.sourceTypeMetered')
+    case 'OFFICIAL_DEFAULT':
+      return t('twoNumber.sourceTypeOfficialDefault')
+    case 'THIRD_PARTY_REPORT':
+      return t('twoNumber.sourceTypeThirdPartyReport')
+    default:
+      return reviewingRow.value?.dataSource?.type ?? '—'
+  }
+})
+
+/**
+ * scope2 算式行（REQ-S3-02 / §S2）。
+ *
+ * 三要素全部来自 DTO：电量、因子、结果。缺任一要素就返回 unavailable——
+ * **永不以 0 代替缺失**，0 会被读成「本期无间接排放」，那是替企业背书。
+ */
+const scope2Formula = computed(() => {
+  const row = reviewingRow.value
+  const electricity = row?.purchasedElectricity
+  const factor = row?.electricityEmissionFactor
+  const scope2 = row?.scope2Emission
+  if (electricity === null || electricity === undefined
+    || factor === null || factor === undefined
+    || scope2 === null || scope2 === undefined) {
+    return { available: false as const, text: t('auditReview.formulaUnavailable') }
+  }
+  return {
+    available: true as const,
+    text: t('auditReview.formulaLine', {
+      electricity: formatNumber(electricity, '—', 2),
+      factor: formatNumber(factor, '—', 4),
+      scope2: formatNumber(scope2, '—', 2),
+    }),
+  }
+})
+
+/**
+ * 因子脚注三态（§S2，互斥且按此优先级）。
+ *
+ * 1. 后端下发了年度与出处 → 官方口径（年度/出处逐字取后端字段）；
+ * 2. 历史载荷但后端未下发 → 企业填报口径（提示「非平台下发」）；
+ * 3. 两数报告但后端未下发 → 无法核对（这一年度的哨兵，不是错误）。
+ */
+const factorNote = computed(() => {
+  const year = reviewingRow.value?.gridFactorYear
+  const source = (reviewingRow.value?.gridFactorSource ?? '').trim()
+  if (year !== null && year !== undefined && source) {
+    return { kind: 'official' as const, text: t('auditReview.factorNoteOfficial', { year, source }) }
+  }
+  if (showNationalDetail.value) {
+    return { kind: 'enterprise' as const, text: t('auditReview.factorNoteEnterprise') }
+  }
+  return { kind: 'missing' as const, text: t('auditReview.factorYearMissing') }
+})
+
+/**
+ * 差异原因格的渲染文本：`key` 为 null 时直接用 `literal`（`—`）。
+ * `—` 是「无须解释」的占位符，不是一句话，故不进 i18n（见 auditReviewScreen 注释）。
+ *
+ * 入参做了空值兜底：el-table 在没有数据行时会以空对象渲染单元格。
+ */
+function reasonText(row: { reason?: { key: string | null; params?: Record<string, string>; literal?: string } } | null | undefined): string {
+  const reason = row?.reason
+  if (reason?.key) return t(reason.key, reason.params ?? {})
+  return reason?.literal ?? '—'
+}
+
+/** 一致性三态 → i18n key（**不着色**：一致/不可比用 muted，不一致用 ink+600） */
+function consistencyText(consistency: 'consistent' | 'inconsistent' | 'uncomparable' | string | undefined): string {
+  switch (consistency) {
+    case 'consistent':
+      return t('auditReview.consistentYes')
+    case 'inconsistent':
+      return t('auditReview.consistentNo')
+    default:
+      return t('auditReview.consistentUncomparable')
+  }
+}
+
+/** 本期值：null → 「未申报」（**绝不渲染成 0**） */
+function currentText(value: number | null | undefined): string {
+  return value === null || value === undefined ? t('auditReview.undeclared') : formatNumber(value, '—', 2)
+}
+
+/** 上期值：null → 「无上期」（**绝不渲染成 0**） */
+function priorText(value: number | null | undefined): string {
+  return value === null || value === undefined ? t('auditReview.priorMissing') : formatNumber(value, '—', 2)
+}
+
+// REVIEWABLE_STATUSES 从 utils/auditReviewScreen 导入：轮次显示与弹窗闸门必须共用
+// 同一份状态集定义，本地再写一份 Set([1,2]) 迟早会与轮次公式漂移（§S5 的两谓词分工）。
 const STATUS_TEXT_FALLBACK: Record<number, string> = {
   0: 'Draft',
   1: 'Submitted',
@@ -433,6 +578,7 @@ function openReviewDialog(row: ReviewerTableRow): void {
     approved: true,
     comment: '',
   }
+  commentError.value = false
   reviewDialogVisible.value = true
 
   // 再异步补详情：强度只在 getReport（单条）里计算。
@@ -475,6 +621,7 @@ function closeReviewDialog(): void {
   clearAiContext()
   reviewSubmitting.value = false
   reviewForm.value = { ...EMPTY_REVIEW_FORM }
+  commentError.value = false
 }
 
 async function submitReview(): Promise<void> {
@@ -728,7 +875,7 @@ onUnmounted(() => clearAiContext())
       </template>
     </DataPanel>
 
-    <el-dialog v-model="reviewDialogVisible" :title="t('auditList.dialogTitle')" width="600px" destroy-on-close>
+    <el-dialog v-model="reviewDialogVisible" :title="t('auditList.dialogTitle')" width="880px" destroy-on-close>
       <!-- 强度评估加载态：详情请求在途时给一行明确提示，不让审核员以为界面卡住 -->
       <div v-if="intensityLoading" class="intensity-loading" data-testid="intensity-loading">
         <el-skeleton :rows="1" animated />
@@ -753,28 +900,107 @@ onUnmounted(() => clearAiContext())
         <p class="intensity-alert__note">{{ t('auditList.intensityAlertNote') }}</p>
       </el-alert>
 
-      <el-form label-width="110px">
-        <el-form-item :label="t('auditList.emissionDetail')">
-          <EmissionDataPanel :data="reviewingRow?.emissionData" />
-        </el-form-item>
-        <el-form-item :label="t('auditList.labelSignature')">
-          <el-tag
-            :type="rowSignatureValid === false ? 'danger' : rowSignatureValid === true ? 'success' : 'info'"
-          >
-            <template v-if="rowSignatureValid === true">{{ t('auditList.sigValid') }}</template>
-            <template v-else-if="rowSignatureValid === false">{{ t('auditList.sigInvalid') }}</template>
-            <template v-else-if="rowHasSignature">{{ t('auditList.sigSigned') }}</template>
-            <template v-else>{{ t('auditList.sigUnsigned') }}</template>
-          </el-tag>
-          <span
-            v-if="rowSignatureValid === false"
-            class="signature-warn"
-          >{{ t('auditList.invalidApproveHint') }}</span>
-        </el-form-item>
+      <!-- ============================================================
+           [A] 待审两数（只读）—— REQ-S3-01(a) + REQ-S3-02 + REQ-S3-03
+           结构铁律：只读区**不得**包在 el-form / el-form-item 里。
+           六列对照表在 label-width=110px 的 form-item 内装不下，层次也读不出来。
+           ============================================================ -->
+      <section class="review-block" data-testid="review-block-two-number">
+        <div class="review-block__head">
+          <h3 class="review-block__title">{{ t('auditReview.sectionTwoNumber') }}</h3>
+          <div class="review-block__chips">
+            <el-tag type="info" effect="plain" size="small" data-testid="review-round-chip">
+              {{ t('auditList.reviewRound', { n: showReviewRound }) }}
+            </el-tag>
+            <el-tag
+              :type="rowSignatureValid === false ? 'danger' : rowSignatureValid === true ? 'success' : 'info'"
+              size="small"
+            >
+              <template v-if="rowSignatureValid === true">{{ t('auditList.sigValid') }}</template>
+              <template v-else-if="rowSignatureValid === false">{{ t('auditList.sigInvalid') }}</template>
+              <template v-else-if="rowHasSignature">{{ t('auditList.sigSigned') }}</template>
+              <template v-else>{{ t('auditList.sigUnsigned') }}</template>
+            </el-tag>
+          </div>
+        </div>
+        <p v-if="rowSignatureValid === false" class="signature-warn">{{ t('auditList.invalidApproveHint') }}</p>
 
-        <!-- 佐证附件区块：审核员必须能看见并下载企业上传的凭据，再决定通过/驳回 -->
-        <el-form-item :label="t('auditList.labelAttachments')">
-          <div class="review-attachments" data-testid="review-attachments">
+        <!-- 六列对照表：表头逐字对齐官方《核查结果数据表》。
+             「是否一致」只靠字重与墨色区分，**不着色**（不一致不是错误）。 -->
+        <el-table :data="comparisonRows" size="small" border class="comparison-table" data-testid="comparison-table">
+          <el-table-column
+            :label="t('auditReview.colItem')"
+            min-width="180"
+          >
+            <template #default="{ row }">{{ t(row.itemKey) }}</template>
+          </el-table-column>
+          <el-table-column :label="t('auditReview.colPrior')" min-width="110" align="right">
+            <template #default="{ row }"><span class="num">{{ priorText(row.prior) }}</span></template>
+          </el-table-column>
+          <el-table-column :label="t('auditReview.colCurrent')" min-width="110" align="right">
+            <template #default="{ row }"><span class="num">{{ currentText(row.current) }}</span></template>
+          </el-table-column>
+          <el-table-column :label="t('auditReview.colConsistent')" min-width="110">
+            <template #default="{ row }">
+              <span :class="['consistency', `consistency--${row.consistency}`]">{{ consistencyText(row.consistency) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('auditReview.colDelta')" min-width="110" align="right">
+            <template #default="{ row }">
+              <span class="num">{{ row.deltaText ?? t('auditReview.deltaNotApplicable') }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('auditReview.colReason')" min-width="110">
+            <template #default="{ row }">{{ reasonText(row) }}</template>
+          </el-table-column>
+        </el-table>
+
+        <!-- 范围二算式行 + 因子脚注（全部来自后端 DTO，前端不解析载荷、不回退常量） -->
+        <p class="formula-line" :class="{ 'formula-line--unavailable': !scope2Formula.available }" data-testid="scope2-formula">
+          {{ scope2Formula.text }}
+        </p>
+        <p class="factor-note" :data-factor-note="factorNote.kind">{{ factorNote.text }}</p>
+
+        <!-- 表下口径说明：本系统不逐项采集文字理由，理由整单记入审核意见 -->
+        <p class="table-footnote">{{ t('auditReview.tableFootnote') }}</p>
+
+        <!-- 形态分流：只有历史 25 参报告（templateType 非空）才渲染折叠区，且默认收起。
+             两数报告整块不渲染，也不挂载 EmissionDataPanel（REQ-S3-03 原文）。 -->
+        <el-collapse v-if="showNationalDetail" v-model="nationalDetailExpanded" class="national-detail">
+          <el-collapse-item :title="t('auditList.emissionDetail')" name="national">
+            <p class="national-detail__hint">{{ t('auditReview.nationalDetailHint') }}</p>
+            <EmissionDataPanel :data="reviewingRow?.emissionData" />
+          </el-collapse-item>
+        </el-collapse>
+      </section>
+
+      <!-- [B] 数据来源声明 —— REQ-S3-01(b) / REQ-S3-04 / D-22-08 -->
+      <section class="review-block" data-testid="review-block-source">
+        <div class="review-block__head">
+          <h3 class="review-block__title">{{ t('auditReview.sectionSource') }}</h3>
+        </div>
+        <el-descriptions v-if="hasDeclaredSource" :column="2" border size="small">
+          <el-descriptions-item :label="t('twoNumber.sourceTypeLabel')">{{ sourceTypeLabel }}</el-descriptions-item>
+          <el-descriptions-item :label="t('twoNumber.sourceVoucherNo')">
+            <span class="voucher-no">{{ reviewingRow?.dataSource?.voucherNo || '—' }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('twoNumber.sourceIssuer')">{{ reviewingRow?.dataSource?.issuer || '—' }}</el-descriptions-item>
+          <el-descriptions-item :label="t('twoNumber.sourceIssuedOn')">{{ reviewingRow?.dataSource?.issuedOn || '—' }}</el-descriptions-item>
+        </el-descriptions>
+        <template v-else>
+          <el-tag type="info" effect="plain" size="small" data-testid="source-undeclared">
+            {{ t('auditReview.sourceUndeclared') }}
+          </el-tag>
+          <p class="source-hint">{{ t('auditReview.sourceEmptyHint') }}</p>
+        </template>
+      </section>
+
+      <!-- [C] 佐证附件 —— REQ-S3-01(c)，既有区块原样搬入，不重写下载链路 -->
+      <section class="review-block" data-testid="review-block-attachments">
+        <div class="review-block__head">
+          <h3 class="review-block__title">{{ t('auditList.labelAttachments') }}</h3>
+        </div>
+        <div class="review-attachments" data-testid="review-attachments">
             <div v-if="reviewAttachments.length === 0" class="review-attachments__empty">
               {{ t('auditList.attachmentsEmpty') }}
             </div>
@@ -801,69 +1027,84 @@ onUnmounted(() => clearAiContext())
             <p v-if="reviewAttachments.some((item) => !item.downloadable)" class="review-attachments__warn">
               {{ t('auditList.attachmentUnresolvable') }}
             </p>
-          </div>
-        </el-form-item>
+        </div>
+      </section>
 
-        <!-- 规则预检卡片：确定性事实核对，非 AI 模型结论 -->
-        <div v-if="rulePrecheck" class="ai-preaudit-card" data-testid="rule-precheck">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <div style="display: flex; align-items: center; gap: 8px;">
-              <div style="display: inline-flex; align-items: center; gap: 6px;">
-                <el-icon color="var(--color-chart-1)" :size="15"><Cpu /></el-icon>
-                <strong style="color: var(--color-text); font-size: 13.5px;">{{ t('auditList.rulePrecheckTitle') }}</strong>
-              </div>
-              <el-tag :type="rulePrecheck.statusType" size="small">{{ rulePrecheck.statusText }}</el-tag>
+      <!-- [P] 规则预检卡片（既有，非 AI 模型）——支撑区，视觉权重低于 [D]。
+           两处内联字号随搬迁归一：13.5px → scoped 13/600、12px → scoped 12.5/400。
+           13.5px 不在 ALLOWED_FONT_SIZES 白名单里，也不在唯一字号集内。 -->
+      <div v-if="rulePrecheck" class="ai-preaudit-card" data-testid="rule-precheck">
+        <div class="rule-precheck-head">
+          <div class="rule-precheck-head__left">
+            <div class="rule-precheck-title-row">
+              <el-icon color="var(--color-chart-1)" :size="15"><Cpu /></el-icon>
+              <strong class="rule-precheck-title">{{ t('auditList.rulePrecheckTitle') }}</strong>
             </div>
-            <el-button size="small" type="primary" link @click="applyRulePrecheckComment">
-              {{ t('auditList.btnAdoptRuleComment') }}
-            </el-button>
+            <el-tag :type="rulePrecheck.statusType" size="small">{{ rulePrecheck.statusText }}</el-tag>
           </div>
-          <p class="rule-precheck-note">{{ t('auditList.rulePrecheckNote') }}</p>
-          <div style="font-size: 12px; color: var(--color-text-muted); line-height: 1.6;">
-            <div v-for="(f, idx) in rulePrecheck.findings" :key="idx" style="margin-bottom: 2px;">
-              • {{ f }}
-            </div>
+          <el-button size="small" type="primary" link @click="applyRulePrecheckComment">
+            {{ t('auditList.btnAdoptRuleComment') }}
+          </el-button>
+        </div>
+        <p class="rule-precheck-note">{{ t('auditList.rulePrecheckNote') }}</p>
+        <div class="rule-precheck-findings">
+          <div v-for="(f, idx) in rulePrecheck.findings" :key="idx" class="rule-precheck-findings__item">
+            • {{ f }}
           </div>
         </div>
+      </div>
 
-        <el-form-item :label="t('auditList.labelResult')">
-          <el-radio-group v-model="reviewForm.approved">
-            <el-radio :value="true">{{ t('auditList.approve') }}</el-radio>
-            <el-radio :value="false">{{ t('auditList.reject') }}</el-radio>
-          </el-radio-group>
-          <div v-if="!reviewForm.approved" class="reject-credit-notice">
-            <span style="display: inline-flex; align-items: center; gap: 4px;">
-              <el-icon color="var(--color-status-warning)"><Warning /></el-icon>
-              {{ t('quickReasons.creditNotice') }}
-            </span>
-          </div>
-        </el-form-item>
-
-        <el-form-item :label="t('auditList.labelComment')">
-          <div v-if="!reviewForm.approved" class="quick-reasons-panel">
-            <span class="quick-reasons-title">{{ t('quickReasons.title') }}:</span>
-            <div class="quick-reasons-tags">
-              <el-tag
-                v-for="rKey in quickRejectReasons"
-                :key="rKey"
-                size="small"
-                class="quick-reason-tag"
-                effect="plain"
-                type="warning"
-                @click="applyQuickRejectReason(rKey)"
-              >
-                + {{ t(rKey) }}
-              </el-tag>
+      <!-- [D] 审核结论 / 审核意见 —— REQ-S3-01(d) + REQ-S3-04。
+           el-form **只包这一块**：它是唯一的输入区，只有它有 label 宽度与校验语义。 -->
+      <section class="review-block review-block--last" data-testid="review-block-decision">
+        <div class="review-block__head">
+          <h3 class="review-block__title">{{ t('auditReview.sectionDecision') }}</h3>
+        </div>
+        <el-form label-width="110px">
+          <el-form-item :label="t('auditList.labelResult')">
+            <el-radio-group v-model="reviewForm.approved">
+              <el-radio :value="true">{{ t('auditList.approve') }}</el-radio>
+              <el-radio :value="false">{{ t('auditList.reject') }}</el-radio>
+            </el-radio-group>
+            <div v-if="!reviewForm.approved" class="reject-credit-notice">
+              <span class="reject-credit-notice__inner">
+                <el-icon color="var(--color-status-warning)"><Warning /></el-icon>
+                {{ t('quickReasons.creditNotice') }}
+              </span>
             </div>
-          </div>
-          <el-input
-            v-model="reviewForm.comment"
-            type="textarea"
-            :rows="4"
-            :placeholder="t('auditList.enterComment')"
-          />
-        </el-form-item>
-      </el-form>
+          </el-form-item>
+
+          <el-form-item :label="t('auditList.labelComment')">
+            <div v-if="!reviewForm.approved" class="quick-reasons-panel">
+              <span class="quick-reasons-title">{{ t('quickReasons.title') }}:</span>
+              <div class="quick-reasons-tags">
+                <el-tag
+                  v-for="rKey in quickRejectReasons"
+                  :key="rKey"
+                  size="small"
+                  class="quick-reason-tag"
+                  effect="plain"
+                  type="warning"
+                  @click="applyQuickRejectReason(rKey)"
+                >
+                  + {{ t(rKey) }}
+                </el-tag>
+              </div>
+            </div>
+            <el-input
+              ref="commentInputRef"
+              v-model="reviewForm.comment"
+              type="textarea"
+              :rows="4"
+              :placeholder="t('auditList.enterComment')"
+            />
+            <!-- 行内校验文案位（Task 3 接 commentError）；--pen-danger + Label 档 -->
+            <p v-if="commentError" class="comment-error" data-testid="comment-required-inline">
+              {{ t('auditReview.commentRequiredInline') }}
+            </p>
+          </el-form-item>
+        </el-form>
+      </section>
 
       <template #footer>
         <el-button @click="closeReviewDialog" :disabled="reviewSubmitting">{{ t('common.cancel') }}</el-button>
@@ -871,7 +1112,7 @@ onUnmounted(() => clearAiContext())
           type="primary"
           :loading="reviewSubmitting"
           @click="submitReview"
-        >{{ t('common.submit') }}</el-button>
+        >{{ t('auditReview.submitDecision') }}</el-button>
       </template>
     </el-dialog>
 
@@ -902,6 +1143,113 @@ onUnmounted(() => clearAiContext())
   margin-bottom: var(--space-3);
 }
 
+/* ==================== 审核一屏四块（§S1 结构铁律） ==================== */
+
+/* 块与块之间 --space-4；只读块加发丝线 + 下内边距，[D] 是终点不加。
+   不加背景色、不加阴影、不加圆角容器——分隔靠发丝线，与 pen 全站一致。 */
+.review-block {
+  margin-bottom: var(--space-4);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--pen-border);
+}
+
+.review-block--last {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.review-block__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+/* Heading 档：16px / 600（唯一字重集 {400,600}） */
+.review-block__title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--pen-ink);
+}
+
+.review-block__chips {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* 数字统一等宽，避免上下行位数不同时抖动 */
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 一致性三态：**只用字重与墨色区分**（不一致不是错误，禁止 danger/warning/success） */
+.consistency--consistent,
+.consistency--uncomparable {
+  color: var(--pen-muted);
+  font-weight: 400;
+}
+
+.consistency--inconsistent {
+  color: var(--pen-ink);
+  font-weight: 600;
+}
+
+/* Display 档（16/400）+ tabular-nums：scope2 算式行的结果值 */
+.formula-line {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-md);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--pen-ink);
+}
+
+.formula-line--unavailable {
+  font-size: var(--fs-sub);
+  color: var(--pen-muted);
+}
+
+/* Label 档：因子脚注 / 表下口径说明 / 来源未声明说明 */
+.factor-note,
+.table-footnote,
+.source-hint {
+  margin: var(--space-1) 0 0;
+  font-size: var(--fs-sub);
+  line-height: 1.5;
+  color: var(--pen-muted);
+}
+
+.table-footnote {
+  margin-top: var(--space-2);
+}
+
+.national-detail {
+  margin-top: var(--space-3);
+}
+
+.national-detail__hint {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-sub);
+  color: var(--pen-muted);
+}
+
+/* 凭证编号零格式校验，可任意长：单行 break-all 折行，不截断不加省略号 */
+.voucher-no {
+  word-break: break-all;
+}
+
+.comment-error {
+  margin: var(--space-1) 0 0;
+  font-size: var(--fs-sub);
+  line-height: 1.5;
+  white-space: normal;
+  color: var(--pen-danger);
+}
+
 .load-failed-alert__title {
   display: inline-flex;
   align-items: center;
@@ -928,6 +1276,12 @@ onUnmounted(() => clearAiContext())
   margin-top: var(--space-1-5);
   font-size: var(--fs-sub);
   color: var(--pen-danger);
+}
+
+.reject-credit-notice__inner {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 .quick-reasons-panel {
@@ -1006,12 +1360,56 @@ onUnmounted(() => clearAiContext())
   font-size: var(--fs-sub);
 }
 
+/* [P] 规则预检卡片：不再有 110px 左缩进——它已离开 el-form，缩进只会让它
+   看起来像某个 form-item 的附属品，而它汇总的是前三块的事实。
+   底色（--pen-raised）、发丝线、圆角都不动。 */
 .ai-preaudit-card {
-  margin: 0 0 var(--space-4) 110px;
+  margin: 0 0 var(--space-4);
   padding: var(--space-3);
   background: var(--pen-raised);
   border: 1px solid var(--pen-border);
   border-radius: var(--radius-card);
+}
+
+.rule-precheck-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: var(--space-2);
+}
+
+.rule-precheck-head__left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.rule-precheck-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+/* 字号归一（唯一一处既有内联字号整改）：内联 13.5px → 13px / 600。
+   13.5px 既不在唯一字号集 {16,13,12.5}，也不在 ALLOWED_FONT_SIZES 白名单里。
+   视觉权重仍低于四个块的 Heading 16/600——同字重、小字号，排序自然成立。 */
+.rule-precheck-title {
+  color: var(--color-text);
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+
+/* 字号归一：内联 12px → 12.5px / 400（Label 档）。
+   12px 虽在 ALLOWED_FONT_SIZES 白名单内，但不在唯一字号集，故随搬迁收敛到 12.5。 */
+.rule-precheck-findings {
+  font-size: var(--fs-sub);
+  font-weight: 400;
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+.rule-precheck-findings__item {
+  margin-bottom: 2px;
 }
 
 .rule-precheck-note {
