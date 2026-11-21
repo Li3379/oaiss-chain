@@ -1438,6 +1438,94 @@ class FabricBlockchainServiceTest {
         assertThrows(BlockchainException.class, () -> service.queryReportSnapshot(9L));
     }
 
+    // ==================== queryReportHistory（全版本，REQ-S4-05 / D-22-05）====================
+
+    @Test
+    void queryReportHistory_returnsAllVersionsInLedgerOrder() throws Exception {
+        // 链码按 Fabric 实测顺序返回（新 → 旧）：v2(300) 在前，v2(200) 次之，v1 最老在末尾。
+        // 端口契约要求「账本顺序（旧 → 新）」，因此实现必须反转，不能原样透出。
+        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("42")))
+                .thenReturn(("[{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"300\","
+                        + "\"accountingPeriod\":\"2026-Q3\",\"scope1Emission\":\"100\",\"scope2Emission\":\"120\","
+                        + "\"scope3Emission\":\"80\",\"createdAt\":\"2026-09-01T00:00:00Z\"},"
+                        + "{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"200\","
+                        + "\"accountingPeriod\":\"2026-Q2\",\"scope1Emission\":\"70\",\"scope2Emission\":\"80\","
+                        + "\"scope3Emission\":\"50\",\"createdAt\":\"2026-06-01T00:00:00Z\"},"
+                        + "{\"reportId\":\"42\",\"schemaVersion\":\"v1\",\"createdAt\":\"2026-03-01T00:00:00Z\"}]")
+                        .getBytes(StandardCharsets.UTF_8));
+
+        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions = service.queryReportHistory(42L);
+
+        // 全部版本，不裁剪（区别于 queryReportSnapshot 只取最新一版）
+        assertEquals(3, versions.size());
+
+        // 账本顺序：旧 → 新
+        assertEquals("2026-03-01T00:00:00Z", versions.get(0).getCreatedAt());
+        assertEquals("v1", versions.get(0).getSchemaVersion());
+        assertEquals("2026-06-01T00:00:00Z", versions.get(1).getCreatedAt());
+        assertEquals("2026-09-01T00:00:00Z", versions.get(2).getCreatedAt());
+
+        // 字段映射正确
+        assertEquals("2026-Q3", versions.get(2).getAccountingPeriod());
+        assertEquals("300", versions.get(2).getTotalEmission());
+        assertEquals("100", versions.get(2).getScope1Emission());
+        assertEquals("120", versions.get(2).getScope2Emission());
+        assertEquals("80", versions.get(2).getScope3Emission());
+
+        // v1 老记录缺失的字段是 null，不是 "null" 字符串、也不是 0
+        assertNull(versions.get(0).getAccountingPeriod());
+        assertNull(versions.get(0).getTotalEmission());
+        assertNull(versions.get(0).getScope1Emission());
+    }
+
+    @Test
+    void queryReportHistory_returnsEmptyListWhenLedgerHasNoRecord() throws Exception {
+        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("404")))
+                .thenReturn("[]".getBytes(StandardCharsets.UTF_8));
+
+        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions = service.queryReportHistory(404L);
+
+        assertNotNull(versions, "无版本必须是空列表而不是 null——null 在端口层表示调用失败");
+        assertTrue(versions.isEmpty());
+    }
+
+    @Test
+    void queryReportHistory_wrapsChaincodeFailureAsBlockchainException() throws Exception {
+        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("9")))
+                .thenThrow(new RuntimeException("peer down"));
+
+        assertThrows(BlockchainException.class, () -> service.queryReportHistory(9L));
+    }
+
+    /**
+     * 「不泄露哈希」必须是**编译期结构约束**，不是人工记忆。
+     *
+     * <p>反射断言字段集合：DTO 里一旦有人加上 {@code txHash} / {@code transactionHash}
+     * （哪怕暂时没渲染），本用例立刻红。取值层面同理——序列化 JSON 不得含
+     * 链上快照里的 {@code txHash} 值。</p>
+     */
+    @Test
+    void queryReportHistory_dtoExposesNoHashFields() throws Exception {
+        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("42")))
+                .thenReturn(("[{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"200\","
+                        + "\"txHash\":\"LEAKED-HASH-abc123\",\"createdAt\":\"2026-06-01T00:00:00Z\"}]")
+                        .getBytes(StandardCharsets.UTF_8));
+
+        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions = service.queryReportHistory(42L);
+        assertEquals(1, versions.size());
+
+        java.util.Set<String> fieldNames = new java.util.HashSet<>();
+        for (java.lang.reflect.Field field : versions.get(0).getClass().getDeclaredFields()) {
+            fieldNames.add(field.getName());
+        }
+        assertFalse(fieldNames.stream().anyMatch(name -> name.toLowerCase().contains("hash")),
+                "ChainReportVersionDto 不得含任何 hash 字段（T-22-12）：" + fieldNames);
+
+        String serialized = new ObjectMapper().writeValueAsString(versions);
+        assertFalse(serialized.contains("LEAKED-HASH-abc123"), "链上哈希值不得进入 DTO 序列化结果");
+        assertFalse(serialized.toLowerCase().contains("txhash"));
+    }
+
     private Block blockWithRichEnvelope(long blockNumber, String txId, String mspId, String function, String... args) {
         return Block.newBuilder()
                 .setHeader(BlockHeader.newBuilder()

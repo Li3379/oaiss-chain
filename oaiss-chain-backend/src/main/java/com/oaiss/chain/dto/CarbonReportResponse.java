@@ -7,6 +7,7 @@ import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 碳报告响应DTO
@@ -185,4 +186,20 @@ public class CarbonReportResponse {
      * 取法，不是本字段的语义。</p>
      */
     private Integer lastReviewRound;
+
+    /**
+     * 链上全部版本（「上链履历」），**仅在 {@code includeChainHistory=true} 时填充**。
+     *
+     * <p>三种取值语义不同，前端必须区分（T-22-16）：</p>
+     * <ul>
+     *   <li><b>null</b>：未请求（未展开折叠区）或请求失败（链码不可用）。前端一律走
+     *       error 态并给刷新按钮，不得渲染成「无版本」。</li>
+     *   <li><b>空列表</b>：请求成功且链上确实没有该报告的版本。</li>
+     *   <li><b>非空</b>：按「最新在前」排列的全部版本。</li>
+     * </ul>
+     *
+     * <p>用「字段缺失与 null 同义」的既有约定：前端按 {@code chainVersions == null}
+     * 统一处理，既覆盖「键不存在」也覆盖「键为 null」。</p>
+     */
+    private List<ChainReportVersionDto> chainVersions;
 }

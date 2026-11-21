@@ -7,6 +7,7 @@ import com.oaiss.chain.dto.BatchCertifyRequest;
 import com.oaiss.chain.dto.BatchCertifyResponse;
 import com.oaiss.chain.dto.CarbonReportRequest;
 import com.oaiss.chain.dto.CarbonReportResponse;
+import com.oaiss.chain.dto.ChainReportVersionDto;
 import com.oaiss.chain.dto.DataSourceDeclarationDto;
 import com.oaiss.chain.dto.MyTodoCountResponse;
 import com.oaiss.chain.dto.PriorEmissionDto;
@@ -25,6 +26,7 @@ import com.oaiss.chain.enums.ReportStatusEnum;
 import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.exception.AuthorizationException;
+import com.oaiss.chain.exception.BlockchainException;
 import com.oaiss.chain.exception.CarbonException;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
@@ -1393,8 +1395,36 @@ public class CarbonService {
                 .build();
     }
 
+    /**
+     * 报告详情（2 参）——不带链上履历，行为与 Phase 22 之前完全一致。
+     *
+     * <p>保留这个重载是为了让所有既有调用方（前端 {@code getReport(id)}、
+     * {@code AuditList.loadReportDetail}、其它服务）继续编译且不产生任何 Fabric 调用。
+     * 签名不能删：删掉会让几十处调用点同时变红，而它们本来就不需要履历。</p>
+     */
     @Transactional(readOnly = true)
     public CarbonReportResponse getReport(JwtUserDetails currentUser, Long reportId) {
+        return getReport(currentUser, reportId, false);
+    }
+
+    /**
+     * 报告详情（3 参）：{@code includeChainHistory=true} 时额外读回链上全部版本。
+     *
+     * <p><b>方法体在这里，不在 2 参版本里：</b>22-02 的 {@code enrichReviewScreenFields}
+     * 必须在这条路径上执行——审核弹窗与详情页都靠它拿 {@code lastReviewRound} /
+     * {@code dataSource} / {@code priorEmission}。若把它留在 2 参版本里，控制器走 3 参
+     * 路径时这些字段全部丢失，{@code CarbonReviewScreenDtoTest} 会红。</p>
+     *
+     * <p><b>履历失败不阻断详情（T-22-14 的取舍）：</b>链码抖动时捕获 {@code BlockchainException}、
+     * 记 warn、把 {@code chainVersions} 留 null。履历是辅助信息，不能让一次 Fabric 不可用
+     * 导致企业看不到自己的报告。前端把 null 渲染成 error 态 + 刷新按钮，
+     * 与「空列表 = 链上确实没有版本」区分开（T-22-16）。</p>
+     *
+     * <p><b>只有 true 才访问链码：</b>未展开折叠区时不得打 Fabric——这是
+     * {@code verify(port, never()).queryReportHistory(...)} 那条用例要守的东西。</p>
+     */
+    @Transactional(readOnly = true)
+    public CarbonReportResponse getReport(JwtUserDetails currentUser, Long reportId, boolean includeChainHistory) {
         CarbonReport report = carbonReportRepository.findByIdAndDeletedFalse(reportId)
                 .orElseThrow(() -> CarbonException.reportNotFound(reportId));
         assertEnterpriseOwnsReport(currentUser, report, "无权查看其他企业的碳报告");
@@ -1405,7 +1435,54 @@ public class CarbonService {
         // 审核一屏的只读事实：来源声明 / 因子年度与出处 / 净购电量与因子 / 上期 / 轮次。
         // 同样只走单条路径——列表页不需要来源声明，每行解析一次载荷只会拖慢翻页。
         enrichReviewScreenFields(response, report);
+        if (includeChainHistory) {
+            try {
+                response.setChainVersions(getReportChainHistory(currentUser, reportId));
+            } catch (BlockchainException e) {
+                // 履历是辅助信息：一次 Fabric 抖动不该让企业看不到自己的报告。
+                // chainVersions 留 null（≠ 空列表），前端据此渲染 error 态 + 刷新按钮。
+                log.warn("Chain history unavailable for report {}: {}", reportId, e.getMessage());
+            }
+        }
         return response;
+    }
+
+    /**
+     * 读回某报告的链上全部版本，**按「最新在前」返回**（REQ-S4-05 / D-22-05）。
+     *
+     * <p><b>为什么挂在详情端点而不放宽 {@code /blockchain/report/{id}}：</b>那个端点的
+     * {@code @PreAuthorize} 明确排除 ENTERPRISE（{@code BlockchainControllerTest} 逐字断言），
+     * 而详情页是 ENTERPRISE-only 路由。放宽它会打开一条企业可读全平台链上记录的缝，
+     * 属于 CR-01 划出的安全边界。所以走详情端点的可选参数，鉴权与归属校验一次到位。</p>
+     *
+     * <p><b>归属校验在这里再做一次</b>，而不是只靠调用方：本方法是 public 的，
+     * 将来别的入口调用它时不能默认「上游已经查过」。重复一次
+     * {@code findByIdAndDeletedFalse} 的代价是一次主键查询，
+     * 换的是这条读取路径不可能被跨企业消费（T-22-13）。</p>
+     *
+     * <p><b>端口异常不吞成空列表：</b>空列表的语义是「链上确实没有版本」。
+     * 把「读不到」也归一成空列表，前端就会把 Fabric 掉线渲染成中性的「暂无版本记录」——
+     * 那正是 T-22-16 声称要消除的混同。</p>
+     *
+     * @param currentUser 当前用户（企业用户仅限本企业）
+     * @param reportId 报告 ID
+     * @return 全部版本，最新在前；链上无版本时为空列表（非 null）
+     * @throws com.oaiss.chain.exception.BlockchainException 链码不可用时冒泡
+     */
+    @Transactional(readOnly = true)
+    public List<ChainReportVersionDto> getReportChainHistory(JwtUserDetails currentUser, Long reportId) {
+        CarbonReport report = carbonReportRepository.findByIdAndDeletedFalse(reportId)
+                .orElseThrow(() -> CarbonException.reportNotFound(reportId));
+        assertEnterpriseOwnsReport(currentUser, report, "无权查看其他企业碳报告的链上履历");
+
+        List<ChainReportVersionDto> ledgerOrder = blockchainService.queryReportHistory(reportId);
+        if (ledgerOrder == null || ledgerOrder.isEmpty()) {
+            return List.of();
+        }
+        // 端口承诺「账本顺序（旧 → 新）」；展示要「最新在前」，反转留在这里
+        List<ChainReportVersionDto> newestFirst = new ArrayList<>(ledgerOrder);
+        java.util.Collections.reverse(newestFirst);
+        return newestFirst;
     }
 
     /**

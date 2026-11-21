@@ -1,6 +1,7 @@
 package com.oaiss.chain.service;
 
 import com.oaiss.chain.dto.CarbonReportSnapshot;
+import com.oaiss.chain.dto.ChainReportVersionDto;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -177,6 +178,22 @@ public class MockBlockchainService implements BlockchainServicePort {
     public String queryReportSnapshot(Long reportId) {
         log.info("[MOCK] Query report snapshot: reportId={} (mock keeps no ledger)", reportId);
         return null;
+    }
+
+    /**
+     * 链上全部版本——Mock 模式恒返回空列表。
+     *
+     * <p><b>不伪造版本：</b>Mock 模式提交只返回 null、不落任何存储，因此这里确实
+     * 「一个版本都没有」。若为了开发时好看而造假版本，详情页会显示「覆盖写过 3 次」，
+     * 而真实 Fabric 上一片空白——那正是本项目反复拒绝的「假象比空更危险」。</p>
+     *
+     * <p>返回空列表而非 null：空列表的语义是「查到了，确实没有」，null 应留给
+     * 「调用失败」（T-22-16 的四态分离）。</p>
+     */
+    @Override
+    public List<ChainReportVersionDto> queryReportHistory(Long reportId) {
+        log.info("[MOCK] Query report history: reportId={} (mock keeps no ledger, hence no version)", reportId);
+        return List.of();
     }
 
     /**

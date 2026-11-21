@@ -137,21 +137,34 @@ public class CarbonController {
 
     /**
      * 【业务功能】：根据报告ID查询单个碳报告的完整明细数据与结构化因子
-     * 【对应前端页面】：views/enterprise/CarbonUpload.vue, views/auditor/AuditList.vue
+     * 【对应前端页面】：views/enterprise/CarbonUpload.vue, views/auditor/AuditList.vue,
+     *                 views/enterprise/CarbonReportDetail.vue（上链履历）
      * 【对应前端API】：api/carbon.ts -> getReport()
-     * 【可见UI操作】：点击报告行操作列的【查看详情】链接展开抽屉
+     * 【可见UI操作】：点击报告行操作列的【查看详情】链接展开抽屉；详情页展开「上链履历」
+     *
+     * <p><b>为什么链上履历走这里的可选参数，而不是 {@code /blockchain/report/{id}}：</b>
+     * 后者明确排除 ENTERPRISE（{@code BlockchainControllerTest} 逐字断言），
+     * 而详情页是 ENTERPRISE-only 路由；放宽那个端点的角色会把全平台链上记录
+     * 暴露给任一企业（CR-01 的安全边界）。这里复用的是已经做过归属校验的详情路径。</p>
+     *
+     * <p>{@code includeChainHistory} 默认 false：不展开折叠区就不会打 Fabric
+     * （T-22-14）。携带该参数时链码异常不阻断详情主数据——{@code chainVersions}
+     * 留 null，前端渲染「上链履历暂不可用」+ 刷新。</p>
      */
     @AuditLog(module = "碳核算管理", action = "GETREPORT", description = "碳核算管理 GETREPORT")
     @GetMapping("/reports/{reportId}")
     @Operation(
             summary = "Get report detail",
-            description = "Retrieve a carbon report by id.",
+            description = "Retrieve a carbon report by id, optionally including on-chain version history.",
             security = @SecurityRequirement(name = "Bearer Authentication")
     )
     public ApiResponse<CarbonReportResponse> getReport(
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
-            @PathVariable Long reportId) {
-        return ApiResponse.success(carbonService.getReport(currentUser, reportId));
+            @PathVariable Long reportId,
+            @Parameter(description = "Include on-chain version history (defaults to false)")
+            @RequestParam(name = "includeChainHistory", required = false, defaultValue = "false")
+            boolean includeChainHistory) {
+        return ApiResponse.success(carbonService.getReport(currentUser, reportId, includeChainHistory));
     }
 
     /**

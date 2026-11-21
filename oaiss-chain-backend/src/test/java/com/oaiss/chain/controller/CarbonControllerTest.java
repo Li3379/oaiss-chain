@@ -348,7 +348,8 @@ class CarbonControllerTest {
                 new UsernamePasswordAuthenticationToken(reviewerUser, null,
                         List.of(new SimpleGrantedAuthority("ROLE_REVIEWER"))));
 
-        when(carbonService.getReport(any(JwtUserDetails.class), eq(1L))).thenReturn(reportResponse);
+        // 控制器只调 3 参版本：不传参时 includeChainHistory 默认 false（不打 Fabric）
+        when(carbonService.getReport(any(JwtUserDetails.class), eq(1L), eq(false))).thenReturn(reportResponse);
 
         // When & Then
         mockMvc.perform(get("/carbon/reports/1"))
@@ -357,7 +358,7 @@ class CarbonControllerTest {
                 .andExpect(jsonPath("$.data.id").value(1))
                 .andExpect(jsonPath("$.data.title").value("2024年第一季度碳排放报告"));
 
-        verify(carbonService, times(1)).getReport(any(JwtUserDetails.class), eq(1L));
+        verify(carbonService, times(1)).getReport(any(JwtUserDetails.class), eq(1L), eq(false));
     }
 
     @Test
@@ -369,7 +370,7 @@ class CarbonControllerTest {
                 new UsernamePasswordAuthenticationToken(reviewerUser, null,
                         List.of(new SimpleGrantedAuthority("ROLE_REVIEWER"))));
 
-        when(carbonService.getReport(any(JwtUserDetails.class), eq(999L)))
+        when(carbonService.getReport(any(JwtUserDetails.class), eq(999L), eq(false)))
                 .thenThrow(new BusinessException(404, "报告不存在"));
 
         // When & Then - GlobalExceptionHandler converts BusinessException to HTTP 400
@@ -377,7 +378,25 @@ class CarbonControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(404));
 
-        verify(carbonService, times(1)).getReport(any(JwtUserDetails.class), eq(999L));
+        verify(carbonService, times(1)).getReport(any(JwtUserDetails.class), eq(999L), eq(false));
+    }
+
+    @Test
+    @DisplayName("获取报告详情-显式请求链上履历时透传 includeChainHistory=true")
+    void testGetReportWithChainHistory() throws Exception {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(reviewerUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_REVIEWER"))));
+
+        when(carbonService.getReport(any(JwtUserDetails.class), eq(1L), eq(true))).thenReturn(reportResponse);
+
+        mockMvc.perform(get("/carbon/reports/1").param("includeChainHistory", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 这是「展开才请求」的服务端半边：只有 true 才允许链路走到 queryReportHistory
+        verify(carbonService, times(1)).getReport(any(JwtUserDetails.class), eq(1L), eq(true));
+        verify(carbonService, never()).getReport(any(JwtUserDetails.class), eq(1L), eq(false));
     }
 
     // ==================== List Reports Tests ====================

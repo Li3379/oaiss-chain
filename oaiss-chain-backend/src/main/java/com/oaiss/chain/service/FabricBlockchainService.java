@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
 import com.oaiss.chain.dto.CarbonReportSnapshot;
+import com.oaiss.chain.dto.ChainReportVersionDto;
 import com.oaiss.chain.config.FabricProperties;
 import com.oaiss.chain.exception.BlockchainException;
 import io.grpc.Status;
@@ -195,6 +196,53 @@ public class FabricBlockchainService implements BlockchainServicePort {
 
     @Override
     public String queryReportSnapshot(Long reportId) {
+        List<JsonNode> versions = readReportHistory(reportId);
+
+        // 链上无该 key 时链码返回空数组。
+        //
+        // ⚠ 历史顺序是**最新在前**（实测，2026-11-21 Phase 22）：
+        // 对同一 key 依次写入 1、2、3 后，QueryReportHistory 返回顺序为 3、2、1。
+        // Fabric 的 GetHistoryForKey 逆序迭代 historyLeveldb（按 blockNum+txNum 复合键
+        // 反向遍历），因此数组首元素才是最新一版。
+        //
+        // 旧实现取 versions.get(size-1)（末元素），注释写的是「最新一版在末尾」。
+        // 那个假设在 reject-on-exists 时代从未被暴露——每个 key 只有一个版本，
+        // 取首取末都一样。覆盖写（D-22-04）之后同一 key 会累积多个版本，该假设
+        // 立刻变成「详情页/对账读到的是最老那一版」：报告明明被重提过，读回的却是
+        // 首审前后那份快照，而且不报任何错。
+        return versions.isEmpty() ? null : versions.get(0).toString();
+    }
+
+    /**
+     * 链上全部版本，按**账本顺序（旧 → 新）**返回（{@link BlockchainServicePort#queryReportHistory}）。
+     *
+     * <p>端口契约要求「实现不负责倒序」——本方法返回账本顺序，「最新在前」由服务层反转。
+     * 但 {@link #readReportHistory} 拿到的是 Fabric 的逆序数组（新 → 旧），所以这里必须
+     * 刻意反转一次，而不是把链码数组原样交出去。两者都不能省：漏了这一步，服务层的
+     * 「反转成最新在前」会把最老一版顶到第一行（Ordering Bug 的镜像）。</p>
+     *
+     * <p>字段缺失一律留 {@code null}，不用 {@code asText(null)}：Jackson 的
+     * {@code asText(null)} 对缺失节点返回的是字符串 {@code "null"}，前端会把它
+     * 渲染成一行看得见的「null」。</p>
+     */
+    @Override
+    public List<ChainReportVersionDto> queryReportHistory(Long reportId) {
+        List<JsonNode> newestFirst = readReportHistory(reportId);
+        List<ChainReportVersionDto> ledgerOrder = new ArrayList<>(newestFirst.size());
+        for (int i = newestFirst.size() - 1; i >= 0; i--) {
+            ledgerOrder.add(toChainReportVersion(newestFirst.get(i)));
+        }
+        return ledgerOrder;
+    }
+
+    /**
+     * 调链码 {@code QueryReportHistory} 并解析成节点数组，**顺序与链码返回一致**（实测新 → 旧）。
+     *
+     * <p>{@link #queryReportSnapshot} 与 {@link #queryReportHistory} 共用这一段：
+     * 两者调的是同一个链码函数，只是取法与排序语义不同。抽出来同时保证
+     * 「链码不可用 → BlockchainException」这一条在所有读取路径上一致。</p>
+     */
+    private List<JsonNode> readReportHistory(Long reportId) {
         String historyJson;
         try {
             log.info("[FABRIC] Querying report history: reportId={}", reportId);
@@ -214,20 +262,46 @@ public class FabricBlockchainService implements BlockchainServicePort {
             throw BlockchainException.chaincodeInvokeFailed("QueryReportHistory",
                     "链上历史无法解析: " + e.getMessage());
         }
+        return versions;
+    }
 
-        // 链上无该 key 时链码返回空数组。
-        //
-        // ⚠ 历史顺序是**最新在前**（实测，2026-11-21 Phase 22）：
-        // 对同一 key 依次写入 1、2、3 后，QueryReportHistory 返回顺序为 3、2、1。
-        // Fabric 的 GetHistoryForKey 逆序迭代 historyLeveldb（按 blockNum+txNum 复合键
-        // 反向遍历），因此数组首元素才是最新一版。
-        //
-        // 旧实现取 versions.get(size-1)（末元素），注释写的是「最新一版在末尾」。
-        // 那个假设在 reject-on-exists 时代从未被暴露——每个 key 只有一个版本，
-        // 取首取末都一样。覆盖写（D-22-04）之后同一 key 会累积多个版本，该假设
-        // 立刻变成「详情页/对账读到的是最老那一版」：报告明明被重提过，读回的却是
-        // 首审前后那份快照，而且不报任何错。
-        return versions.isEmpty() ? null : versions.get(0).toString();
+    /**
+     * 链上节点 → 最低披露 DTO。
+     *
+     * <p><b>只取五个展示字段，且刻意不取 txHash / enterpriseId / signature / data</b>：
+     * {@link ChainReportVersionDto} 里没有这些字段，泄露在类型层面不可能（T-22-12）。</p>
+     *
+     * <p>v1 老记录没有 period/total/三范围（链码显式标注 {@code schemaVersion="v1"}），
+     * 这些取不到就是 {@code null}——不是 0，也不是空串。</p>
+     */
+    private ChainReportVersionDto toChainReportVersion(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        return ChainReportVersionDto.builder()
+                .createdAt(textOrNull(node, "createdAt"))
+                .accountingPeriod(textOrNull(node, "accountingPeriod"))
+                .totalEmission(textOrNull(node, "totalEmission"))
+                .scope1Emission(textOrNull(node, "scope1Emission"))
+                .scope2Emission(textOrNull(node, "scope2Emission"))
+                .scope3Emission(textOrNull(node, "scope3Emission"))
+                .schemaVersion(textOrNull(node, "schemaVersion"))
+                .build();
+    }
+
+    /**
+     * 取文本字段；缺失 / JSON null / 空串归一为 {@code null}。
+     *
+     * <p>不用 {@code asText(null)}：Jackson 对缺失节点会返回字面量 {@code "null"}，
+     * 前端会把它当真实内容渲染出来。</p>
+     */
+    private static String textOrNull(JsonNode node, String field) {
+        JsonNode value = node.path(field);
+        if (value.isMissingNode() || value.isNull()) {
+            return null;
+        }
+        String text = value.asText();
+        return text.isEmpty() ? null : text;
     }
 
     @Override
