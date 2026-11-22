@@ -151,6 +151,11 @@ const entityDir = path.join(ROOT, 'oaiss-chain-backend/src/main/java/com/oaiss/c
 const repoDir = path.join(ROOT, 'oaiss-chain-backend/src/main/java/com/oaiss/chain/repository')
 const enumDir = path.join(ROOT, 'oaiss-chain-backend/src/main/java/com/oaiss/chain/enums')
 const migrationDir = path.join(ROOT, 'oaiss-chain-backend/src/main/resources/db/migration')
+// 归档目录与生效目录是**两个语义不同**的断言面（D-23-04）：
+//   db/migration/       → 当前生效面，恰为 V1/V2/V3
+//   db/archive-flyway/ → 历史完整性，恰为 27 个且版本集合精确匹配
+// 绝不可把两者并进同一个集合——27 个归档脚本会撑爆「当前生效恰为 V1/V2/V3」。
+const archiveDir = path.join(ROOT, 'oaiss-chain-backend/src/main/resources/db/archive-flyway')
 const apiDir = path.join(ROOT, 'oaiss-chain-frontend/src/api')
 const localesDir = path.join(ROOT, 'oaiss-chain-frontend/src/i18n/locales')
 
@@ -158,6 +163,12 @@ const listFiles = (dir, ext) => {
   if (!fs.existsSync(dir)) return []
   return fs.readdirSync(dir).filter(f => f.endsWith(ext))
 }
+
+// 归档目录独立读取：与 listFiles 同构（非递归），但**只**指向 archiveDir，
+// 结果永远不进 migrations 变量（见上方 archiveDir 注释）。
+const listArchiveScripts = () =>
+  fs.existsSync(archiveDir) ? fs.readdirSync(archiveDir).filter(f => f.endsWith('.sql')) : []
+const archiveVersions = listArchiveScripts().map(f => f.split('__')[0])
 
 const controllers = listFiles(controllerDir, '.java')
 const endpoints = listFiles(controllerDir, '.java').reduce((sum, f) => {
@@ -292,6 +303,39 @@ if (missingMig.length === 0 && undeclaredMig.length === 0 && phantomGaps.length 
 } else {
   failures++
   console.log(`✗ Flyway 迁移: 缺 ${missingMig.join(',') || '无'}${phantomGaps.length ? `，声明为空号但文件存在 ${phantomGaps.join(',')}` : ''}${undeclaredMig.length ? `，代码存在但文档未声明 ${undeclaredMig.join(',')}` : ''}`)
+}
+
+// ---- 归档目录断言（db/archive-flyway/ 历史完整性）----
+// 棘轮记录（D-23-04）：
+//   原判据：doc-verify 只校验 db/migration/（当前生效面），归档目录零覆盖。
+//   新判据：db/migration/ 与 db/archive-flyway/ **各自**断言——前者恰为 V1/V2/V3，
+//           后者恰为 27 个且版本集合精确匹配 V4–V21 ∪ V23–V30 ∪ {V29_1}。
+//   为何更强：原判据对归档历史零覆盖（删掉一条归档脚本门禁不会察觉）；新判据同时
+//           证明「生效面没有多出来的脚本」+「归档面一条不少也没有被替换」——后一半
+//           由集合相等而非计数守护（只数个数会让「删一个旧的、加一个新的」静默通过）。
+//   背景：不选「把 listFiles 改成递归」是因为那会把 27 个归档脚本混入生效集合，
+//         撑爆「当前生效恰为 V1/V2/V3」（D-23-04 实测理由）。
+//
+// 期望集合用**字面量**：README 是被守护对象，门禁不能拿它当基准。
+// V22 是永久空号（V23 先入库），必须缺席而不是被补上；V29_1 是小数版本，单独占一位。
+const EXPECTED_ARCHIVE = [
+  'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'V10', 'V11', 'V12', 'V13', 'V14',
+  'V15', 'V16', 'V17', 'V18', 'V19', 'V20', 'V21',
+  'V23', 'V24', 'V25', 'V26', 'V27', 'V28', 'V29', 'V29_1', 'V30',
+]
+console.log('')
+check('归档 SQL 文件数', listArchiveScripts().length, EXPECTED_ARCHIVE.length)
+{
+  const archiveVersionSet = new Set(archiveVersions)
+  const expectedArchiveSet = new Set(EXPECTED_ARCHIVE)
+  const missingArchive = EXPECTED_ARCHIVE.filter(v => !archiveVersionSet.has(v))
+  const extraArchive = [...archiveVersionSet].filter(v => !expectedArchiveSet.has(v))
+  if (missingArchive.length === 0 && extraArchive.length === 0) {
+    console.log(`✓ 归档版本集合: ${EXPECTED_ARCHIVE.length} 个版本精确匹配（V4–V21 ∪ V23–V30 ∪ {V29_1}，V22 为空号）`)
+  } else {
+    failures++
+    console.log(`✗ 归档版本集合: 缺 ${missingArchive.join(',') || '无'}；多 ${extraArchive.join(',') || '无'}`)
+  }
 }
 
 // i18n 词条断言

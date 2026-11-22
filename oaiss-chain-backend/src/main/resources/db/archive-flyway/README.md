@@ -7,7 +7,7 @@
 
 ## 四条硬规则
 
-1. **此目录内文件已废弃，仅供参考。** 它们不代表当前数据库结构。
+1. **此目录内文件已废弃，仅供参考，仅供追溯。** 它们不代表当前数据库结构。
    当前结构的唯一权威来源是 `db/migration/V1__init_schema.sql`。
 
 2. **不得把任何文件移回 `db/migration/`。**
@@ -37,5 +37,8 @@
 ## 校验
 
 `oaiss-chain-backend/src/test/java/com/oaiss/chain/config/FlywayBaselineContractTest.java`
-把这些约束做成了可执行断言：`db/migration/` 恰好 2 个 `.sql`、本目录恰好 27 个 `.sql`、
+把这些约束做成了可执行断言：`db/migration/` 恰好 3 个 `.sql`、本目录恰好 27 个 `.sql`、
 且本目录的规范化绝对路径不是 `db/migration/` 的子路径。
+
+`scripts/gates/doc-verify.mjs` 也断言本目录（27 个文件 + 版本集合精确匹配），
+与 `FlywayBaselineContractTest` 同源——改一处必须同时改另一处，否则两处断言互相打脸。
