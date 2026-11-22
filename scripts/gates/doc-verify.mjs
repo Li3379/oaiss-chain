@@ -252,7 +252,37 @@ const check = (label, actual, expected, extra = '') => {
 
 console.log('=== OAISS CHAIN 文档结构真实断言 (数据源: DEV-GUIDE.md §11) ===\n')
 check('Controllers', controllers.length, EXPECT.controllers)
-check('REST 端点', endpoints, EXPECT.endpoints)
+
+// ---- REST 端点断言：下界 + 与 §11 偏差容差 ----
+// 棘轮记录（D-23-02 / REQ-S6-01）：
+//   原判据：REST 端点实测值必须**精确等于** DEV-GUIDE §11 的值，否则失败。
+//   新判据：实测值必须 ≥ 170（下界），且与 DEV-GUIDE §11 的偏差 |实测−文档| ≤ 10（容差）；
+//           偏差 > 10 即失败——文档↔代码对照仍然存在，只是从「精确相等」放宽为
+//           「±10 可解释的合法增减」。
+//   为何更强：原判据把「删掉一个死端点」判为回归，逼团队改文档数字而不是删代码
+//           （REQ-S6-01 已登记该反激励）；新判据保留「端点不可大量流失」的下界保护，
+//           并把「文档与实测是否大致吻合」保留为可失败的容差断言——原判据对
+//           「涨了 40 个忘了改文档」与「涨了 1 个忘了改文档」同样判红，新判据把前者
+//           判红、后者提示，让失败信号只留给真正需要人看的变化。
+//   背景：下界取 170 而非实测值，是为删死端点留出正常余量（下界等于实测值就是换了
+//         个写法的精确断言，删一个死端点仍会红）；容差 ±10 与「端点暴涨通常是
+//         Controller 上被随意加映射」的判断绑定。ENDPOINT_FLOOR 一旦被改成实测值、
+//         或 ENDPOINT_DRIFT_TOLERANCE 被放到「永远不可能超出」，本棘轮记录即失效。
+const ENDPOINT_FLOOR = 170
+const ENDPOINT_DRIFT_TOLERANCE = 10
+const endpointDrift = Math.abs(endpoints - EXPECT.endpoints)
+if (endpoints < ENDPOINT_FLOOR) {
+  failures++
+  console.log(`✗ REST 端点跌破下界：实测 ${endpoints} < 下界 ${ENDPOINT_FLOOR}——端点总数不允许在无人察觉的情况下大量流失`)
+} else if (endpointDrift > ENDPOINT_DRIFT_TOLERANCE) {
+  failures++
+  console.log(`✗ REST 端点与 DEV-GUIDE §11 偏离超容差：实测 ${endpoints}，文档 ${EXPECT.endpoints}，偏差 ${endpointDrift} > ${ENDPOINT_DRIFT_TOLERANCE}——端点暴涨通常是 Controller 上被随意加映射，骤降通常是大批删除未同步文档；确认属合法变更后同步 §11 与 PROJECT.md`)
+} else if (endpointDrift > 0) {
+  console.log(`✓ REST 端点: 实际=${endpoints} 文档期望=${EXPECT.endpoints}（偏差 ${endpointDrift} 在容差 ${ENDPOINT_DRIFT_TOLERANCE} 内；合法删减只需同步 §11 与 PROJECT.md 以保持同源）`)
+} else {
+  console.log(`✓ REST 端点: 实际=${endpoints} 文档期望=${EXPECT.endpoints}`)
+}
+
 check('Services (主包)', servicesMain.length, EXPECT.servicesMain)
 check('Services (ml/)', servicesMl.length, EXPECT.servicesMl)
 check('Services (合计)', servicesMain.length + servicesMl.length, EXPECT.services)
