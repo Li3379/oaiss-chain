@@ -1576,6 +1576,63 @@ describe('CarbonReportForm.vue（Phase 20 两数表单）', () => {
     })
   })
 
+  /* ==================== 编辑/驳回重提：两数回填（BUG-QA-04 回归） ====================
+   *
+   * 历史缺陷：`applyInitial` 只把 `emissionData` 原文塞进 formModel，
+   * 两个 el-input-number 绑定的 ref 仍是 resetMeasuredLayer() 清出的 null，
+   * 于是「修改重提」打开后标题/周期都在、两个排放数却是空的，公式条显示
+   * 「= 待填写」。企业看不到审核员指出的原值，只能凭记忆重填。
+   */
+  describe('编辑态两数回填（BUG-QA-04 回归）', () => {
+    it('两数载荷在编辑态被反解回两个输入框，公式条不再是「待填写」', async () => {
+      const wrapper = mountForm({
+        mode: 'edit',
+        reportId: 11,
+        initial: {
+          id: 11,
+          title: '被驳回的报告',
+          accountingPeriod: '2026-Q3',
+          reportType: 1,
+          emissionData: JSON.stringify({
+            scope1: 1200,
+            scope2: [{ name: '净购入电力', activity_data: 5000, emission_factor: 0.5703 }],
+            nationalStandardInputs: {
+              purchasedElectricity: 5000,
+              electricityEmissionFactor: 0.5703,
+              gridEmissionFactor: 0.5703,
+            },
+          }),
+        },
+      })
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      expect(vm.fossilEmission).toBe(1200)
+      expect(vm.scope2Emission).toBe(5000)
+      // 公式条用 v-model 的 ref 现算，回填后应给出实算值而非「待填写」
+      expect(wrapper.find('[data-testid="two-number-formula"]').text()).not.toContain('待填写')
+      wrapper.unmount()
+    })
+
+    it('25 参历史载荷不反解：两个输入框保持空，存量 emissionData 原文不被改写', async () => {
+      const legacy = '{"scope1":[{"activity_data":10,"emission_factor":2}]}'
+      const wrapper = mountForm({
+        mode: 'edit',
+        reportId: 12,
+        initial: { id: 12, title: '历史报告', accountingPeriod: '2024-Q4', reportType: 1, emissionData: legacy },
+      })
+      await flushPromises()
+      const vm = vmOf(wrapper)
+
+      // 不猜值：留空比填一个错误数字安全
+      expect(vm.fossilEmission).toBeNull()
+      expect(vm.scope2Emission).toBeNull()
+      // 原文必须原样保留（ROADMAP「不得引入改一次即清空」）
+      expect(vm.formModel.emissionData).toBe(legacy)
+      wrapper.unmount()
+    })
+  })
+
   /* ==================== REQ-S4-02 编辑态四字段回填（回归锁定） ====================
    *
    * 【本组只加断言，不改实现】

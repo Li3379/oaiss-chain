@@ -44,6 +44,7 @@ import { PARAM_LAYER, systemPresetValue, type ParamLayer } from '../../config/sy
 import {
   DATA_SOURCE_TYPE,
   buildTwoNumberEmissionData,
+  parseTwoNumberEmissionData,
   type DataSourceDeclaration,
   type DataSourceType,
 } from '../../config/reportPayload'
@@ -690,6 +691,22 @@ function applyInitial(init: Partial<CarbonReportResponse> | null | undefined) {
   formModel.attachments = init?.attachments || ''
   attachmentList.value = []
   formModel.emissionData = init?.emissionData || ''
+
+  // 两数回填：编辑/驳回重提时把已存载荷反解回两个输入框。
+  //
+  // 为什么必须做：`resetMeasuredLayer()` 在上面把两个 ref 清成 null，而
+  // `formModel.emissionData` 只是原文字符串，不会反向驱动 v-model。
+  // 不回填的话，「修改重提」打开后标题和周期都在、两个排放数却是空的，
+  // 公式条显示「= 待填写」——审核员指出的原值企业看不见，只能凭记忆重填。
+  //
+  // 只反解本系统两数形状；25 参历史载荷返回 null，保持原样不猜值。
+  // 不置 `twoNumberTouched`：这不是用户改数，而是既有值装填，
+  // 让两数 watcher 的守卫继续放行存量 `emissionData`。
+  const parsedTwoNumber = parseTwoNumberEmissionData(init?.emissionData)
+  if (parsedTwoNumber !== null) {
+    fossilEmission.value = parsedTwoNumber.fossilEmission
+    scope2Emission.value = parsedTwoNumber.purchasedElectricity
+  }
 
   // 核算周期与配额参数回填。
   //
