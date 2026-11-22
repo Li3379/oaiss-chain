@@ -184,6 +184,17 @@ const servicesMain = servicesAll.filter(s => s !== 'AGENTS.md')
 const entities = listFiles(entityDir, '.java')
 
 // 数据库表：识别 CREATE TABLE 与 DROP TABLE，精确计算现存物理表数
+//
+// 棘轮记录（D-23-03 / ROADMAP 判据 4）：
+//   原判据：`doc-verify` 的「现存表数」依赖 `CREATE TABLE` 减 `DROP TABLE` 的净差；
+//           历史上 `droppedTables` 非空（`authenticator` 由归档脚本 V8 删除）。
+//   新判据：`db/migration/` 内即终态基线，`droppedTables` 必须为空数组；现存表数直接
+//           等于 `CREATE TABLE` 数（当前 28）。
+//   为何更强：原判据的「净差」口径让「V1 建了又删」的结构也能算出正确表数，掩盖了
+//           基线是否干净；新口径要求基线里连 DROP 都不出现——它同时证明「表数对」
+//           与「基线无自相矛盾」。
+//   背景（实测）：V1 的 27 张 + V3 的 1 张 = 28，`db/migration/` 三个脚本内
+//           `DROP TABLE` 命中数为 0。
 const tableStats = (() => {
   const files = listFiles(migrationDir, '.sql')
   const created = new Set()
@@ -288,6 +299,18 @@ check('Services (ml/)', servicesMl.length, EXPECT.servicesMl)
 check('Services (合计)', servicesMain.length + servicesMl.length, EXPECT.services)
 check('Entities', entities.length, EXPECT.entities)
 check('数据库物理表 (现存表数)', tableStats.activeCount, EXPECT.tables, `历史创建 ${tableStats.createdCount} 张，扣除 DROP TABLE: ${tableStats.droppedTables.join(', ')}`)
+
+// ---- 基线内不得出现 DROP TABLE（把上面的棘轮记录从注释升级为可执行断言）----
+// T-23-11：原「净差」口径会把「V1 建了又删」算成正确表数，掩盖基线是否干净。
+// 现在 `db/migration/` 即终态基线，V1/V2/V3 里出现 DROP 即失败。
+// archive-flyway/ 里的 27 个历史脚本才含 DROP，但它们不执行（见 archive 断言）。
+if (tableStats.droppedTables.length === 0) {
+  console.log('✓ 基线内无 DROP TABLE（archive 里的 27 个历史脚本才含 DROP，且它们不执行）')
+} else {
+  failures++
+  console.log(`✗ 基线内出现 DROP TABLE: ${tableStats.droppedTables.join(', ')}——V1/V2/V3 是终态基线，删除表应通过新版本迁移而非回头改基线`)
+}
+
 check('Repositories', repos.length, EXPECT.repositories)
 check('前端 API 模块', apiModules.length, EXPECT.apiModules, '排除 request.ts 与 index.ts')
 check('枚举数量', enums.length, EXPECT.enums)
