@@ -384,6 +384,91 @@ if (zhKeys.size !== enKeys.size) {
   console.log(`✓ 前端国际化语言包: zh/en 双语严格对称 (${zhKeys.size} 词条)`)
 }
 
+// ---- PROJECT.md 同源断言（第二份文档也必须受门禁保护）----
+// 棘轮记录（D-23-05）：
+//   原判据：PROJECT.md 的数字**无任何断言**；doc-verify 只读 DEV-GUIDE §11。
+//   新判据：九项结构性指标（Controller / Service / Entity / 表 / Repository /
+//           前端 api 模块 / 枚举 / Flyway 版本 / i18n）必须同时等于 DEV-GUIDE §11
+//           与门禁实测；**端点一项只要求与 DEV-GUIDE §11 文档同源**（它的代码侧
+//           保护是 ENDPOINT_FLOOR 下界 + ENDPOINT_DRIFT_TOLERANCE 容差，不是相等）。
+//           缺少指标项也算失败。
+//   为何更强：原判据让 PROJECT.md 长期漂移而无人发现（169 端点 / 2285 键 /
+//           29 个 Flyway 版本同时存在）；新判据把「第二份文档」也纳入同源约束，
+//           把「只改一次数字」变成「必须持续同步」。端点不并入「等于实测」是有意
+//           为之：那会把合法删死端点判成回归（REQ-S6-01），端点侧改由下界 + 容差
+//           守护（偏差 >10 仍会红）。
+const projectPath = path.join(ROOT, '.planning/PROJECT.md')
+if (!fs.existsSync(projectPath)) {
+  // planning 目录可能在发布包中被剥离——显式跳过而不是假红。
+  console.log('⚠ 未找到 .planning/PROJECT.md，跳过同源断言')
+} else {
+  const projectContent = fs.readFileSync(projectPath, 'utf8')
+  const baselineStart = projectContent.indexOf('**现状基线**')
+  let baseline = ''
+  if (baselineStart === -1) {
+    failures++
+    console.log('✗ PROJECT.md 现状基线: 未找到「**现状基线**」行')
+  } else {
+    const rest = projectContent.slice(baselineStart)
+    const blankAt = rest.search(/\r?\n\s*\r?\n/)
+    baseline = blankAt === -1 ? rest : rest.slice(0, blankAt)
+  }
+
+  // 每项形如 `N 名词`（数字在前、名词在后），唯一例外是 `i18n N 键`（标签在前）。
+  const parsedMetrics = new Map()
+  for (const chunk of baseline.split('/')) {
+    const m = chunk.match(/(\d+)\s*([^\d]*)/)
+    if (!m) continue
+    const noun = m[2].trim()
+    if (!noun) continue
+    // 命中第一个匹配的名词键即归类，避免把同义后缀重复计入
+    const key = /api\s*模块/.test(noun) ? 'apiModules'
+      : /Flyway\s*版本/.test(noun) ? 'flyway'
+        : noun === 'Controller' ? 'controllers'
+          : noun === '端点' ? 'endpoints'
+            : noun === 'Service' ? 'services'
+              : noun === 'Entity' ? 'entities'
+                : noun === '表' ? 'tables'
+                  : noun === 'Repository' ? 'repositories'
+                    : noun === '枚举' ? 'enums'
+                      : null
+    if (key && !parsedMetrics.has(key)) parsedMetrics.set(key, parseInt(m[1], 10))
+  }
+  // i18n 标签在数字之前（`i18n 2463 键`），「数字 + 名词」通配抓到的名词会是
+  // `键。`，永远匹配不到 i18n，会永久假红。故独立特判。
+  const i18nMatch = baseline.match(/i18n\s+([0-9]+)\s*键?/)
+  if (i18nMatch) parsedMetrics.set('i18n', parseInt(i18nMatch[1], 10))
+
+  // 九项「等于实测」（实测 = DEV-GUIDE §11 已由上方逐项断言锁死，三方同源）
+  const baselineChecks = [
+    ['Controller', 'controllers', controllers.length],
+    ['端点', 'endpoints', null], // 端点只做文档同源，见下方单独处理
+    ['Service', 'services', servicesMain.length + servicesMl.length],
+    ['Entity', 'entities', entities.length],
+    ['表', 'tables', tableStats.activeCount],
+    ['Repository', 'repositories', repos.length],
+    ['前端 api 模块', 'apiModules', apiModules.length],
+    ['枚举', 'enums', enums.length],
+    ['Flyway 版本', 'flyway', migrations.length],
+    ['i18n', 'i18n', zhKeys.size],
+  ]
+  for (const [label, key, actual] of baselineChecks) {
+    if (!parsedMetrics.has(key)) {
+      failures++
+      console.log(`✗ PROJECT.md 现状基线行缺少指标 ${label}`)
+      continue
+    }
+    const docValue = parsedMetrics.get(key)
+    if (key === 'endpoints') {
+      // 文档↔文档同源：PROJECT.md 必须与 DEV-GUIDE §11 一致；不与实测比较，
+      // 以免把「合法删掉死端点」判成回归（REQ-S6-01）。代码侧保护见端点断言块。
+      check(`PROJECT.md 现状基线: ${label}（与 §11 同源）`, docValue, EXPECT.endpoints)
+    } else {
+      check(`PROJECT.md 现状基线: ${label}`, docValue, actual)
+    }
+  }
+}
+
 // 角色校验（四角色在 controller @PreAuthorize 中动态使用，扫描全部 controller 验证）
 let rolesOk = true
 const allControllerContent = listFiles(controllerDir, '.java')
