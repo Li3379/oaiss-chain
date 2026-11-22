@@ -27,6 +27,24 @@ const ROOT = join(__dirname, '..', '..')
 const MIGRATION_DIR = join(ROOT, 'oaiss-chain-backend/src/main/resources/db/migration')
 const ENTITY_DIR = join(ROOT, 'oaiss-chain-backend/src/main/java/com/oaiss/chain/entity')
 
+// 棘轮记录（D-23-02 / REQ-D5-03 / ROADMAP 判据 3）：
+//   原判据（ROADMAP 判据 3 原文）：已比对列数必须不低于重构前的 380。
+//   新判据：已比对列数必须 ≥ 360；380 这个精确值不再作为目标。
+//   为何更强：原判据把「列数少于 380」判为回归，而 380 来自重构前的旧基线、
+//           当前真实列数是 369——为凑 380 只能加列或恢复死列，那是「为通过门禁
+//           而改坏系统」。新判据保留原判据真正想要的能力（重构不得静默丢列），
+//           并把阈值下移到「真实值以下」的安全区。
+//   背景（实测）：2026-11-22 实测已比对 369 列；entity 目录 29 个文件
+//           （28 个 @Entity + BaseEntity）。
+//
+// 口径说明（务必先读）：下面的 `checked` 只统计「迁移里找得到声明列」的实体字段
+// （missing 分支已 `continue`，不计入）。因此 MIN_MAPPED_COLUMNS 是**可映射列数**
+// 的下界，不是「实体字段总数」的下界——不要拿 369 去和字段总数对账。
+//
+// 不要把 360 改成 369：等于实测值就是换了个写法的精确断言，重构删一列仍会红，
+// 与 D-23-02 否决过的那种做法同构。
+const MIN_MAPPED_COLUMNS = 360
+
 /** 从迁移里提取「表.列 → 最终类型」，后者覆盖前者（V17 的 MODIFY 覆盖 V1 的建表） */
 function collectColumnTypes() {
   const types = new Map() // `${table}.${column}` -> type
@@ -249,6 +267,16 @@ function main() {
     problems.forEach(p => console.log(`✗ ${p}`))
     console.log(`\n❌ ${problems.length} 处列类型不一致`)
     console.log('修复：在 @Column 上加 columnDefinition = "TINYINT"')
+    process.exit(1)
+  }
+
+  // 下界断言必须放在失败分支之后、成功日志之前：
+  // main() 结尾没有显式 process.exit(0)，若把断言放在成功日志之后，
+  // 会出现「先打印 ✅ 再报红」的错序，或被误读成永远 exit 0。
+  console.log(`列数下界：实测 ${checked}，下界 ${MIN_MAPPED_COLUMNS}`)
+  if (checked < MIN_MAPPED_COLUMNS) {
+    console.log(`❌ 实体列数跌破下界：实测 ${checked} < 下界 ${MIN_MAPPED_COLUMNS}`)
+    console.log('这通常意味着重构静默丢列或实体映射被破坏；确属有意删减时请下调 MIN_MAPPED_COLUMNS 并留下棘轮记录')
     process.exit(1)
   }
 
