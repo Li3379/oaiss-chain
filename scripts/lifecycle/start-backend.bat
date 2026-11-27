@@ -14,10 +14,12 @@ cd /d "%PROJECT_ROOT%"
 
 set "WITH_FABRIC=false"
 set "SERVER_PORT="
+set "NO_CAPTCHA=false"
 
 :parse_args
 if "%~1"=="" goto :args_done
 if "%~1"=="--with-fabric" ( set "WITH_FABRIC=true" & shift & goto :parse_args )
+if "%~1"=="--no-captcha" ( set "NO_CAPTCHA=true" & shift & goto :parse_args )
 if "%~1"=="--port" (
     if "%~2"=="" (
         echo [ERROR] 缺少 --port 的端口值
@@ -48,10 +50,20 @@ if "%WITH_FABRIC%"=="true" (
 ) else (
     set "SPRING_PROFILES_ACTIVE=local"
     set "SPRING_ARGS=-Dspring-boot.run.profiles=local"
+    if not defined OAISS_ALLOW_MOCK_CHAIN set "OAISS_ALLOW_MOCK_CHAIN=true"
 )
 
 if not "%SERVER_PORT%"=="" (
     set "SPRING_ARGS=%SPRING_ARGS% -Dspring-boot.run.arguments=--server.port=%SERVER_PORT%"
+)
+
+if "%NO_CAPTCHA%"=="true" (
+    set "SECURITY_CAPTCHA_ENABLED=false"
+    set "SPRING_ARGS=%SPRING_ARGS% -Dapp.security.captcha.enabled=false"
+)
+
+if defined ML_SERVICE_SECRET if not "%ML_SERVICE_SECRET%"=="" (
+    set "SPRING_ARGS=%SPRING_ARGS% -Dml.service.secret=%ML_SERVICE_SECRET%"
 )
 
 echo.

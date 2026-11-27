@@ -152,11 +152,16 @@ echo ""
 echo "[6/9] BLOCK-04: Report on-chain snapshot..."
 
 SNAPSHOT_REPORT_ID=""
-SNAPSHOT_PROBE=$(curl -s "$BASE_URL/blockchain/report/1" -H "Authorization: Bearer $TOKEN_ADMIN")
 # 报告 1 未必上链过，逐个探测最近若干 ID 直到命中一条真实快照
+#
+# 判定条件不能只看 `"code":200`：该端点无论链上有没有记录都回 code=200
+# （「链上无可归属版本」是 200 + data:null + 明确文案）。只用 code 判，
+# 会把「读不到」算成 PASS——2026-11-27 实测过：report id=1 的 data 为 null，
+# 脚本照样打印 [PASS]，验收信号归零。所以必须要求 data 是**非空字符串**：
+# 命中时 data 是被转义的 JSON 快照（`"data":"{...`），未命中时是 `"data":null`。
 for rid in 1 2 3 4 5 27 100 200; do
     PROBE=$(curl -s "$BASE_URL/blockchain/report/$rid" -H "Authorization: Bearer $TOKEN_ADMIN")
-    if echo "$PROBE" | grep -q '"code":200'; then
+    if echo "$PROBE" | grep -q '"code":200' && echo "$PROBE" | grep -q '"data":"'; then
         SNAPSHOT_REPORT_ID="$rid"
         SNAPSHOT_PROBE="$PROBE"
         break

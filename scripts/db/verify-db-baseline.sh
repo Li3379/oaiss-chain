@@ -290,12 +290,12 @@ if [ "$HISTORY_EXISTS" = "1" ]; then
     # 必须带库名限定：docker 容器内的 mysql 客户端不带默认库，
     # 未限定的表名会直接报 "No database selected"，q() 吞掉 stderr 后
     # 得到空串——四条断言会全部以「实际值: <空>」失败，看起来像库有问题。
-    check_eq "flyway_schema_history 行数" "3" \
+    check_eq "flyway_schema_history 行数" "4" \
         "$(q "SELECT COUNT(*) FROM \`$DB_NAME\`.flyway_schema_history")" \
-        "判据 1（V1、V2、V3 三条）"
-    check_eq "flyway_schema_history 的 version 集合" "1,2,3" \
+        "判据 1（V1、V2、V3、V4 四条）"
+    check_eq "flyway_schema_history 的 version 集合" "1,2,3,4" \
         "$(q "SELECT GROUP_CONCAT(version ORDER BY CAST(version AS DECIMAL(10,2))) FROM \`$DB_NAME\`.flyway_schema_history")" \
-        "判据 1（版本集合恰为 {1,2,3}）"
+        "判据 1（版本集合恰为 {1,2,3,4}）"
     check_eq "无 BASELINE 行（version IS NULL）" "0" \
         "$(q "SELECT COUNT(*) FROM \`$DB_NAME\`.flyway_schema_history WHERE version IS NULL")" \
         "判据 1（不得出现 BASELINE 行）"
@@ -529,9 +529,9 @@ check_index_prefix "operation_log" "module" \
 check_index_prefix "operation_log" "created_at" \
     "operation_log 有 (created_at) 索引（V1 内联索引）" "判据 3（operation_log 三条）"
 
-check_eq "carbon_report 列数" "38" \
+check_eq "carbon_report 列数" "39" \
     "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='$DB_NAME' AND table_name='carbon_report'")" \
-    "判据 3（38 列 = 24 + V20 四 + V25 九 + V29 一）"
+    "判据 3（39 列 = 上述 38 + V4 的 signature_key_id）"
 check_eq "operation_log 列数" "19" \
     "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='$DB_NAME' AND table_name='operation_log'")" \
     "判据 3（19 列，含 execution_time/user_agent）"

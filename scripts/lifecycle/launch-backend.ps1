@@ -3,7 +3,7 @@
 )
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$projectRoot = Split-Path -Parent $scriptDir
+$projectRoot = Split-Path -Parent (Split-Path -Parent $scriptDir)
 $backendBatch = Join-Path $scriptDir 'start-backend.bat'
 
 $cmdArgs = "/c `"$backendBatch`""

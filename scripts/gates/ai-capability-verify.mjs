@@ -19,9 +19,11 @@
  * 用法：node scripts/gates/ai-capability-verify.mjs  （仓库根目录运行；失败退出码 1）
  */
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = process.cwd()
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(__dirname, '../..')
 const JAVA_FILE = join(
   ROOT,
   'oaiss-chain-backend/src/main/java/com/oaiss/chain/constant/AiCapabilityMatrix.java',

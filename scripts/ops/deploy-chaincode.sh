@@ -15,11 +15,24 @@ set -e
 export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL="*"
 
-CC_NAME="carbon-chaincode"
-CC_VERSION="${1:-1.2}"
-CC_SEQUENCE="${2:-1}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# Safely load .env if present
+if [[ -f "$PROJECT_ROOT/.env" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        if [[ -n "$line" && ! "$line" =~ ^[[:space:]]*# && "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+            export "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"
+        fi
+    done < "$PROJECT_ROOT/.env"
+fi
+
+CC_NAME="${FABRIC_CHAINCODE_NAME:-carbon-chaincode}"
+CC_VERSION="${1:-${FABRIC_CHAINCODE_VERSION:-1.3}}"
+CC_SEQUENCE="${2:-}"
 CC_PATH="/opt/gopath/src/github.com/oaiss/chain/chaincode"
-CHANNEL_NAME="mychannel"
+CHANNEL_NAME="${FABRIC_CHANNEL_NAME:-mychannel}"
 ORDERER_ADDRESS="orderer.example.com:7050"
 ORDERER_TLS_CA="/var/hyperledger/orderer/tls/ca.crt"
 PEER_ADDRESS="peer0.org1.example.com:7051"
@@ -71,6 +84,17 @@ if _cc_out=$(
   # 变量被置空，守卫就静默失效（这正是它本该防的「静默不发生」）。
   _committed_seq=$(printf '%s\n' "${_cc_out}" | sed -n 's/.*Sequence: *\([0-9][0-9]*\).*/\1/p' | sed -n '1p')
 fi
+
+if [ -z "${CC_SEQUENCE}" ]; then
+  if [ -n "${_committed_seq}" ]; then
+    CC_SEQUENCE=$((_committed_seq + 1))
+    echo "未指定 CC_SEQUENCE，检测到已提交 sequence=${_committed_seq}，自动递增为 ${CC_SEQUENCE}"
+  else
+    CC_SEQUENCE=1
+    echo "未指定 CC_SEQUENCE，首次部署默认使用 sequence=1"
+  fi
+fi
+
 if [ -n "${_committed_seq}" ] && [ "${CC_SEQUENCE}" -le "${_committed_seq}" ] 2>/dev/null; then
   echo "ERROR: CC_SEQUENCE=${CC_SEQUENCE} 不大于网络已提交值 ${_committed_seq}。" >&2
   echo "       Fabric 会以 'sequence must be strictly increasing' 拒绝，且本脚本仍会打印成功横幅。" >&2

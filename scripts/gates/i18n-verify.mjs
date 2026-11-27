@@ -15,9 +15,11 @@
  */
 
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, extname } from 'node:path'
+import { join, extname, dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = process.cwd()
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(__dirname, '../..')
 const LOCALES = {
   'zh-CN': 'oaiss-chain-frontend/src/i18n/locales/zh-CN.ts',
   'en-US': 'oaiss-chain-frontend/src/i18n/locales/en-US.ts',

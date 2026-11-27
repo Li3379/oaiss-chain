@@ -23,12 +23,14 @@ export MSYS2_ARG_CONV_EXCL="*"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# Load .env so FABRIC_CHAINCODE_VERSION etc. from .env take effect.
+# Load .env so FABRIC_CHAINCODE_VERSION etc. from .env take effect (stripping Windows CRLF).
 if [[ -f "$PROJECT_ROOT/.env" ]]; then
-    set -a
-    # shellcheck disable=SC1091
-    source "$PROJECT_ROOT/.env"
-    set +a
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        if [[ -n "$line" && ! "$line" =~ ^[[:space:]]*# && "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+            export "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"
+        fi
+    done < "$PROJECT_ROOT/.env"
 fi
 
 FABRIC_DIR="$PROJECT_ROOT/fabric-config"
@@ -39,7 +41,7 @@ fi
 CHANNEL_NAME="${FABRIC_CHANNEL_NAME:-mychannel}"
 CHAINCODE_NAME="${FABRIC_CHAINCODE_NAME:-carbon-chaincode}"
 # Desired chaincode version label; sequence is computed from the network.
-CHAINCODE_VERSION="${FABRIC_CHAINCODE_VERSION:-1.2}"
+CHAINCODE_VERSION="${FABRIC_CHAINCODE_VERSION:-1.3}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'

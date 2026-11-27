@@ -33,6 +33,8 @@ echo "=== bootstrap-fabric.sh chaincode version decision smoke test ==="
 load_bootstrap() {
     # shellcheck disable=SC1090
     source "$BOOTSTRAP"
+    # Isolate test from ambient .env FABRIC_CHAINCODE_VERSION
+    CHAINCODE_VERSION="1.2"
 }
 
 DEPLOY_CALLS=()

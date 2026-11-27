@@ -13,7 +13,7 @@
 DB_HOST_DEFAULT="localhost"
 DB_PORT_DEFAULT="3306"
 DB_USERNAME_DEFAULT="root"
-DB_PASSWORD_DEFAULT="${DB_PASSWORD:-Oa1ssDb2026Pr0dSecureP4ss}"
+DB_PASSWORD_DEFAULT="${DB_PASSWORD:-change_me_db_password}"
 DB_NAME_DEFAULT="oaiss_chain"
 
 # Docker容器名称

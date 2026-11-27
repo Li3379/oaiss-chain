@@ -42,11 +42,11 @@ echo [STOP] Stopping backend process...
 call "%PROJECT_ROOT%\scripts\stop-backend.bat" >nul 2>&1
 
 :: 2. Stop frontend (node on :5173)
-:: NOTE: Get-Process has no CommandLine property, so match via CIM
-:: (2026-09-07: old Get-Process filter silently matched nothing and
-::  left the vite dev server running after stop-all).
 echo [STOP] Stopping frontend process...
-powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*vite*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue | Where-Object { ($_.CommandLine -like '*oaiss-chain-frontend*') -or ($_.CommandLine -like '*vite*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+
+:: 2.5 Stop local ML service (uvicorn on :8001) if running
+powershell -NoProfile -Command "$conn = Get-NetTCPConnection -LocalPort 8001 -State Listen -ErrorAction SilentlyContinue; if ($conn) { Stop-Process -Id $conn.OwningProcess -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 
 :: 3. Auto-detect and stop Fabric containers (before tearing down network)
 set "FABRIC_RUNNING=false"

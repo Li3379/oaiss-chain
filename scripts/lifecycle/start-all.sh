@@ -12,9 +12,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# 加载 .env
+# 加载 .env（安全剥离 Windows CRLF \r）
 if [[ -f "$PROJECT_ROOT/.env" ]]; then
-    set -a; source "$PROJECT_ROOT/.env"; set +a
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        if [[ -n "$line" && ! "$line" =~ ^[[:space:]]*# && "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+            export "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"
+        fi
+    done < "$PROJECT_ROOT/.env"
 fi
 
 # 默认值
@@ -23,16 +28,18 @@ SKIP_FRONTEND=false
 SKIP_ML=false
 SKIP_BACKEND=false
 INFRA_ONLY=false
+NO_CAPTCHA=false
 
 # 解析参数
 for arg in "$@"; do
     case $arg in
-        --with-fabric)  WITH_FABRIC=true ;;
+        --with-fabric)   WITH_FABRIC=true ;;
         --skip-frontend) SKIP_FRONTEND=true ;;
-        --skip-ml)      SKIP_ML=true ;;
-        --skip-backend) SKIP_BACKEND=true ;;
-        --infra-only)   INFRA_ONLY=true ;;
-        --help|-h)      grep '^#   --' "$0" | sed 's/^#   //'; exit 0 ;;
+        --skip-ml)       SKIP_ML=true ;;
+        --skip-backend)  SKIP_BACKEND=true ;;
+        --infra-only)    INFRA_ONLY=true ;;
+        --no-captcha)    NO_CAPTCHA=true ;;
+        --help|-h)       grep '^#   --' "$0" | sed 's/^#   //'; exit 0 ;;
         *) echo "未知参数: $arg (使用 --help 查看用法)"; exit 1 ;;
     esac
 done
@@ -67,7 +74,7 @@ check_port() {
     local host=$1 port=$2 name=$3 max_wait=${4:-30}
     local waited=0
     while (( waited < max_wait )); do
-        if (echo > /dev/tcp/"$host"/"$port") 2>/dev/null; then
+        if python -c "import socket; s = socket.socket(); s.settimeout(1); s.connect(('$host', int($port))); s.close()" 2>/dev/null || (echo > /dev/tcp/"$host"/"$port") 2>/dev/null; then
             log "$name 已就绪 (${host}:${port})"
             return 0
         fi
@@ -90,6 +97,23 @@ check_http() {
         ((waited++))
     done
     warn "$name 在 ${max_wait}s 内未就绪"
+    return 1
+}
+
+wait_docker_running() {
+    local container=$1 name=$2 max_wait=${3:-30}
+    local waited=0
+    while (( waited < max_wait )); do
+        local status
+        status=$("$DOCKER_BIN" inspect --format='{{.State.Status}}' "$container" 2>/dev/null || echo "missing")
+        if [[ "$status" == "running" ]]; then
+            log "$name 容器运行中"
+            return 0
+        fi
+        sleep 1
+        ((waited++))
+    done
+    warn "$name 在 ${max_wait}s 内未进入 running 状态"
     return 1
 }
 
@@ -146,6 +170,14 @@ if [[ "$WITH_FABRIC" == true ]]; then
     log "等待 Fabric CA 就绪..."
     wait_docker_health "ca.org1.example.com" "Fabric CA" 30 || true
 
+    log "等待 Fabric CLI 就绪..."
+    wait_docker_running "fabric-cli" "Fabric CLI" 30 || true
+
+    if [[ ! -d "$PROJECT_ROOT/fabric-config/crypto/organizations" ]]; then
+        warn "Fabric 证书材料不存在，自动生成..."
+        "$PROJECT_ROOT/scripts/generate-fabric-crypto.sh"
+    fi
+
     log "引导 Fabric 通道与链码..."
     "$PROJECT_ROOT/scripts/bootstrap-fabric.sh"
 else
@@ -178,12 +210,16 @@ fi
 # ─── 4. 后端 ───
 if [[ "$SKIP_BACKEND" != true ]]; then
     log "启动后端（Spring Boot）..."
+    BACKEND_FLAGS=()
     if [[ "$WITH_FABRIC" == true ]]; then
-        "$PROJECT_ROOT/scripts/start-backend.sh" --with-fabric &
-    else
-        "$PROJECT_ROOT/scripts/start-backend.sh" &
+        BACKEND_FLAGS+=(--with-fabric)
     fi
+    if [[ "$NO_CAPTCHA" == true ]]; then
+        BACKEND_FLAGS+=(--no-captcha)
+    fi
+    "$PROJECT_ROOT/scripts/start-backend.sh" "${BACKEND_FLAGS[@]}" &
     BACKEND_PID=$!
+    echo "$BACKEND_PID" > /tmp/oaiss-backend.pid
     log "后端 PID: $BACKEND_PID，等待就绪..."
     # 后端 context-path=/api/v1，健康检查完整路径
     check_http "http://localhost:8080/api/v1/actuator/health" "Backend" 90 || true

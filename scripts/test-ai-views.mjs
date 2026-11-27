@@ -1,6 +1,8 @@
 import { chromium } from 'playwright';
 import fs from 'node:fs';
 
+const BASE_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
+
 async function testAllAiViews() {
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext();
@@ -11,7 +13,7 @@ async function testAllAiViews() {
   page.on('pageerror', err => consoleLogs.push({ type: 'pageerror', text: err.message }));
 
   console.log('1. Logging in as enterprise001...');
-  await page.goto('http://localhost:5173/login');
+  await page.goto(`${BASE_URL}/login`);
   await page.evaluate(async () => {
     const res = await fetch('/api/v1/auth/login', {
       method: 'POST',
@@ -28,7 +30,7 @@ async function testAllAiViews() {
   if (!fs.existsSync('reports')) fs.mkdirSync('reports', { recursive: true });
 
   console.log('2. Testing /enterprise/carbon-formula (Design Point 1: Formula Audit & Sync)...');
-  await page.goto('http://localhost:5173/enterprise/carbon-formula');
+  await page.goto(`${BASE_URL}/enterprise/carbon-formula`);
   await page.waitForTimeout(2000);
 
   // Load power gen template
@@ -57,7 +59,7 @@ async function testAllAiViews() {
   await page.screenshot({ path: 'reports/formula-sync-verified.png', fullPage: true });
 
   console.log('3. Testing /enterprise/market-prediction (Design Point 2: Scenario Sandbox)...');
-  await page.goto('http://localhost:5173/enterprise/market-prediction');
+  await page.goto(`${BASE_URL}/enterprise/market-prediction`);
   await page.waitForTimeout(2000);
 
   const sandboxTitle = await page.textContent('.sandbox-card strong').catch(() => null);
@@ -68,7 +70,7 @@ async function testAllAiViews() {
   await page.screenshot({ path: 'reports/market-sandbox-verified.png', fullPage: true });
 
   console.log('4. Testing /enterprise/enterprise-inference (Design Point 3: Radar & Dossier)...');
-  await page.goto('http://localhost:5173/enterprise/enterprise-inference');
+  await page.goto(`${BASE_URL}/enterprise/enterprise-inference`);
   await page.waitForTimeout(2000);
 
   const entTitle = await page.textContent('.ent-title').catch(() => null);
@@ -88,7 +90,7 @@ async function testAllAiViews() {
   await page.screenshot({ path: 'reports/enterprise-dossier-verified.png', fullPage: true });
 
   console.log('5. Testing /enterprise/company/dashboard (AI Executive Briefing Ribbon)...');
-  await page.goto('http://localhost:5173/enterprise/company/dashboard');
+  await page.goto(`${BASE_URL}/enterprise/company/dashboard`);
   await page.waitForTimeout(2000);
 
   const briefingHeadline = await page.textContent('.briefing-headline').catch(() => null);
@@ -111,7 +113,7 @@ async function testAllAiViews() {
     }
   });
 
-  await page.goto('http://localhost:5173/auditor/audit/list');
+  await page.goto(`${BASE_URL}/auditor/audit/list`);
   await page.waitForTimeout(2000);
 
   const reviewActionBtn = await page.$('button:has-text("审核")');

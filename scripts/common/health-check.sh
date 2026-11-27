@@ -73,7 +73,7 @@ ok "Legacy authenticator table is absent"
 
 # 6. Redis PING (D-14)
 info "Checking Redis (oaiss-redis)..."
-"$DOCKER_BIN" exec oaiss-redis redis-cli -a "${REDIS_PASSWORD:-oaiss_redis_dev_2026}" ping 2>/dev/null | grep -q PONG \
+"$DOCKER_BIN" exec oaiss-redis redis-cli -a "${REDIS_PASSWORD:-change_me_redis_password}" ping 2>/dev/null | grep -q PONG \
   || fail "Redis not responding. Run: docker compose -f docker-compose.infra.yml up -d"
 ok "Redis is healthy on :6379"
 
@@ -85,7 +85,7 @@ ok "S3 object storage accessible on :9004"
 
 # 8. Backend API reachable (ENV-04, updated after BUG-02: Swagger now requires auth)
 info "Checking backend API..."
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BACKEND_BASE_URL/auth/login" -H "Content-Type: application/json" 2>/dev/null)
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BACKEND_BASE_URL/auth/login" -H "Content-Type: application/json" 2>/dev/null || true)
 [[ "$HTTP_CODE" =~ ^(200|400|405)$ ]] || fail "Backend API at $BACKEND_BASE_URL returned HTTP $HTTP_CODE (expected 200/400/405). Start it with './scripts/start-backend.sh' or 'scripts\\start-backend.bat'."
 ok "Backend API reachable at $BACKEND_BASE_URL (HTTP $HTTP_CODE)"
 

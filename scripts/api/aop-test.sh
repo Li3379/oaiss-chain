@@ -21,7 +21,7 @@ REDIS_CMD="docker exec oaiss-redis redis-cli -a oaiss_redis_dev_2026"
 wait_for_backend() {
     echo "  Waiting for backend startup..."
     local attempts=0
-    while ! curl -sf http://localhost:8080/api/v1/auth/login -o /dev/null -X POST -H "Content-Type: application/json" -d '{"username":"admin","password":"admin123"}' 2>/dev/null; do
+    while ! curl -sf "$BASE_URL/actuator/health" -o /dev/null 2>/dev/null; do
         attempts=$((attempts + 1))
         if [ $attempts -gt 60 ]; then
             echo "  ERROR: Backend did not start within 120s"

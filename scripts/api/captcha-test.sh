@@ -26,18 +26,15 @@ echo ""
 echo "[2/2] Verify captcha (negative test)..."
 RESP_VERIFY=$(curl -s $CURL_OPTS -X POST "$BASE_URL/captcha/verify" \
     -H "Content-Type: application/json" \
-    -d '{"uuid":"test-uuid","code":"000000"}')
+    -d '{"captchaKey":"test-uuid","captchaCode":"000000"}')
 TEST_ID=$((TEST_ID + 1))
-VERIFY_CODE=$(extract_field "$RESP_VERIFY" "code")
-if [[ "$VERIFY_CODE" == "200" ]]; then
-    echo "  [SKIP] Test $TEST_ID: Backend does not validate captcha codes (code=200 accepted)"
-    SKIP=$((SKIP + 1))
-elif [[ "$VERIFY_CODE" == "1001" ]]; then
-    echo "  [PASS] Test $TEST_ID: Invalid captcha correctly rejected (code=$VERIFY_CODE)"
+VERIFY_DATA=$(extract_field "$RESP_VERIFY" "data")
+if [[ "$VERIFY_DATA" == "false" ]]; then
+    echo "  [PASS] Test $TEST_ID: Invalid captcha correctly rejected (data=false)"
     PASS=$((PASS + 1))
 else
-    echo "  [SKIP] Test $TEST_ID: Captcha verify returned unexpected code=$VERIFY_CODE"
-    SKIP=$((SKIP + 1))
+    echo "  [FAIL] Test $TEST_ID: Invalid captcha expected data=false, got $VERIFY_DATA"
+    FAIL=$((FAIL + 1))
 fi
 echo ""
 

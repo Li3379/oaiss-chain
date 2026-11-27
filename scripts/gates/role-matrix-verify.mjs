@@ -15,9 +15,11 @@
  * 用法：node scripts/gates/role-matrix-verify.mjs  （仓库根目录运行；失败退出码 1）
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, extname } from 'node:path'
+import { join, extname, dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = process.cwd()
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(__dirname, '../..')
 const CONTROLLER_DIR = join(ROOT, 'oaiss-chain-backend/src/main/java/com/oaiss/chain/controller')
 const SERVICE_FILE = join(ROOT, 'oaiss-chain-backend/src/main/java/com/oaiss/chain/service/CarbonService.java')
 

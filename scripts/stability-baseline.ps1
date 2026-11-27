@@ -43,9 +43,23 @@ if ($Help) {
     exit 0
 }
 
-$bashCommand = Get-Command bash -ErrorAction SilentlyContinue
+$bashCandidates = Get-Command bash.exe, bash -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*System32*' }
+$bashCommand = $bashCandidates | Select-Object -First 1
 if (-not $bashCommand) {
-    throw "bash was not found in PATH. Install Git Bash or another bash-compatible shell, then rerun this script."
+    $gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
+    if ($gitCmd) {
+        $gitDir = Split-Path -Parent $gitCmd.Source
+        $gitBash = Join-Path (Split-Path -Parent $gitDir) 'bin\bash.exe'
+        if (-not (Test-Path $gitBash)) {
+            $gitBash = Join-Path (Split-Path -Parent $gitDir) 'usr\bin\bash.exe'
+        }
+        if (Test-Path $gitBash) {
+            $bashCommand = [PSCustomObject]@{ Source = $gitBash }
+        }
+    }
+}
+if (-not $bashCommand) {
+    throw "Git Bash was not found in PATH. Install Git for Windows, then rerun this script."
 }
 
 $arguments = @($bashScript)

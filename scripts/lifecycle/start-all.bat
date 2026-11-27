@@ -57,7 +57,33 @@ if exist "%PROJECT_ROOT%\.env" (
     )
 )
 
-for /f "delims=" %%I in ('wsl.exe wslpath -a "%PROJECT_ROOT%\scripts\bootstrap-fabric.sh" 2^>nul') do set "BOOTSTRAP_FABRIC_WSL=%%I"
+:: Resolve a POSIX shell for bootstrap-fabric.sh.
+:: MUST be Git for Windows' bash, NOT System32\bash.exe: the latter is the WSL
+:: launcher, which cannot take a Windows path and splits the script path on
+:: spaces. This repo path ("OAISS CHAIN") contains a space, so the WSL route
+:: used to die with `bash: "/mnt/c/.../OAISS: No such file or directory` (127).
+set "FABRIC_SHELL="
+for /f "delims=" %%I in ('where git.exe 2^>nul') do (
+    if not defined FABRIC_SHELL call :try_fabric_shell "%%~dpI..\bin\bash.exe"
+    if not defined FABRIC_SHELL call :try_fabric_shell "%%~dpI..\usr\bin\bash.exe"
+    if not defined FABRIC_SHELL call :try_fabric_shell "%%~dpIbash.exe"
+)
+if not defined FABRIC_SHELL (
+    for /f "delims=" %%I in ('where bash.exe 2^>nul') do (
+        echo "%%I" | findstr /i "System32" >nul || (
+            if not defined FABRIC_SHELL set "FABRIC_SHELL=%%I"
+        )
+    )
+)
+goto :fabric_shell_done
+
+:try_fabric_shell
+:: %1 = candidate path relative to git.exe's dir; ~f expands "cmd\..\bin" away.
+if defined FABRIC_SHELL goto :eof
+if exist "%~f1" set "FABRIC_SHELL=%~f1"
+goto :eof
+
+:fabric_shell_done
 
 echo.
 echo ========================================
@@ -204,12 +230,35 @@ goto :wait_ca
 :ca_ready
 echo [START] Fabric CA is ready
 
+echo [START] Waiting for Fabric CLI...
+set /a CLI_WAIT=0
+:wait_cli
+docker inspect --format="{{.State.Status}}" fabric-cli 2>nul | findstr "running" >nul
+if not errorlevel 1 goto :cli_ready
+set /a CLI_WAIT+=1
+if !CLI_WAIT! GEQ 30 (
+    echo [WARN] Fabric CLI did not become running within 60 seconds
+    goto :cli_ready
+)
+ping -n 3 127.0.0.1 >nul
+goto :wait_cli
+:cli_ready
+echo [START] Fabric CLI is ready
+
 echo [START] Bootstrapping Fabric channel and chaincode...
-if not defined BOOTSTRAP_FABRIC_WSL (
-    echo [ERROR] Failed to resolve WSL path for bootstrap-fabric.sh
+if not defined FABRIC_SHELL (
+    echo [ERROR] Git Bash not found; it is required to run bootstrap-fabric.sh
+    echo [ERROR] Install Git for Windows or run scripts\start-all.sh from Git Bash
     exit /b 1
 )
-wsl.exe bash "%BOOTSTRAP_FABRIC_WSL%"
+
+if not exist "%PROJECT_ROOT%\fabric-config\crypto\organizations" (
+    echo [WARN] Fabric crypto materials not found, generating crypto...
+    "%FABRIC_SHELL%" "%PROJECT_ROOT%\scripts\generate-fabric-crypto.sh"
+)
+
+:: Git Bash accepts the Windows path verbatim; no wslpath translation needed.
+"%FABRIC_SHELL%" "%PROJECT_ROOT%\scripts\bootstrap-fabric.sh"
 if errorlevel 1 (
     echo [ERROR] Fabric bootstrap failed
     exit /b 1
@@ -229,13 +278,12 @@ if "%SKIP_BACKEND%"=="true" (
     goto :skip_backend
 )
 
-set "BACKEND_PROFILES=local"
-if "%WITH_FABRIC%"=="true" set "BACKEND_PROFILES=local,fabric"
+set "BACKEND_ARGS="
+if "%WITH_FABRIC%"=="true" set "BACKEND_ARGS=--with-fabric"
 
-echo [START] Starting backend (profiles: %BACKEND_PROFILES%)...
-cd /d "%PROJECT_ROOT%\oaiss-chain-backend"
-start "OAISS Backend" cmd /c "mvn spring-boot:run -Dspring-boot.run.profiles=%BACKEND_PROFILES%"
+echo [START] Starting backend (args: %BACKEND_ARGS%)...
 cd /d "%PROJECT_ROOT%"
+start "OAISS Backend" cmd /c "call "%SCRIPT_DIR%start-backend.bat" %BACKEND_ARGS%"
 echo [START] Backend window launched, waiting for health...
 
 set /a BACKEND_WAIT_COUNT=0

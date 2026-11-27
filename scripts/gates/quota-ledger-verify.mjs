@@ -1,56 +1,55 @@
 #!/usr/bin/env node
 /**
- * OAISS CHAIN — 配额字段写入收敛门禁 (quota-ledger-verify)
+ * OAISS CHAIN — 资产字段写入收敛门禁 (quota-ledger-verify)
  *
- * 解决的问题：carbonTradable / carbonFrozen / carbonUsed / carbonQuota 四个字段
- * 此前直接内联在交易结算路径里就地加减（TradeService 12 处、DoubleAuctionService 11 处），
- * 导致额度变动事后无法逐笔归因。V16 引入 quota_transaction 账本表与 QuotaLedgerService 后，
- * 新增代码必须走账本服务，否则「账本」会立刻退化为一段只有部分路径在写的不完整记录。
+ * 解决的问题：配额四列（{@code quota_account.total/used/tradable/frozen}）与碳币两列
+ * （{@code carbon_coin_account.balance/frozen_balance}）此前在交易结算路径里就地加减
+ * （共 8 个逻辑写点 / 16 次 setter），导致资产变动事后无法逐笔归因。
  *
- * 校验口径：
- *   1) 配额四字段的 setter 只允许出现在 QuotaLedgerService 内（唯一合法写入口）
- *   2) 例外清单 LEGACY_ALLOWLIST 中的既有调用点被显式点名（含存量技术债编号），
- *      防止「没人知道还有哪些地方在直接改字段」
- *   3) 新增的非法调用点直接报错——这是本门禁的核心价值：
- *      它把「绕过账本」从隐形的坏习惯变成一次构建失败
+ * 校验口径（两部分都要过）：
+ *   A) 配额：setTradable/setFrozen/setTotal/setUsed 只允许出现在 QuotaLedgerService
+ *   B) 碳币：setBalance/setFrozenBalance 只允许出现在 CarbonCoinService
+ *
+ * ── 为什么本文件在 2026-11 被整段重写 ─────────────────────────────────────────
+ * 上一版查的是 {@code setCarbonTradable/setCarbonFrozen/setCarbonUsed/setCarbonQuota}——
+ * Phase 18 把余额从 enterprise 的 carbon_* 四列迁到 quota_account 后，那族字段名已不存在。
+ * 于是脚本零命中、永远绿灯，而同一时刻代码里有 16 次真实绕过。「查一个不存在的字段族」
+ * 是本门禁最大的失败模式，因此新增 **自检段**：若在合法入口里一处都找不到该 setter，
+ * 直接判定门禁失效并红——宁可吵闹，不可假绿。
+ *
+ * ── 关于 LEGACY_ALLOWLIST ────────────────────────────────────────────────────
+ * 上一版留了一份「存量内联写点」豁免清单。本轮 8 个写点已全部迁入账本，清单清空并删除：
+ * 它的存在意义只在迁移期间，留着它会成为下一次绕过的许可证。若将来又需要临时豁免，
+ * 必须写明技术债编号与理由，且**只允许缩短**。
  *
  * 用法：node scripts/gates/quota-ledger-verify.mjs  （仓库根目录运行；失败退出码 1）
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = process.cwd()
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(__dirname, '../..')
 const SRC_DIR = join(ROOT, 'oaiss-chain-backend/src/main/java')
-const LEDGER_SERVICE = join(SRC_DIR, 'com/oaiss/chain/service/QuotaLedgerService.java')
+const SERVICE_REL = 'com/oaiss/chain/service/'
+const LEDGER_SERVICE = join(SRC_DIR, SERVICE_REL + 'QuotaLedgerService.java')
+const COIN_SERVICE = join(SRC_DIR, SERVICE_REL + 'CarbonCoinService.java')
 
-/** 配额字段的 setter 名称（Lombok @Setter 生成） */
-const QUOTA_SETTERS = [
-  'setCarbonTradable',
-  'setCarbonFrozen',
-  'setCarbonUsed',
-  'setCarbonQuota',
-]
+/** 配额四列的 setter（QuotaAccount: total/used/tradable/frozen，Lombok @Setter 生成） */
+const QUOTA_SETTERS = ['setTradable', 'setFrozen', 'setTotal', 'setUsed']
+
+/** 碳币两列的 setter（CarbonCoinAccount: balance/frozenBalance） */
+const COIN_SETTERS = ['setBalance', 'setFrozenBalance']
 
 /**
- * 存量技术债豁免清单（DEBT-05「配额字段写入收敛」专项）。
+ * 门禁自检下界：合法写入口里的命中数。
  *
- * 这些是 V16 之前就存在的内联写点，本轮不迁移（改交易结算核心会冲击
- * TradeServiceTest 60 例 + DoubleAuctionServiceTest 50 例的既有断言）。
- * 每一项都必须能被解释：写在哪、为什么还在。
- *
- * 收敛规则：此清单只允许缩短。新增一行意味着新的绕过，必须先在
- * QuotaLedgerService 里加语义化方法或说明为何不能走账本。
+ * <p>数字取「小于当前真实值的安全区」，不是「等于当前值」——否则每次在账本里
+ * 多加一个语义化方法都要改门禁，门禁就会被人顺手删掉。只要不是 0，就说明
+ * 字段名仍然对得上，A/B 两段的判定是有效的。
  */
-const LEGACY_ALLOWLIST = {
-  'com/oaiss/chain/service/TradeService.java': {
-    maxOccurrences: 13,
-    reason: 'P2P 结算/冻结/撤单解冻存量内联写点（DEBT-05）',
-  },
-  'com/oaiss/chain/service/DoubleAuctionService.java': {
-    maxOccurrences: 10,
-    reason: '双向拍卖撮合结算与撤单解冻存量内联写点（DEBT-05）',
-  },
-}
+const MIN_LEDGER_HITS = 4
+const MIN_COIN_HITS = 2
 
 const errors = []
 const ok = []
@@ -67,65 +66,91 @@ function walk(dir, acc = []) {
   return acc
 }
 
-const files = walk(SRC_DIR)
-
-let totalLegacy = 0
-for (const file of files) {
-  const rel = file.replace(/\\/g, '/').split('src/main/java/')[1]
-  const src = readFileSync(file, 'utf8')
-
+/** 扫描一个文件里指定 setter 族的命中行（跳过纯注释行，避免把文档说明判为写入） */
+function findSetterHits(src, setters) {
   const hits = []
-  const lines = src.split(/\r?\n/)
-  lines.forEach((line, idx) => {
-    // 忽略纯注释行，避免把文档说明判为写入
+  src.split(/\r?\n/).forEach((line, idx) => {
     const trimmed = line.trim()
     if (trimmed.startsWith('*') || trimmed.startsWith('//') || trimmed.startsWith('/*')) return
-    for (const setter of QUOTA_SETTERS) {
+    for (const setter of setters) {
       if (line.includes(setter + '(')) {
         hits.push({ setter, line: idx + 1 })
       }
     }
   })
+  return hits
+}
 
-  if (hits.length === 0) continue
+const files = walk(SRC_DIR)
 
-  // 1) 账本服务是唯一合法写入口
-  if (file === LEDGER_SERVICE) continue
+/** A/B 两段共用：返回违规文件清单与合法入口命中数 */
+function verifyFamily({ setters, allowedFile, label, hint }) {
+  let allowedHits = 0
+  for (const file of files) {
+    const rel = file.replace(/\\/g, '/').split('src/main/java/')[1]
+    const hits = findSetterHits(readFileSync(file, 'utf8'), setters)
+    if (hits.length === 0) continue
 
-  // 2) 存量豁免：只校验不超上限
-  const allow = LEGACY_ALLOWLIST[rel]
-  if (allow) {
-    if (hits.length > allow.maxOccurrences) {
-      errors.push(
-        `${rel}: 配额字段写入 ${hits.length} 处，超过豁免上限 ${allow.maxOccurrences} 处。` +
-          `\n     豁免原因：${allow.reason}` +
-          `\n     新增写入必须改走 QuotaLedgerService（FREEZE/UNFREEZE/TRANSFER/INCREASE/ROLLBACK）`
-      )
-    } else {
-      totalLegacy += hits.length
+    if (file === allowedFile) {
+      allowedHits += hits.length
+      continue
     }
-    continue
-  }
 
-  // 3) 未申报的写入点 = 绕过账本
+    errors.push(
+      `${rel}: 未申报的${label}字段写入（共 ${hits.length} 处）` +
+        `\n     - ` +
+        hits.map((h) => `${h.setter} 第 ${h.line} 行`).join('\n     - ') +
+        `\n     ${hint}`
+    )
+  }
+  return allowedHits
+}
+
+const ledgerHits = verifyFamily({
+  setters: QUOTA_SETTERS,
+  allowedFile: LEDGER_SERVICE,
+  label: '配额',
+  hint: '配额变动必须走 QuotaLedgerService（freeze/unfreeze/transfer/increase）以保证逐笔可归因',
+})
+
+const coinHits = verifyFamily({
+  setters: COIN_SETTERS,
+  allowedFile: COIN_SERVICE,
+  label: '碳币',
+  hint: '碳币变动必须走 CarbonCoinService（freezeBalance/unfreezeBalance/deductFrozenBalance/transferFrozen）以保证逐笔可归因',
+})
+
+// ── 自检：合法入口里必须真的找得到字段 ─────────────────────────────────────
+if (ledgerHits < MIN_LEDGER_HITS) {
   errors.push(
-    `${rel}: 未申报的配额字段写入（共 ${hits.length} 处）` +
-      `\n     - ` +
-      hits.map((h) => `${h.setter} 第 ${h.line} 行`).join('\n     - ') +
-      `\n     配额变动必须走 QuotaLedgerService 以保证逐笔可归因（V16 账本表）`
+    `门禁自检失败：QuotaLedgerService 内仅命中 ${ledgerHits} 处配额 setter（下界 ${MIN_LEDGER_HITS}）。` +
+      `\n     这意味着 QUOTA_SETTERS 可能已与实际字段名漂移——此时 A 段判定会静默变成「永远通过」，` +
+      `\n     这正是 2026-11 之前那版门禁的失效方式。请先核对 QuotaAccount 的真实字段名。`
   )
+} else {
+  ok.push(`配额写入口自检：QuotaLedgerService 内命中 ${ledgerHits} 处（字段名有效）`)
+}
+
+if (coinHits < MIN_COIN_HITS) {
+  errors.push(
+    `门禁自检失败：CarbonCoinService 内仅命中 ${coinHits} 处碳币 setter（下界 ${MIN_COIN_HITS}）。` +
+      `\n     这意味着 COIN_SETTERS 可能已与实际字段名漂移，B 段判定会静默变成「永远通过」。` +
+      `\n     请先核对 CarbonCoinAccount 的真实字段名。`
+  )
+} else {
+  ok.push(`碳币写入口自检：CarbonCoinService 内命中 ${coinHits} 处（字段名有效）`)
 }
 
 if (errors.length) {
-  console.log('=== OAISS CHAIN 配额账本门禁 ===\n')
+  console.log('=== OAISS CHAIN 资产账本门禁 ===\n')
   errors.forEach((e) => console.log('✗ ' + e))
-  console.log(`\n❌ ${errors.length} 项违规 — 新增配额写入必须收敛到 QuotaLedgerService`)
+  console.log(`\n❌ ${errors.length} 项违规 — 资产写入必须收敛到账本服务`)
   process.exit(1)
 }
 
-console.log('=== OAISS CHAIN 配额账本门禁 ===\n')
-console.log('✓ 配额字段写入仅出现在 QuotaLedgerService（唯一合法写入口）')
-console.log(
-  `✓ 存量内联写点已全部申报：${totalLegacy} 处（DEBT-05 待迁移，见 LEGACY_ALLOWLIST）`
-)
-console.log('\n✅ 全部通过 — 配额变动可逐笔归因')
+console.log('=== OAISS CHAIN 资产账本门禁 ===\n')
+console.log('✓ 配额四列写入仅出现在 QuotaLedgerService（唯一合法写入口）')
+console.log('✓ 碳币两列写入仅出现在 CarbonCoinService（唯一合法写入口）')
+ok.forEach((line) => console.log('✓ ' + line))
+console.log('✓ 存量内联写点：0 处（LEGACY_ALLOWLIST 已清空并移除）')
+console.log('\n✅ 全部通过 — 配额与碳币变动可逐笔归因')

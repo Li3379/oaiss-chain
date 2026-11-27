@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
-    [string[]]$ComposeArgs,
+    [Parameter(Position = 0)]
+    [string[]]$ComposeArgs = @(),
 
     [Parameter()]
     [string]$EnvFile = ".env.prod.example",

@@ -33,7 +33,8 @@ if [ ! -d "$FABRIC_DIR" ] && [ -d "$PROJECT_ROOT/deploy/fabric" ]; then
     FABRIC_DIR="$PROJECT_ROOT/deploy/fabric"
 fi
 CRYPTO_DIR="$FABRIC_DIR/crypto"
-rm -rf "$CRYPTO_DIR/*"
+rm -rf "$CRYPTO_DIR"
+mkdir -p "$CRYPTO_DIR"
 cp -r organizations/ "$CRYPTO_DIR/"
 
 # Extract key certificates to classpath

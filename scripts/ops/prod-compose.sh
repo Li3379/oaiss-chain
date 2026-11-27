@@ -42,11 +42,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ ! "$ENV_FILE" = /* ]]; then
+if [[ ! "$ENV_FILE" =~ ^(/|[A-Za-z]:) ]]; then
     ENV_FILE="$PROJECT_ROOT/$ENV_FILE"
 fi
 
-if [[ ! "$COMPOSE_FILE" = /* ]]; then
+if [[ ! "$COMPOSE_FILE" =~ ^(/|[A-Za-z]:) ]]; then
     if [[ -f "$PROJECT_ROOT/$COMPOSE_FILE" ]]; then
         COMPOSE_FILE="$PROJECT_ROOT/$COMPOSE_FILE"
     elif [[ -f "$PROJECT_ROOT/deploy/compose/$COMPOSE_FILE" ]]; then

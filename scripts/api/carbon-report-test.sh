@@ -59,7 +59,7 @@ extract_field() {
 
 # --- Verify backend is up ---
 info "Checking backend availability..."
-curl -sf $CURL_OPTS "$API/auth/login" -H "Content-Type: application/json" -d '{"username":"admin","password":"admin123"}' -o /dev/null || { fail "Backend not running. Start it first with './scripts/start-backend.sh' or 'scripts\\start-backend.bat'."; exit 1; }
+curl -sf $CURL_OPTS "$API/actuator/health" -o /dev/null || curl -sf $CURL_OPTS "$API/actuator/health/liveness" -o /dev/null || { fail "Backend not running. Start it first with './scripts/start-backend.sh' or 'scripts\\start-backend.bat'."; exit 1; }
 ok "Backend is reachable"
 
 # --- Login helpers ---

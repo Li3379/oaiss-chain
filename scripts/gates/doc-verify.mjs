@@ -152,9 +152,9 @@ const repoDir = path.join(ROOT, 'oaiss-chain-backend/src/main/java/com/oaiss/cha
 const enumDir = path.join(ROOT, 'oaiss-chain-backend/src/main/java/com/oaiss/chain/enums')
 const migrationDir = path.join(ROOT, 'oaiss-chain-backend/src/main/resources/db/migration')
 // 归档目录与生效目录是**两个语义不同**的断言面（D-23-04）：
-//   db/migration/       → 当前生效面，恰为 V1/V2/V3
+//   db/migration/       → 当前生效面，恰为 V1/V2/V3/V4
 //   db/archive-flyway/ → 历史完整性，恰为 27 个且版本集合精确匹配
-// 绝不可把两者并进同一个集合——27 个归档脚本会撑爆「当前生效恰为 V1/V2/V3」。
+// 绝不可把两者并进同一个集合——27 个归档脚本会撑爆「当前生效恰为 V1/V2/V3/V4」。
 const archiveDir = path.join(ROOT, 'oaiss-chain-backend/src/main/resources/db/archive-flyway')
 const apiDir = path.join(ROOT, 'oaiss-chain-frontend/src/api')
 const localesDir = path.join(ROOT, 'oaiss-chain-frontend/src/i18n/locales')
@@ -193,7 +193,7 @@ const entities = listFiles(entityDir, '.java')
 //   为何更强：原判据的「净差」口径让「V1 建了又删」的结构也能算出正确表数，掩盖了
 //           基线是否干净；新口径要求基线里连 DROP 都不出现——它同时证明「表数对」
 //           与「基线无自相矛盾」。
-//   背景（实测）：V1 的 27 张 + V3 的 1 张 = 28，`db/migration/` 三个脚本内
+//   背景（实测）：V1 的 27 张 + V3 的 1 张 = 28，`db/migration/` 四个脚本内
 //           `DROP TABLE` 命中数为 0。
 const tableStats = (() => {
   const files = listFiles(migrationDir, '.sql')
@@ -302,13 +302,13 @@ check('数据库物理表 (现存表数)', tableStats.activeCount, EXPECT.tables
 
 // ---- 基线内不得出现 DROP TABLE（把上面的棘轮记录从注释升级为可执行断言）----
 // T-23-11：原「净差」口径会把「V1 建了又删」算成正确表数，掩盖基线是否干净。
-// 现在 `db/migration/` 即终态基线，V1/V2/V3 里出现 DROP 即失败。
+// 现在 `db/migration/` 即终态基线，V1-V4 里出现 DROP 即失败。
 // archive-flyway/ 里的 27 个历史脚本才含 DROP，但它们不执行（见 archive 断言）。
 if (tableStats.droppedTables.length === 0) {
   console.log('✓ 基线内无 DROP TABLE（archive 里的 27 个历史脚本才含 DROP，且它们不执行）')
 } else {
   failures++
-  console.log(`✗ 基线内出现 DROP TABLE: ${tableStats.droppedTables.join(', ')}——V1/V2/V3 是终态基线，删除表应通过新版本迁移而非回头改基线`)
+  console.log(`✗ 基线内出现 DROP TABLE: ${tableStats.droppedTables.join(', ')}——V1-V4 是终态基线，删除表应通过新版本迁移而非回头改基线`)
 }
 
 check('Repositories', repos.length, EXPECT.repositories)
@@ -361,13 +361,16 @@ if (missingMig.length === 0 && undeclaredMig.length === 0 && phantomGaps.length 
 // ---- 归档目录断言（db/archive-flyway/ 历史完整性）----
 // 棘轮记录（D-23-04）：
 //   原判据：doc-verify 只校验 db/migration/（当前生效面），归档目录零覆盖。
-//   新判据：db/migration/ 与 db/archive-flyway/ **各自**断言——前者恰为 V1/V2/V3，
-//           后者恰为 27 个且版本集合精确匹配 V4–V21 ∪ V23–V30 ∪ {V29_1}。
+//   新判据：db/migration/ 与 db/archive-flyway/ **各自**断言——前者恰为 V1-V4
+//           （含 AC-1 的 V4__add_signature_key_id），后者恰为 27 个且版本集合精确匹配
+//           V4–V21 ∪ V23–V30 ∪ {V29_1}。
+//           注意 archive 里也有一个 V4__enterprise_admission.sql：两者版本号相同、
+//           靠目录隔离共存，所以「生效面」永远只读 db/migration。
 //   为何更强：原判据对归档历史零覆盖（删掉一条归档脚本门禁不会察觉）；新判据同时
 //           证明「生效面没有多出来的脚本」+「归档面一条不少也没有被替换」——后一半
 //           由集合相等而非计数守护（只数个数会让「删一个旧的、加一个新的」静默通过）。
 //   背景：不选「把 listFiles 改成递归」是因为那会把 27 个归档脚本混入生效集合，
-//         撑爆「当前生效恰为 V1/V2/V3」（D-23-04 实测理由）。
+//         撑爆「当前生效恰为 V1-V4」（D-23-04 实测理由）。
 //
 // 期望集合用**字面量**：README 是被守护对象，门禁不能拿它当基准。
 // V22 是永久空号（V23 先入库），必须缺席而不是被补上；V29_1 是小数版本，单独占一位。
