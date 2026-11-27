@@ -50,7 +50,7 @@ detect_base_url() {
 BASE_URL="$(detect_base_url)"
 TEST_PASSWORD="${TEST_PASSWORD:-admin123}"
 API_PASSWORD="${API_PASSWORD:-${TEST_PASSWORD}}"
-CURL_OPTS="${CURL_OPTS:---connect-timeout 10 --max-time 30}"
+CURL_OPTS="${CURL_OPTS:---connect-timeout 10 --max-time 30 --noproxy localhost,127.0.0.1,host.docker.internal}"
  CURL_MAX_RETRIES="${CURL_MAX_RETRIES:-3}"
  CURL_RETRY_DELAY="${CURL_RETRY_DELAY:-2}"
 # Backend rate limiter (RateLimitAspect / RoleBasedRateLimitInterceptor) rejects
@@ -97,7 +97,7 @@ check_dependencies() {
 check_backend() {
     info "Checking backend availability..."
     # Use actuator health (unauthenticated) instead of a login probe:
-    # login consumes the scarce auth:login rate-limit quota (5 req / 60s),
+    # login consumes the scarce auth:login rate-limit quota (10 req / 60s),
     # which serial batch runs would exhaust and misreport as "backend down".
     curl -sf $CURL_OPTS "$BASE_URL/actuator/health" -o /dev/null 2>/dev/null \
         || { fail "Backend not running. Start it first with './scripts/start-backend.sh' or 'scripts\\start-backend.bat'."; exit 1; }
@@ -110,15 +110,15 @@ check_backend() {
 extract_field() {
     local json="$1" field="$2"
     if command -v jq >/dev/null 2>&1; then
-        echo "$json" | jq -r ".$field" 2>/dev/null | grep -v '^null$' || true
+        echo "$json" | jq -r ".$field" 2>/dev/null | grep -v '^null$' | tr -d '\r' || true
     else
         if [[ "$field" == *.* ]]; then
             local parent_field child_field
             parent_field="${field%%.*}"
             child_field="${field#*.}"
-            { echo "$json" | grep -o "\"$child_field\":[^,}]*" 2>/dev/null | head -1 | sed "s/\"$child_field\"://" | tr -d "\" "; } 2>/dev/null || true
+            { echo "$json" | grep -o "\"$child_field\":[^,}]*" 2>/dev/null | head -1 | sed "s/\"$child_field\"://" | tr -d "\" \r"; } 2>/dev/null || true
         else
-            { echo "$json" | grep -o "\"$field\":[^,}]*" 2>/dev/null | head -1 | sed "s/\"$field\"://" | tr -d '"'; } 2>/dev/null || true
+            { echo "$json" | grep -o "\"$field\":[^,}]*" 2>/dev/null | head -1 | sed "s/\"$field\"://" | tr -d '"\r'; } 2>/dev/null || true
         fi
     fi
 }
@@ -127,11 +127,32 @@ extract_field() {
 extract_data_field() {
     local json="$1" field="$2"
     if command -v jq >/dev/null 2>&1; then
-        echo "$json" | jq -r ".data.$field // empty" 2>/dev/null || true
+        echo "$json" | jq -r ".data.$field // empty" 2>/dev/null | tr -d '\r' || true
     else
         # Fallback: search the entire response for the field (works for flat nesting)
-        { echo "$json" | grep -o "\"$field\":[^,}]*" 2>/dev/null | head -1 | sed "s/\"$field\"://" | tr -d '"'; } 2>/dev/null || true
+        { echo "$json" | grep -o "\"$field\":[^,}]*" 2>/dev/null | head -1 | sed "s/\"$field\"://" | tr -d '"\r'; } 2>/dev/null || true
     fi
+}
+
+# ============================================================
+# 端口探测（原本只存在于 scripts/api/phase22-resubmit-chain.sh 里，
+# 2026-11-27 提到 common 供多个需要自起独立实例的脚本复用）
+# ============================================================
+port_free() {
+    local p="$1"
+    ! netstat -ano 2>/dev/null | tr -d '\r' | grep -E "[:.]${p}[[:space:]]" | grep -qi 'LISTENING'
+}
+
+# 在 p..p+12 区间找第一个空闲端口；绝不杀任何现有进程。
+pick_port() {
+    local p="$1"
+    if port_free "$p"; then echo "$p"; return 0; fi
+    echo "  端口 $p 已被占用（本脚本不会杀任何现有进程），顺延寻找空闲端口..." >&2
+    local candidate
+    for candidate in $(seq $((p + 1)) $((p + 12))); do
+        if port_free "$candidate"; then echo "$candidate"; return 0; fi
+    done
+    return 1
 }
 
 # ============================================================

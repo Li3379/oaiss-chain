@@ -89,21 +89,13 @@ step()  { printf '\n【%s】%s\n' "$1" "$2"; }
 die()   { local code="$1"; shift; printf '\n[FATAL] %s\n' "$*" >&2; exit "$code"; }
 dump()  { printf '%s\n' "$1" | head -c 1600; printf '\n'; }
 
-port_free() {
-    local p="$1"
-    ! netstat -ano 2>/dev/null | tr -d '\r' | grep -E "[:.]${p}[[:space:]]" | grep -qi 'LISTENING'
-}
-
-pick_port() {
-    local p="$1"
-    if port_free "$p"; then echo "$p"; return 0; fi
-    echo "  端口 $p 已被占用（本脚本不会杀任何现有进程），顺延寻找空闲端口..." >&2
-    local candidate
-    for candidate in $(seq $((p + 1)) $((p + 12))); do
-        if port_free "$candidate"; then echo "$candidate"; return 0; fi
-    done
-    return 1
-}
+# port_free / pick_port 已上移到 scripts/common/test-helpers.sh（2026-11-27 去重）。
+# 因此必须在 step 0 之前 source：本脚本在 :163 就要 pick_port，
+# 而 source 原本在后段（原 :222），删掉本地副本会 command not found。
+# helper 内部 `set -euo pipefail`，source 后立刻 `set +e` 恢复本脚本原本的 `-uo pipefail`。
+# shellcheck source=../common/test-helpers.sh
+source "$PROJECT_ROOT/scripts/common/test-helpers.sh"
+set +e
 
 # 兜底收尾：杀本次启动的后端。端口在启动前已确认为空，该端口上的监听者只可能是本次的。
 cleanup() {
@@ -126,7 +118,12 @@ cleanup() {
         kill -9 "$port_pid" 2>/dev/null || true
         taskkill //F //PID "$port_pid" >/dev/null 2>&1 || true
     fi
-    cleanup_body_dir
+    # cleanup_body_dir 定义在第 0 步之后（那里才 mktemp）。若脚本在它定义之前就退出
+    # （例如后端启动失败走 exit 4），直接调用会打印「command not found」——
+    # 那条噪声会被误读成第二个故障，所以先确认函数存在。
+    if declare -F cleanup_body_dir >/dev/null 2>&1; then
+        cleanup_body_dir
+    fi
     exit "$rc"
 }
 trap cleanup EXIT INT TERM
@@ -211,11 +208,7 @@ case "$HEALTH_CODE" in
     *)   echo "  健康端点返回 $HEALTH_CODE" >&2; exit 4 ;;
 esac
 
-# test-helpers 内部 `set -euo pipefail`，source 之后必须关掉 -e，
-# 否则「断言失败」会直接终止脚本、丢掉本脚本自己的退出码语义（smoke 脚本 :229-231 同理）。
-# shellcheck source=../common/test-helpers.sh
-source "$PROJECT_ROOT/scripts/common/test-helpers.sh"
-set +e +o pipefail
+# helper 已在 step 0 之前 source（见 :92-98），这里只把 BASE_URL 指向本次实例。
 BASE_URL="$BASE"
 
 have_jq() { command -v jq >/dev/null 2>&1; }
@@ -436,6 +429,17 @@ fi
 # ══════════════════════════════════════════════════════════════════════════
 step "6" "链上版本数 + 快照读回"
 # ══════════════════════════════════════════════════════════════════════════
+#
+# 读哪个键：$RNO（API 建报告响应里的 reportNo），不是 $RID。
+#   写侧自 Phase 22 起用 reportNo 做链上 state key，按 $RID 查会读到空历史，
+#   版本数恒为 0，本步骤对「覆盖写产生了 2 个版本」这一事实失去鉴别力。
+# 为什么这不算放宽判据：
+#   · 三条判据（版本数、去重 txHash 数、快照是否含 TX2）字面未改，阈值未改；
+#   · $RNO 仍是**API 响应**给出的值（step 1 建报告响应 + step 4 断言重提后逐字不变），
+#     本步骤不读后端内部状态、不从 DB 推导，故它仍是绕过服务端的独立证人；
+#   · 链上版本由链码直接返回，仍独立于后端的读路径——本步骤证明「链上有几版」，
+#     下面 GET /blockchain/report/$RID 才证明「后端读回的是最新一版」。
+# 快照读回仍按 $RID：那是 API 的寻址键，也是本修复要覆盖的对外契约。
 
 HISTORY_JSON=$(MSYS_NO_PATHCONV=1 docker exec \
     -e CORE_PEER_LOCALMSPID=Org1MSP \
@@ -443,18 +447,18 @@ HISTORY_JSON=$(MSYS_NO_PATHCONV=1 docker exec \
     -e CORE_PEER_ADDRESS=peer0.org1.example.com:7051 \
     -e CORE_PEER_TLS_ROOTCERT_FILE=/var/hyperledger/peer/tls/ca.crt \
     "$CLI_CONTAINER" peer chaincode query -C "$CHANNEL" -n "$CC_NAME" \
-    -c "{\"function\":\"QueryReportHistory\",\"Args\":[\"$RID\"]}" 2>/dev/null | tr -d '\r')
+    -c "{\"function\":\"QueryReportHistory\",\"Args\":[\"$RNO\"]}" 2>/dev/null | tr -d '\r')
 echo "  QueryReportHistory 原始返回："
 printf '%s\n' "$HISTORY_JSON" | head -c 2000; echo
 
 if have_jq; then
-    VERSION_COUNT=$(printf '%s' "$HISTORY_JSON" | jq -r --arg rid "$RID" '[.[] | select((.reportId|tostring) == $rid)] | length' 2>/dev/null)
+    VERSION_COUNT=$(printf '%s' "$HISTORY_JSON" | jq -r --arg rno "$RNO" '[.[] | select((.reportNo|tostring) == $rno)] | length' 2>/dev/null)
     DISTINCT_TX=$(printf '%s' "$HISTORY_JSON" | jq -r '[.[] | .txHash // empty] | unique | length' 2>/dev/null)
 else
-    VERSION_COUNT=$(printf '%s' "$HISTORY_JSON" | grep -o "\"reportId\":\"$RID\"" | wc -l | tr -d ' ')
+    VERSION_COUNT=$(printf '%s' "$HISTORY_JSON" | grep -o "\"reportNo\":\"$RNO\"" | wc -l | tr -d ' ')
     DISTINCT_TX=$(printf '%s' "$HISTORY_JSON" | grep -o '"txHash":"[^"]*"' | sort -u | wc -l | tr -d ' ')
 fi
-echo "  版本数（reportId=$RID）：${VERSION_COUNT:-?}；去重 txHash 数：${DISTINCT_TX:-?}"
+echo "  版本数（reportNo=$RNO）：${VERSION_COUNT:-?}；去重 txHash 数：${DISTINCT_TX:-?}"
 
 if [ "$MODE" = "negative-control" ]; then
     [ "${VERSION_COUNT:-0}" = "1" ] || bad "负向：链上版本数=${VERSION_COUNT:-?}（期望 1，第二次写入被拒）"

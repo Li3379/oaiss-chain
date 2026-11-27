@@ -50,10 +50,11 @@ for s in "${SCRIPTS[@]}"; do
         continue
     fi
 
-    # Rate-limit pacing: backend enforces auth:login = 5 req / 60s per IP+user
-    # (AuthController @RateLimit). Most scripts log in with the same seed
-    # accounts (admin/enterprise001/...), so scripts must be spaced >= 12s to
-    # stay under the window; 20s leaves headroom for multi-login scripts.
+    # Rate-limit pacing: backend enforces auth:login = 10 req / 60s per IP+user
+    # (AuthController @RateLimit；2026-11-27 由 5 提到 10 —— 限流阈值必须严格高于
+    #  「5 次失败锁定」，否则第 5 次会被 1010 抢先，2018 与剩余次数提示在真实链路上不可达).
+    # Most scripts log in with the same seed accounts (admin/enterprise001/...), so
+    # scripts must be spaced to stay under the window; 20s keeps headroom.
     # (2026-09-07: sleep 3 caused 7/23 scripts to fail with code 1010.)
     sleep 20
     TARGET_SCRIPT=""

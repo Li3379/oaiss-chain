@@ -47,17 +47,33 @@ test.describe('Auth Flow', () => {
   })
 
   test.describe('Wrong password', () => {
-    test('login fails with wrong password via API', async ({ page }) => {
+    /**
+     * 改前：只断言 `status >= 400`，且塞了假验证码 `captcha:'1234'`。
+     * 真跑起来它拿到的是 2006（验证码错），根本不是 2001 —— 一个连「密码错」
+     * 与「验证码错」都分不出来的断言，等于没测（2026-11-27 复验时发现）。
+     *
+     * 改后：断言业务码 2001 + 剩余次数存在，并换成**不存在的用户名**。
+     * `login_fail:<user>` 按用户名计数：用真实账号每跑一次就 +1，
+     * 五分钟内跑五次会把种子账号锁 15 分钟，连坐整个 e2e 套件。
+     * 不存在用户名的响应与真实账号逐字段一致（防枚举），断言强度不降。
+     *
+     * 前置：后端须以 SECURITY_CAPTCHA_ENABLED=false 运行（见 e2e 夹具说明）。
+     */
+    test('login fails with business code 2001 for a nonexistent user', async ({ page }) => {
       const response = await page.request.post(`${API_BASE}/auth/login`, {
         data: {
-          username: TEST_USERS.enterprise.username,
+          username: '__e2e_no_such_user__',
           password: 'wrong-password',
-          captchaKey: 'test',
-          captcha: '1234',
         },
       })
 
-      expect(response.status()).toBeGreaterThanOrEqual(400)
+      expect(response.status()).toBe(401)
+      const body = await response.json()
+      expect(body.code).toBe(2001)
+      expect(typeof body.data?.remainingAttempts).toBe('number')
+      // 防枚举：不得暴露账号是否存在
+      expect(body.data).not.toHaveProperty('username')
+      expect(body.data).not.toHaveProperty('userId')
     })
   })
 
