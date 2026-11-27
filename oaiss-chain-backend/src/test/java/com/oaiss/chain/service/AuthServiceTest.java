@@ -122,6 +122,8 @@ class AuthServiceTest {
 
         // When & Then
         assertThrows(AuthenticationException.class, () -> authService.login(loginRequest));
+        // 不存在的账号同样计入失败次数：否则「是否计数」本身就成了一条账号存在性信号
+        verify(loginAttemptService).recordFailedAttempt("testuser");
     }
 
     @Test
@@ -661,6 +663,37 @@ class AuthServiceTest {
     }
 
     @Test
+    @DisplayName("锁定态应抛 2018 并带剩余分钟数，且全程不查用户库、不验密码")
+    void testLoginLockedReturnsRetryAfterMinutesWithoutTouchingUserStore() {
+        when(loginAttemptService.isBlocked("testuser")).thenReturn(true);
+        when(loginAttemptService.getLockRemainingMinutes("testuser")).thenReturn(14L);
+
+        AuthenticationException ex = assertThrows(AuthenticationException.class,
+                () -> authService.login(loginRequest));
+
+        assertEquals(ErrorCode.LOGIN_LOCKED, ex.getCode());
+        assertEquals(14, ex.getRetryAfterMinutes());
+        // 锁定路径必须在用户查询之前返回：否则「存在/不存在」两条路径耗时与响应长度都可能不同
+        verify(userRepository, never()).findByUsername(anyString());
+        verify(passwordEncoder, never()).matches(anyString(), anyString());
+        // 锁定期间不得再计数（否则攻击者能靠延长自己的锁窗制造永久拒绝）
+        verify(loginAttemptService, never()).recordFailedAttempt(anyString());
+    }
+
+    @Test
+    @DisplayName("锁定剩余分钟数至少为 1：绝不出现「还需等待 0 分钟」")
+    void testLoginLockedNeverReportsZeroMinutes() {
+        when(loginAttemptService.isBlocked("testuser")).thenReturn(true);
+        when(loginAttemptService.getLockRemainingMinutes("testuser")).thenReturn(0L);
+
+        AuthenticationException ex = assertThrows(AuthenticationException.class,
+                () -> authService.login(loginRequest));
+
+        assertEquals(ErrorCode.LOGIN_LOCKED, ex.getCode());
+        assertEquals(1, ex.getRetryAfterMinutes());
+    }
+
+    @Test
     @DisplayName("登录成功后应清除失败计数")
     void testLoginSuccessClearsFailedAttempts() {
         when(loginAttemptService.isBlocked("testuser")).thenReturn(false);
@@ -838,6 +871,62 @@ class AuthServiceTest {
 
         assertThrows(AuthenticationException.class, () -> authService.refreshToken("rt"));
     }
+
+    // ==================== 刷新令牌：过期 / 吊销 / 无效 三态区分 ====================
+
+    @Test
+    @DisplayName("刷新Token-黑名单命中应返回 2019（会话已吊销），不再是通用 2002")
+    void testRefreshTokenBlacklistedIsSessionRevoked() {
+        when(jwtTokenProvider.validateToken("rt")).thenReturn(true);
+        when(jwtTokenProvider.isRefreshToken("rt")).thenReturn(true);
+        when(userSessionService.isTokenBlacklisted("rt")).thenReturn(true);
+
+        AuthenticationException ex = assertThrows(AuthenticationException.class,
+                () -> authService.refreshToken("rt"));
+
+        assertEquals(ErrorCode.SESSION_REVOKED, ex.getCode());
+    }
+
+    @Test
+    @DisplayName("刷新Token-全局吊销命中应返回 2019")
+    void testRefreshTokenRevokedIsSessionRevoked() {
+        when(jwtTokenProvider.validateToken("rt")).thenReturn(true);
+        when(jwtTokenProvider.isRefreshToken("rt")).thenReturn(true);
+        when(userSessionService.isTokenBlacklisted("rt")).thenReturn(false);
+        when(jwtTokenProvider.getUsernameFromToken("rt")).thenReturn("testuser");
+        when(jwtTokenProvider.getIssuedAt("rt")).thenReturn(new java.util.Date(1000));
+        when(userSessionService.isSessionRevoked(eq("testuser"), any())).thenReturn(true);
+
+        AuthenticationException ex = assertThrows(AuthenticationException.class,
+                () -> authService.refreshToken("rt"));
+
+        assertEquals(ErrorCode.SESSION_REVOKED, ex.getCode());
+    }
+
+    @Test
+    @DisplayName("刷新Token-验签失败且确实自然过期应返回 2003")
+    void testRefreshTokenExpiredIsTokenExpired() {
+        when(jwtTokenProvider.validateToken("expired-rt")).thenReturn(false);
+        when(jwtTokenProvider.isExpiredToken("expired-rt")).thenReturn(true);
+
+        AuthenticationException ex = assertThrows(AuthenticationException.class,
+                () -> authService.refreshToken("expired-rt"));
+
+        assertEquals(ErrorCode.TOKEN_EXPIRED, ex.getCode());
+    }
+
+    @Test
+    @DisplayName("刷新Token-验签失败但非自然过期（格式错/伪造签名）仍返回 2002")
+    void testRefreshTokenGarbageStaysTokenInvalid() {
+        when(jwtTokenProvider.validateToken("garbage-rt")).thenReturn(false);
+        when(jwtTokenProvider.isExpiredToken("garbage-rt")).thenReturn(false);
+
+        AuthenticationException ex = assertThrows(AuthenticationException.class,
+                () -> authService.refreshToken("garbage-rt"));
+
+        assertEquals(ErrorCode.TOKEN_INVALID, ex.getCode());
+    }
+
 
     // ==================== Additional branch coverage tests ====================
 
@@ -1133,5 +1222,109 @@ class AuthServiceTest {
         registerRequest.setUserType(UserTypeEnum.ADMIN.getCode());
 
         assertThrows(BusinessException.class, () -> authService.register(registerRequest));
+    }
+
+    // ==================== 登录失败的「心里有数」：剩余次数 + 第 5 次当场锁定 ====================
+
+    @Test
+    @DisplayName("第 1–4 次失败：2001 且 remainingAttempts 依次为 4/3/2/1，绝不出现 0")
+    void testFailuresBelowThresholdReportRemainingAttempts() {
+        when(userRepository.findByUsername("testuser")).thenReturn(Optional.of(testUser));
+        when(passwordEncoder.matches("password123", "encodedPassword")).thenReturn(false);
+        when(loginAttemptService.recordFailedAttempt("testuser")).thenReturn(1, 2, 3, 4);
+
+        for (int attempt = 1; attempt <= 4; attempt++) {
+            AuthenticationException ex = assertThrows(AuthenticationException.class,
+                    () -> authService.login(loginRequest));
+
+            assertEquals(ErrorCode.LOGIN_FAILED, ex.getCode(), "第 " + attempt + " 次失败仍应是 2001");
+            assertEquals(Integer.valueOf(5 - attempt), ex.getRemainingAttempts(),
+                    "第 " + attempt + " 次失败后的剩余次数");
+            assertTrue(ex.getRemainingAttempts() > 0, "未锁定态不得出现「还可再试 0 次」");
+            assertNull(ex.getRetryAfterMinutes(), "未锁定态不该带锁定倒计时");
+        }
+    }
+
+    @Test
+    @DisplayName("账号不存在与密码错误：2001 的 code / remainingAttempts / message 逐字段一致（防枚举）")
+    void testUnknownUserAndWrongPasswordShareIdenticalFailureShape() {
+        when(loginAttemptService.recordFailedAttempt("testuser")).thenReturn(2, 2);
+
+        // 路径 A：账号不存在
+        when(userRepository.findByUsername("testuser")).thenReturn(Optional.empty());
+        AuthenticationException unknownUser = assertThrows(AuthenticationException.class,
+                () -> authService.login(loginRequest));
+
+        // 路径 B：账号存在但密码错误
+        when(userRepository.findByUsername("testuser")).thenReturn(Optional.of(testUser));
+        when(passwordEncoder.matches("password123", "encodedPassword")).thenReturn(false);
+        AuthenticationException wrongPassword = assertThrows(AuthenticationException.class,
+                () -> authService.login(loginRequest));
+
+        assertEquals(ErrorCode.LOGIN_FAILED, unknownUser.getCode());
+        assertEquals(unknownUser.getCode(), wrongPassword.getCode());
+        assertEquals(Integer.valueOf(3), unknownUser.getRemainingAttempts());
+        assertEquals(unknownUser.getRemainingAttempts(), wrongPassword.getRemainingAttempts());
+        assertEquals(unknownUser.getMessage(), wrongPassword.getMessage());
+        assertNull(unknownUser.getRetryAfterMinutes());
+        assertNull(wrongPassword.getRetryAfterMinutes());
+    }
+
+    @Test
+    @DisplayName("第 5 次失败当场返回 2018（不是 2001），且只带 retryAfterMinutes")
+    void testFifthFailureLocksImmediately() {
+        when(userRepository.findByUsername("testuser")).thenReturn(Optional.of(testUser));
+        when(passwordEncoder.matches("password123", "encodedPassword")).thenReturn(false);
+        when(loginAttemptService.recordFailedAttempt("testuser")).thenReturn(5);
+        when(loginAttemptService.getLockRemainingMinutes("testuser")).thenReturn(15L);
+
+        AuthenticationException ex = assertThrows(AuthenticationException.class,
+                () -> authService.login(loginRequest));
+
+        // 触发锁定的那一次就必须是 2018，而不是「第 5 次还是普通错误、第 6 次才突变」
+        assertEquals(ErrorCode.LOGIN_LOCKED, ex.getCode());
+        assertEquals(Integer.valueOf(15), ex.getRetryAfterMinutes());
+        assertNull(ex.getRemainingAttempts(), "锁定态不得回带剩余次数/失败次数");
+    }
+
+    @Test
+    @DisplayName("锁定期间连续 3 次请求：全部 2018，且不再增加失败计数、不查用户库")
+    void testLockedRequestsNeverIncrementFailures() {
+        when(loginAttemptService.isBlocked("testuser")).thenReturn(true);
+        when(loginAttemptService.getLockRemainingMinutes("testuser")).thenReturn(9L);
+
+        for (int i = 0; i < 3; i++) {
+            AuthenticationException ex = assertThrows(AuthenticationException.class,
+                    () -> authService.login(loginRequest));
+            assertEquals(ErrorCode.LOGIN_LOCKED, ex.getCode());
+            assertEquals(Integer.valueOf(9), ex.getRetryAfterMinutes());
+        }
+
+        // 解锁后首次输错应回到「还可再试 4 次」，所以锁定期间一次都不能计数
+        verify(loginAttemptService, never()).recordFailedAttempt(anyString());
+        verify(userRepository, never()).findByUsername(anyString());
+        verify(passwordEncoder, never()).matches(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("登录成功清空计数后再输错一次：remainingAttempts 回到 4")
+    void testSuccessThenFailureRestartsRemainingAttempts() {
+        when(userRepository.findByUsername("testuser")).thenReturn(Optional.of(testUser));
+        when(passwordEncoder.matches("password123", "encodedPassword")).thenReturn(true, false);
+        when(jwtTokenProvider.generateAccessToken(any(), any(), anyList(), any(), any())).thenReturn("access-token");
+        when(jwtTokenProvider.generateRefreshToken(any(), any())).thenReturn("refresh-token");
+        when(jwtTokenProvider.getAccessTokenExpiration()).thenReturn(3600000L);
+        when(userRepository.save(any(User.class))).thenReturn(testUser);
+        when(enterpriseRepository.findByUserId(any())).thenReturn(Optional.empty());
+        when(loginAttemptService.recordFailedAttempt("testuser")).thenReturn(1);
+
+        authService.login(loginRequest);
+        verify(loginAttemptService).clearFailedAttempts("testuser");
+
+        AuthenticationException ex = assertThrows(AuthenticationException.class,
+                () -> authService.login(loginRequest));
+
+        assertEquals(ErrorCode.LOGIN_FAILED, ex.getCode());
+        assertEquals(Integer.valueOf(4), ex.getRemainingAttempts(), "清零后的首次失败应是 4 次余额，而非 1 或 0");
     }
 }

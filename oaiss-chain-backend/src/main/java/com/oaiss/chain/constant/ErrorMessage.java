@@ -103,6 +103,22 @@ public final class ErrorMessage {
     /** 下市状态非法操作（重复下市/未下市恢复） */
     public static final String DELIST_STATE_INVALID = "error.delist.state.invalid";
 
+    /** 用户名或密码错误（含剩余尝试次数占位符 {0}） */
+    public static final String LOGIN_FAILED_REMAINING = "error.login.failed.remaining";
+
+    /**
+     * 用户名或密码错误，且本次是用尽前的最后一次（含「再错即锁定 15 分钟」说明）。
+     * 不与 {@link #LOGIN_FAILED_REMAINING} 复用同一个键：N=1 时要额外说清「再错会怎样」，
+     * 这是让用户「心里有数」的关键一句，不该靠前端拼字符串。
+     */
+    public static final String LOGIN_FAILED_LAST = "error.login.failed.last";
+
+    /** 账号已被临时锁定（含剩余等待分钟数占位符 {0}） */
+    public static final String LOGIN_LOCKED = "error.login.locked";
+
+    /** 会话已被全局吊销 */
+    public static final String SESSION_REVOKED = "error.session.revoked";
+
     // ==================== 碳核算模块错误 (3xxx) ====================
 
     /** 碳报告不存在 */

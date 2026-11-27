@@ -48,6 +48,14 @@ const captchaKey = ref('')
 const captchaImage = ref('')
 const captchaInputRef = ref()
 
+/**
+ * 账号锁定时的常驻提示（含剩余分钟数）。
+ *
+ * 为什么不用 ElMessage 的 toast：锁定时长以「分钟」计，2 秒后消失的浮层等于没提示，
+ * 用户只会继续点。这里在提交按钮上方常驻显示，直到下一次提交或登录成功才清空。
+ */
+const lockNotice = ref('')
+
 const formRules = computed(() => ({
   account: [{ required: true, message: t('login.enterAccount'), trigger: 'blur' }],
   password: [{ required: true, message: t('login.enterPassword'), trigger: 'blur' }],
@@ -90,6 +98,8 @@ const onSubmit = async () => {
   // 同步重入锁：防止并发触发（回车事件 + 表单提交事件，或快速连击）
   if (loading.value) return
   loading.value = true
+  // 每次提交都重新判定锁定态，避免上一次的提示滞留成陈旧信息
+  lockNotice.value = ''
 
   const valid = await formRef.value?.validate().catch(() => false)
   if (!valid) {
@@ -144,8 +154,14 @@ const onSubmit = async () => {
     if (window.location.pathname.includes('/login') || window.location.pathname === '/') {
       window.location.href = target
     }
-  } catch {
-    // 错误信息已由 axios 响应拦截器统一展示，避免二次弹窗产生冗余技术报错
+  } catch (error) {
+    // 错误信息已由 axios 响应拦截器统一展示，避免二次弹窗产生冗余技术报错。
+    // 账号锁定（2018）额外把剩余分钟数渲染成常驻提示：服务端已把 retryAfterMinutes
+    // 挂在 error 上，这里只负责显示，不重复请求、不改认证流程。
+    const retryAfterMinutes = (error as { retryAfterMinutes?: number } | null)?.retryAfterMinutes
+    if (typeof retryAfterMinutes === 'number') {
+      lockNotice.value = t('login.lockedWait', { minutes: retryAfterMinutes })
+    }
     refreshCaptcha()
     form.captchaInput = ''
   } finally {
@@ -278,6 +294,16 @@ const onBackToHome = () => {
           <div class="form-options">
             <el-checkbox v-model="form.rememberPassword">{{ t('login.rememberMe') }}</el-checkbox>
           </div>
+
+          <!-- 账号锁定：常驻提示（toast 2 秒就没了，不足以告知「还要等 N 分钟」） -->
+          <el-alert
+            v-if="lockNotice"
+            class="lock-notice"
+            type="warning"
+            :title="lockNotice"
+            :closable="false"
+            show-icon
+          />
 
           <button type="button" class="submit-btn" :disabled="loading" @click="onSubmit">
             <span v-if="loading" class="submit-btn__spinner" aria-hidden="true" />
@@ -583,6 +609,12 @@ const onBackToHome = () => {
 .form-options :deep(.el-checkbox__label) {
   color: var(--pen-muted);
   font-size: var(--fs-sub);
+}
+
+/* 账号锁定提示：常驻在提交按钮上方，与既有的 pen 提示条同一视觉语言 */
+.lock-notice {
+  margin-bottom: var(--space-3);
+  border-radius: var(--radius-card);
 }
 
 /* 主操作：42px 高、墨色填充、2px 圆角 */

@@ -130,27 +130,6 @@ describe('Login.vue', () => {
     })
   })
 
-  describe('form rendering', () => {
-    it('renders account, password, and captcha inputs', () => {
-      const wrapper = mountLogin()
-      const inputs = wrapper.findAll('input')
-
-      expect(inputs.length).toBeGreaterThanOrEqual(3)
-    })
-
-    it('renders remember password checkbox', () => {
-      const wrapper = mountLogin()
-
-      expect(wrapper.find('label').exists()).toBe(true)
-    })
-
-    it('renders submit button', () => {
-      const wrapper = mountLogin()
-
-      expect(wrapper.find('button').exists()).toBe(true)
-    })
-  })
-
   describe('login success', () => {
     async function submitForm(wrapper: ReturnType<typeof mountLogin>) {
       const inputs = wrapper.findAll('input')
@@ -304,6 +283,27 @@ describe('Login.vue', () => {
 
       expect((wrapper.findAll('input')[2].element as HTMLInputElement).value).toBe('')
     })
+
+    it('renders a persistent lock notice with the remaining minutes when locked (2018)', async () => {
+      // 拦截器把 data.retryAfterMinutes 挂在 error 上；登录页据此渲染常驻提示
+      vi.mocked(login).mockRejectedValue({ retryAfterMinutes: 7 })
+
+      const wrapper = mountLogin()
+      await flush()
+      vi.clearAllMocks()
+
+      const inputs = wrapper.findAll('input')
+      await inputs[0].setValue('user')
+      await inputs[1].setValue('wrong')
+      await inputs[2].setValue('code')
+      await wrapper.find('button').trigger('click')
+      await flush()
+
+      expect(wrapper.text()).toContain('7')
+      expect(wrapper.text()).toContain('还需等待')
+      // 锁定后仍必须换一张验证码，否则解锁时用户拿的是已作废的图
+      expect(generateCaptcha).toHaveBeenCalled()
+    })
   })
 
   describe('remember password', () => {
@@ -348,6 +348,14 @@ describe('Login.vue', () => {
       await flush()
 
       expect((wrapper.findAll('input')[0].element as HTMLInputElement).value).toBe('saved-user')
+    })
+  })
+
+  describe('snapshot', () => {
+    it('matches DOM snapshot', async () => {
+      const wrapper = mountLogin()
+      await flush()
+      expect(wrapper.html()).toMatchSnapshot()
     })
   })
 })

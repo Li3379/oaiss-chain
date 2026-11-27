@@ -21,7 +21,12 @@ import java.util.concurrent.TimeUnit;
 public class LoginAttemptService {
 
     private static final String LOGIN_FAIL_PREFIX = "login_fail:";
-    private static final int MAX_LOGIN_ATTEMPTS = 5;
+    /**
+     * 锁定阈值。对外暴露是为了让「还可再试 N 次」的文案与判据同源：
+     * {@code AuthService} 用 {@code MAX_LOGIN_ATTEMPTS - 本次失败累计次数} 算出剩余次数，
+     * 若两处各写一个 5，文案与 {@link #isBlocked(String)} 迟早会漂移。
+     */
+    public static final int MAX_LOGIN_ATTEMPTS = 5;
     private static final long LOCK_DURATION_MINUTES = 15;
 
     @Autowired(required = false)
@@ -59,6 +64,56 @@ public class LoginAttemptService {
             }
         }
         return false;
+    }
+
+    /**
+     * 查询账号还需等待多少分钟才能再次尝试登录。
+     *
+     * <p><b>为什么需要它：</b>用户被锁后原先只得到一句「登录尝试过于频繁」，不知道要等多久，
+     * 只能反复试。把剩余时间随错误响应返回，前端才能渲染「还需等待 N 分钟」。</p>
+     *
+     * <p><b>不变式（由调用方 + 本方法共同保证）：</b>只要 {@link #isBlocked(String)} 为 true，
+     * 本方法返回必然 &gt;= 1，绝不出现「还需等待 0 分钟」；反之未锁定时返回 0。</p>
+     *
+     * <p><b>只读</b>：不写键、不改 TTL，因此不影响既有「TTL 只在首次失败时设置」的语义
+     * （{@link #recordFailedAttempt(String)}）。锁窗自首次失败起算，所以 N 只会单调递减。</p>
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public long getLockRemainingMinutes(String username) {
+        if (username == null || username.isBlank()) {
+            return 0L;
+        }
+        String key = LOGIN_FAIL_PREFIX + username;
+        try {
+            Long ttlSeconds = redisTemplate.getExpire(key, TimeUnit.SECONDS);
+            if (ttlSeconds != null && ttlSeconds > 0) {
+                // 向上取整：剩 1 秒也报「1 分钟」，绝不报 0
+                return Math.max(1L, (ttlSeconds + 59) / 60);
+            }
+            if (ttlSeconds != null && ttlSeconds == -1L) {
+                // 键存在但无 TTL（异常写入）：按整个锁窗兜底，而不是放行
+                return LOCK_DURATION_MINUTES;
+            }
+            // -2：键已消失（计数已过期）；或 null：探测失败 —— 都看本地视图
+            return localRemainingMinutes(username);
+        } catch (Exception e) {
+            log.warn("Redis unavailable for reading login lock TTL, fallback to local: {}", e.getMessage());
+            return localRemainingMinutes(username);
+        }
+    }
+
+    /**
+     * Redis 不可用（或键已消失）时的本地剩余分钟数。
+     * 未达阈值、无记录、或已过锁窗一律返回 0，与 {@link #isBlocked(String)} 的本地分支判据一致。
+     */
+    private long localRemainingMinutes(String username) {
+        AttemptEntry entry = localAttempts.get(username);
+        if (entry == null || entry.attempts < MAX_LOGIN_ATTEMPTS) {
+            return 0L;
+        }
+        long elapsedMinutes = TimeUnit.MILLISECONDS.toMinutes(System.currentTimeMillis() - entry.timestamp);
+        long remaining = LOCK_DURATION_MINUTES - elapsedMinutes;
+        return Math.max(0L, remaining);
     }
 
     /**

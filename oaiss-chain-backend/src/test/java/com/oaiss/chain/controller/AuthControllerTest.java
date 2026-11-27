@@ -2,12 +2,14 @@ package com.oaiss.chain.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.annotation.RateLimit;
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.dto.*;
 import com.oaiss.chain.exception.AuthenticationException;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.AuthService;
+import com.oaiss.chain.service.LoginAttemptService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -27,6 +29,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
@@ -106,10 +109,44 @@ class AuthControllerTest {
     @Test
     @DisplayName("公开认证端点配置生产限流")
     void publicAuthEndpoints_shouldHaveRateLimitAnnotations() throws Exception {
-        assertRateLimit("login", new Class[]{LoginRequest.class}, "auth:login", 5, 60, RateLimit.LimitType.IP_USER);
+        // login 的限流阈值必须高于「失败锁定」阈值（LoginAttemptService.MAX_LOGIN_ATTEMPTS = 5）：
+        // 若限流也是 5/60s，第 5 次输错会先被限流挡成 1010，用户永远看不到「还可再试 1 次」，
+        // 也看不到本该出现的 2018 锁定（2026-11-27 实测：第 6 次即 1010）。故为 10/60s。
+        assertRateLimit("login", new Class[]{LoginRequest.class}, "auth:login", 10, 60, RateLimit.LimitType.IP_USER);
         assertRateLimit("register", new Class[]{RegisterRequest.class}, "auth:register", 3, 300, RateLimit.LimitType.IP);
         assertRateLimit("getCaptcha", new Class[]{}, "auth:captcha", 20, 60, RateLimit.LimitType.IP);
         assertRateLimit("refreshToken", new Class[]{String.class}, "auth:refresh", 10, 60, RateLimit.LimitType.IP_USER);
+    }
+
+    /**
+     * 限流阈值必须高于「失败锁定」阈值，否则锁定与剩余次数提示在真实链路上不可达。
+     *
+     * <p><b>这条守卫为什么必须存在（2026-11-27 实测踩过）：</b>
+     * {@code LoginAttemptService} 的判据是「累计失败 5 次即锁 15 分钟」，
+     * 而登录入口的限流曾是 5 次/60 秒。两者相等时，第 5 次输错的请求会
+     * <b>先被限流挡成 1010</b>（"请求过于频繁"），根本走不到 Service 里
+     * 「第 5 次 → 2018 锁定」的分支：
+     * <ul>
+     *   <li>用户永远看不到「还可再试 1 次」，也看不到「账号已锁定，还有 N 分钟」；</li>
+     *   <li>浏览器端复验时只会撞到 1010 与验证码过期，无法证明锁定闭环；</li>
+     *   <li>真实防护其实没变弱——真正的防爆破闸门是 15 分钟锁定，限流只是挡脚本洪水。</li>
+     * </ul>
+     *
+     * <p>把关系写成断言，是为了让「有人把限流调回 5」这种回退当场变红，而不是等下一次
+     * 端到端复验再花一轮才能发现。</p>
+     */
+    @Test
+    @DisplayName("登录限流的阈值必须严格大于失败锁定阈值（否则锁定永远不可达）")
+    void loginRateLimit_mustExceedLockoutThreshold() throws Exception {
+        Method method = AuthController.class.getDeclaredMethod("login", LoginRequest.class);
+        RateLimit rateLimit = method.getAnnotation(RateLimit.class);
+
+        assertNotNull(rateLimit, "login 必须有 @RateLimit");
+        assertTrue(rateLimit.limit() > LoginAttemptService.MAX_LOGIN_ATTEMPTS,
+                "登录限流阈值(" + rateLimit.limit() + ") 必须大于失败锁定阈值("
+                        + LoginAttemptService.MAX_LOGIN_ATTEMPTS + ")，"
+                        + "否则第 " + LoginAttemptService.MAX_LOGIN_ATTEMPTS
+                        + " 次输错会先被限流挡成 1010，用户看不到「还可再试 1 次」与 2018 锁定提示");
     }
 
     @Test
@@ -143,6 +180,27 @@ class AuthControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(loginRequest)))
                 .andExpect(status().isUnauthorized());
+
+        verify(authService, times(1)).login(any(LoginRequest.class));
+    }
+
+    @Test
+    @DisplayName("登录锁定-返回 429/2018 与剩余分钟数，且不回显账号任何信息")
+    void testLoginLockedReturnsTooManyRequestsWithRetryAfter() throws Exception {
+        // Given: 锁定不是凭据错误 —— 用 429 与 401 区分开
+        when(authService.login(any(LoginRequest.class)))
+                .thenThrow(AuthenticationException.loginLocked(14L));
+
+        // When & Then
+        mockMvc.perform(post("/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(loginRequest)))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value(ErrorCode.LOGIN_LOCKED))
+                .andExpect(jsonPath("$.data.retryAfterMinutes").value(14))
+                // 不泄露账号存在性/失败次数/剩余次数
+                .andExpect(jsonPath("$.data.username").doesNotExist())
+                .andExpect(jsonPath("$.data.userId").doesNotExist());
 
         verify(authService, times(1)).login(any(LoginRequest.class));
     }

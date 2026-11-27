@@ -260,6 +260,32 @@ public class JwtTokenProvider {
     }
 
     /**
+     * 判断令牌是否「因自然过期而失效」（区别于格式错误/签名伪造/空串）。
+     *
+     * <p><b>为什么不能复用 {@link #isTokenExpired(String)}：</b>那个方法在<b>解析失败</b>时
+     * 也返回 true（{@code JwtTokenProviderTest#testIsTokenExpiredInvalidToken} 已断言此行为）。
+     * 若拿它来区分「过期 / 无效」，一个格式错误的 token 就会被误判成「自然过期」，
+     * 前端提示与实际原因不符。</p>
+     *
+     * <p><b>语义：</b>验签通过且未过期 → false；仅 {@link ExpiredJwtException} → true；
+     * 其余一切失败（伪造签名、格式错误、空串）→ false。因此本方法返回 true 的前提是
+     * <b>签名已被本服务密钥验证通过</b>，不会成为「任意伪造串能否拿到 2003」的探测口。</p>
+     */
+    public boolean isExpiredToken(String token) {
+        try {
+            Jwts.parser()
+                    .verifyWith(getSigningKey())
+                    .build()
+                    .parseSignedClaims(token);
+            return false;
+        } catch (ExpiredJwtException e) {
+            return true;
+        } catch (JwtException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
      * 检查是否为刷新令牌
      *
      * @param token JWT令牌

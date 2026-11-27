@@ -15,12 +15,14 @@ vi.mock('../../router', () => ({
   },
 }))
 
+const mockAppStore = vi.hoisted(() => ({
+  login: vi.fn(() => true),
+  logout: vi.fn(),
+}))
+
 vi.mock('../../store', () => ({
   pinia: {},
-  useAppStore: vi.fn(() => ({
-    login: vi.fn(() => true),
-    logout: vi.fn(),
-  })),
+  useAppStore: vi.fn(() => mockAppStore),
 }))
 
 vi.mock('element-plus', () => ({
@@ -31,6 +33,8 @@ vi.mock('element-plus', () => ({
 
 import request from '../request'
 import { ElMessage } from 'element-plus'
+import { clearTokens } from '../../utils/auth'
+import router from '../../router'
 
 function getResponseFulfilledHandler() {
   return (request.interceptors.response as unknown as {
@@ -185,6 +189,18 @@ describe('request response interceptor', () => {
       '该审核员没有有效的审核资格证（未签发、已吊销或已过期），暂不可执行审核，请联系平台管理员',
     )
 
+    vi.clearAllMocks()
+    await expect(rejected({
+      response: {
+        status: 403,
+        data: { code: 4012, message: '企业信誉过低或已被下市，已被系统限制发起交易' },
+      },
+      config: {},
+    })).rejects.toBeTruthy()
+    expect(ElMessage.error).toHaveBeenCalledWith(
+      '企业信誉过低或已被下市，已被系统限制发起交易',
+    )
+
     // 调用方声明 suppressErrorMessage 时，403 也不得弹全局 toast——
     // 否则 AI 面板「把后端拒绝原因渲染到就近位置」的设计会被一条浮层盖掉。
     vi.clearAllMocks()
@@ -216,5 +232,149 @@ describe('request response interceptor', () => {
       config: { __retryCount: 2 },
     })).rejects.toBeTruthy()
     expect(ElMessage.error).toHaveBeenCalledWith('Network error, please check your connection')
+  })
+
+  // ==================== 认证类错误码分级（2018 / 2019 / 2003 / 1010） ====================
+
+  it('shows the remaining lock minutes and exposes retryAfterMinutes for 2018 (HTTP 429)', async () => {
+    const rejected = getResponseRejectedHandler()
+    const error = {
+      config: { url: '/auth/login' },
+      response: {
+        status: 429,
+        data: {
+          code: 2018,
+          message: '密码错误次数过多，请在 7 分钟后重试',
+          data: { retryAfterMinutes: 7 },
+        },
+      },
+    }
+
+    await expect(rejected(error)).rejects.toBe(error)
+
+    // 必须把分钟数说出来：只说「请求失败」用户只会继续点
+    expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('7'))
+    expect((error as { retryAfterMinutes?: number }).retryAfterMinutes).toBe(7)
+  })
+
+  it('uses the revoked-session copy for 401/2019 and still performs the full logout flow', async () => {
+    const rejected = getResponseRejectedHandler()
+
+    await expect(
+      rejected({
+        config: { url: '/api/v1/reports' },
+        response: { status: 401, data: { code: 2019, message: '登录状态已失效，请重新登录' } },
+      }),
+    ).rejects.toBeTruthy()
+
+    expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('登录状态已失效'))
+    // 既有登出动作不得被文案改动影响
+    expect(clearTokens).toHaveBeenCalled()
+    expect(mockAppStore.logout).toHaveBeenCalled()
+    expect(router.push).toHaveBeenCalledWith('/login')
+  })
+
+  it('uses the expired-session copy for 401/2003', async () => {
+    const rejected = getResponseRejectedHandler()
+
+    await expect(
+      rejected({
+        config: { url: '/api/v1/reports' },
+        response: { status: 401, data: { code: 2003, message: 'Token已过期，请重新登录' } },
+      }),
+    ).rejects.toBeTruthy()
+
+    expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('登录已过期'))
+  })
+
+  it('keeps the generic invalid-session copy for 401/2000 (no credential)', async () => {
+    const rejected = getResponseRejectedHandler()
+
+    await expect(
+      rejected({
+        config: { url: '/api/v1/reports' },
+        response: { status: 401, data: { code: 2000, message: '用户未登录或Token已过期，请重新登录' } },
+      }),
+    ).rejects.toBeTruthy()
+
+    expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('登录状态异常'))
+  })
+
+  it('reports rate limiting (1010) on login separately from lockout (2018)', async () => {
+    const rejected = getResponseRejectedHandler()
+
+    await expect(
+      rejected({
+        config: { url: '/auth/login' },
+        response: { status: 400, data: { code: 1010, message: '请求过于频繁，请稍后重试' } },
+      }),
+    ).rejects.toBeTruthy()
+
+    const shown = vi.mocked(ElMessage.error).mock.calls.at(-1)?.[0] as string
+    expect(shown).toContain('过于频繁')
+    // 限流没有「分钟数」，不得串到锁定的文案
+    expect(shown).not.toContain('分钟')
+  })
+
+  // ==================== 登录失败（2001）：把「还可再试 N 次」说出来 ====================
+
+  it('tells the user how many attempts remain on a 2001 login failure', async () => {
+    const rejected = getResponseRejectedHandler()
+    const error = {
+      config: { url: '/auth/login' },
+      response: {
+        status: 401,
+        data: {
+          code: 2001,
+          message: '用户名或密码错误，还可再试 3 次',
+          data: { remainingAttempts: 3 },
+        },
+      },
+    }
+
+    await expect(rejected(error)).rejects.toBe(error)
+
+    const shown = vi.mocked(ElMessage.error).mock.calls.at(-1)?.[0] as string
+    expect(shown).toContain('用户名或密码错误')
+    expect(shown).toContain('3')
+    expect(shown).toContain('次')
+    // 结构化字段一并挂到 error 上，调用方可自行渲染
+    expect((error as { remainingAttempts?: number }).remainingAttempts).toBe(3)
+  })
+
+  it('warns that the next failure locks the account when only one attempt remains', async () => {
+    const rejected = getResponseRejectedHandler()
+
+    await expect(
+      rejected({
+        config: { url: '/auth/login' },
+        response: {
+          status: 401,
+          data: {
+            code: 2001,
+            message: '用户名或密码错误，还可再试 1 次；再错一次账号将锁定 15 分钟',
+            data: { remainingAttempts: 1 },
+          },
+        },
+      }),
+    ).rejects.toBeTruthy()
+
+    const shown = vi.mocked(ElMessage.error).mock.calls.at(-1)?.[0] as string
+    expect(shown).toContain('再错一次')
+    expect(shown).toContain('15 分钟')
+  })
+
+  it('keeps the backend message on a 2001 without remainingAttempts instead of inventing a count', async () => {
+    const rejected = getResponseRejectedHandler()
+
+    await expect(
+      rejected({
+        config: { url: '/auth/login' },
+        response: { status: 401, data: { code: 2001, message: '用户名或密码错误', data: null } },
+      }),
+    ).rejects.toBeTruthy()
+
+    const shown = vi.mocked(ElMessage.error).mock.calls.at(-1)?.[0] as string
+    expect(shown).toBe('用户名或密码错误')
   })
 })

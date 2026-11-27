@@ -63,7 +63,13 @@ public final class ErrorCode {
     /** 用户未登录 */
     public static final int USER_NOT_LOGIN = 2000;
     
-    /** 用户名或密码错误 */
+    /**
+     * 用户名或密码错误（未锁定态）
+     *
+     * <p>响应在 {@code data.remainingAttempts} 回带「本请求人还可再试几次」（1..4）：
+     * 这个数由对方自己的本次失败推导即得，账号存在与否不影响它，也不透出任何库内信息。
+     * 第 5 次失败已使账号实际锁定，那一次直接转 {@link #LOGIN_LOCKED}(2018)，不留在 2001。</p>
+     */
     public static final int LOGIN_FAILED = 2001;
     
     /** Token无效 */
@@ -113,6 +119,26 @@ public final class ErrorCode {
 
     /** 下市状态非法操作（重复下市/未下市恢复） */
     public static final int DELIST_STATE_INVALID = 2017;
+
+    /**
+     * 账号已被临时锁定（登录失败次数超限）
+     *
+     * <p>与 {@link #LOGIN_FAILED}(2001) 严格区分：2001 是「用户名或密码错误，还可再试 N 次」，
+     * 账号仍未锁定；2018 是「已锁定，还需等待 N 分钟」，语义是「限流/冷却」而不是「这份凭据错了」，
+     * 所以 HTTP 用 429 而非 401。触发锁定的那一次（第 5 次失败）就返回 2018，不留到下一次。</p>
+     */
+    public static final int LOGIN_LOCKED = 2018;
+
+    /**
+     * 会话已被全局吊销（旧 token 在以下三种操作后继续使用：登出、改密、管理员删除账号）
+     *
+     * <p>与 {@link #TOKEN_EXPIRED}(2003) 区分：token 本身没到期，是服务端判定它作废。</p>
+     *
+     * <p><b>用户侧文案必须保持通用</b>（「登录状态已失效，请重新登录」，见
+     * {@code error.session.revoked}）：拿到旧 token 的人据此做不了任何决定，写原因反而
+     * 暴露了服务端的吊销策略；具体触发点只写在工程注释里，不写进 401 正文。</p>
+     */
+    public static final int SESSION_REVOKED = 2019;
 
     // ==================== 碳核算模块错误 (3xxx) ====================
     

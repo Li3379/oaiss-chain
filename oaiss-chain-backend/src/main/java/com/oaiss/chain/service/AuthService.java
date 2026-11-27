@@ -73,21 +73,23 @@ public class AuthService {
         }
 
         // 2. 检查登录频率限制（独立防爆破计数器）
+        //    锁定 ≠ 凭据错误：改抛 2018（HTTP 429）并带上剩余分钟数，
+        //    用户才知道要等多久，而不是只看到一句「过于频繁」反复重试。
+        //    注意此处仍早于任何用户库查询 —— 账号存在与否对攻击者完全不可辨。
         if (loginAttemptService.isBlocked(request.getUsername())) {
-            throw AuthenticationException.loginFailed("登录尝试过于频繁，请稍后再试");
+            throw AuthenticationException.loginLocked(
+                    loginAttemptService.getLockRemainingMinutes(request.getUsername()));
         }
 
         // 3. 查找用户
+        //    查不到与密码错误必须走同一条失败路径：同 2001、同文案、同 remainingAttempts 序列。
+        //    只要两条路径在「有没有次数 / 计数怎么变」上出现差异，它本身就成了一条账号存在性信号。
         User user = userRepository.findByUsername(request.getUsername())
-                .orElseThrow(() -> {
-                    loginAttemptService.recordFailedAttempt(request.getUsername());
-                    return AuthenticationException.loginFailed(ErrorMessage.LOGIN_FAILED);
-                });
+                .orElseThrow(() -> recordFailureAndBuildException(request.getUsername()));
 
         // 4. 验证密码
         if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
-            loginAttemptService.recordFailedAttempt(request.getUsername());
-            throw AuthenticationException.loginFailed(ErrorMessage.LOGIN_FAILED);
+            throw recordFailureAndBuildException(request.getUsername());
         }
 
         // 5. 检查账号状态
@@ -137,6 +139,29 @@ public class AuthService {
                 .userType(user.getUserType())
                 .realName(user.getRealName())
                 .build();
+    }
+
+    /**
+     * 记一次登录失败，并把「还能试几次 / 是否已经锁定」翻译成对应的异常。
+     *
+     * <p><b>为什么第 5 次必须当场抛 2018：</b>记录之后累计次数已达到
+     * {@link LoginAttemptService#MAX_LOGIN_ATTEMPTS}，账号此刻事实上已经锁定；
+     * 若仍返 2001，用户会以为「只是密码错了」再试一次，下一次才突然变成 429，
+     * 还会出现「还可再试 0 次」这种自相矛盾的数。这里直接复用既有的
+     * {@link AuthenticationException#loginLocked(long)} 通道，不新增端点。</p>
+     *
+     * <p><b>账号不存在与密码错误共用本方法：</b>两条路径的 code、文案结构、剩余次数序列
+     * 因此逐字段一致（红线：不得拆开两者）。</p>
+     */
+    private AuthenticationException recordFailureAndBuildException(String username) {
+        // 返回值即本次累计失败次数；下限夹到 1，避免计数降级返回 0 时算出「还能试 5 次」
+        int attempts = Math.max(1, loginAttemptService.recordFailedAttempt(username));
+        int remaining = LoginAttemptService.MAX_LOGIN_ATTEMPTS - attempts;
+        if (remaining <= 0) {
+            return AuthenticationException.loginLocked(
+                    loginAttemptService.getLockRemainingMinutes(username));
+        }
+        return AuthenticationException.loginFailed(remaining);
     }
 
     /**
@@ -206,15 +231,22 @@ public class AuthService {
         if (refreshToken == null || refreshToken.isEmpty()) {
             throw AuthenticationException.tokenInvalid();
         }
-        if (!jwtTokenProvider.validateToken(refreshToken)
-                || !jwtTokenProvider.isRefreshToken(refreshToken)) {
+        if (!jwtTokenProvider.validateToken(refreshToken)) {
+            // 验签已失败，此分支不查用户库：过期 → 2003（自然到期，提示可重新登录），
+            // 其余（格式错误/签名伪造）→ 2002 通用无效，绝不因「这个 token 长得像谁的」而多给信息。
+            if (jwtTokenProvider.isExpiredToken(refreshToken)) {
+                throw AuthenticationException.tokenExpired();
+            }
+            throw AuthenticationException.tokenInvalid();
+        }
+        if (!jwtTokenProvider.isRefreshToken(refreshToken)) {
             throw AuthenticationException.tokenInvalid();
         }
 
         // 检查该 Refresh Token 是否已被加入黑名单（防重放）
         if (userSessionService.isTokenBlacklisted(refreshToken)) {
             log.warn("Attempted reuse of revoked refresh token");
-            throw AuthenticationException.tokenInvalid();
+            throw AuthenticationException.sessionRevoked();
         }
 
         String username = jwtTokenProvider.getUsernameFromToken(refreshToken);
@@ -222,7 +254,7 @@ public class AuthService {
         // 检查该会话是否在全局吊销时间之前签发（例如用户已登出或改密）
         if (userSessionService.isSessionRevoked(username, jwtTokenProvider.getIssuedAt(refreshToken))) {
             log.warn("Refresh token issued before user session revocation for: {}", username);
-            throw AuthenticationException.tokenInvalid();
+            throw AuthenticationException.sessionRevoked();
         }
 
         User user = userRepository.findByUsername(username)

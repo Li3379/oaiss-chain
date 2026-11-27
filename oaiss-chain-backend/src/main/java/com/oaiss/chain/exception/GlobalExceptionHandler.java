@@ -56,12 +56,47 @@ public class GlobalExceptionHandler {
 
     /**
      * 处理认证异常
+     *
+     * <p><b>为什么返回类型是 {@code ApiResponse<Object>} 而不是 {@code ApiResponse<Void>}：</b>
+     * 账号锁定要把剩余分钟数作为结构化字段放进 {@code data.retryAfterMinutes}，
+     * 前端据此渲染常驻提示；其余分支的 {@code data} 仍为 null（信封 shape 不变）。</p>
+     *
+     * <p><b>为什么锁定用 429 而不是 401：</b>401 的语义是「你这份凭据不对」，客户端通常会
+     * 清 token 并跳登录页；锁定只是「暂时不许再试」，凭据对不对还没被验证过。
+     * 用 401 会让前端把刚刚输错的用户直接踢出会话流程，而且无法与真正的凭据错误区分。</p>
      */
     @ExceptionHandler(AuthenticationException.class)
-    public ResponseEntity<ApiResponse<Void>> handleAuthenticationException(
+    public ResponseEntity<ApiResponse<Object>> handleAuthenticationException(
             AuthenticationException ex, HttpServletRequest request) {
         log.warn("认证异常: {} - {}", request.getRequestURI(), ex.getMessage());
-        
+
+        // 锁定：429 + 剩余分钟数。锁定态只回带 retryAfterMinutes，不回带 username / 失败次数 /
+        // 剩余次数 —— 对已锁定的账号再报计数，只会变成攻击者的进度条。
+        if (Integer.valueOf(ErrorCode.LOGIN_LOCKED).equals(ex.getCode())) {
+            Integer retryAfterMinutes = ex.getRetryAfterMinutes();
+            ApiResponse<Object> body = retryAfterMinutes == null
+                    ? ApiResponse.<Object>error(ex.getCode(), resolveMessage(ex.getMessage()))
+                    : ApiResponse.<Object>error(
+                            ex.getCode(),
+                            resolveMessage(ex.getMessage()),
+                            java.util.Map.of("retryAfterMinutes", retryAfterMinutes));
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(body);
+        }
+
+        // 未锁定态的凭据错误：401 + data.remainingAttempts（只回带「本请求人自己的」剩余次数）。
+        // 这个数由对方自己的这一次失败推导即得（试一次少一次），既不给库内信息，也不构成
+        // 账号存在性信号——存在 / 不存在两条路径的计数与信封完全同构。上一轮把它一并藏起来，
+        // 唯一后果是让合法用户不知道自己还剩几次、再错会怎样。
+        if (Integer.valueOf(ErrorCode.LOGIN_FAILED).equals(ex.getCode())
+                && ex.getRemainingAttempts() != null) {
+            return ResponseEntity
+                    .status(HttpStatus.UNAUTHORIZED)
+                    .body(ApiResponse.<Object>error(
+                            ex.getCode(),
+                            resolveMessage(ex.getMessage()),
+                            java.util.Map.of("remainingAttempts", ex.getRemainingAttempts())));
+        }
+
         return ResponseEntity
                 .status(HttpStatus.UNAUTHORIZED)
                 .body(ApiResponse.error(ex.getCode(), resolveMessage(ex.getMessage())));

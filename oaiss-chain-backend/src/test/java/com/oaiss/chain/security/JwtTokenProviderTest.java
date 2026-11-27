@@ -497,6 +497,49 @@ class JwtTokenProviderTest {
         assertTrue(isExpired);
     }
 
+    // ==================== isExpiredToken Tests（与 isTokenExpired 语义不同） ====================
+
+    @Test
+    @DisplayName("isExpiredToken-自然过期（签名有效、仅时间失效）-返回true")
+    void testIsExpiredTokenNaturallyExpired() {
+        // Given: 用同一个密钥签发一个 exp 在过去的 token
+        SecretKey key = Keys.hmacShaKeyFor(TEST_SECRET.getBytes(StandardCharsets.UTF_8));
+        String expiredToken = Jwts.builder()
+                .subject("testuser")
+                .issuedAt(new Date(System.currentTimeMillis() - 7_200_000L))
+                .expiration(new Date(System.currentTimeMillis() - 3_600_000L))
+                .signWith(key)
+                .compact();
+
+        // When & Then
+        assertTrue(jwtTokenProvider.isExpiredToken(expiredToken));
+        // 未过期的正常 token 不能误判
+        assertFalse(jwtTokenProvider.isExpiredToken(
+                jwtTokenProvider.generateAccessToken(1L, "testuser", List.of("ROLE_USER"))));
+    }
+
+    @Test
+    @DisplayName("isExpiredToken-格式错误/错签名/空串-返回false（区别于旧的 isTokenExpired）")
+    void testIsExpiredTokenReturnsFalseForGarbage() {
+        assertFalse(jwtTokenProvider.isExpiredToken("invalid.token"));
+        assertFalse(jwtTokenProvider.isExpiredToken(""));
+        assertFalse(jwtTokenProvider.isExpiredToken(null));
+
+        // 用另一个密钥签发的 token：验签失败，必须是 false，否则伪造串就能拿到 2003
+        SecretKey otherKey = Keys.hmacShaKeyFor(
+                "another-secret-key-must-be-at-least-256-bits-long-for-hs256".getBytes(StandardCharsets.UTF_8));
+        String foreignToken = Jwts.builder()
+                .subject("testuser")
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + 60_000L))
+                .signWith(otherKey)
+                .compact();
+        assertFalse(jwtTokenProvider.isExpiredToken(foreignToken));
+
+        // 旧方法语义未被改动：解析失败仍返回 true
+        assertTrue(jwtTokenProvider.isTokenExpired("invalid.token"));
+    }
+
     // ==================== isRefreshToken Tests ====================
 
     @Test

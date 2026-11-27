@@ -4,6 +4,7 @@ import router from '../router'
 import { ElMessage } from 'element-plus'
 import type { ApiResponse, SpringPage } from '../types'
 import { pinia, useAppStore } from '../store'
+import { t } from '../i18n'
 
 const RETRY_MAX_ATTEMPTS = 2
 const RETRY_BASE_DELAY_MS = 1000
@@ -22,15 +23,38 @@ const SERVER_ERROR_MESSAGE = 'Server error'
 const FORBIDDEN_MESSAGE = 'You do not have permission to perform this action'
 
 /**
- * 证书门禁错误码：HTTP 403 但语义是「业务原因」而非「无权限」。
+ * 证书与业务刚性门禁错误码：HTTP 403 但语义是「业务门禁」而非通用「无权限」。
  *
  * 后端 CertificateGateService 对「无有效准入证书 / 无有效审核资格证」
  * 返回 403（而非 400，因为这是「没资格做这件事」而不是「参数写错」）。
- * 但它同时返回了带原因的中文说明——前端若按通用 403 处理，
- * 用户只会看到笼统的「无权限」，完全不知道是证书被吊销。
- * 因此这两个码必须透传后端文案。
+ * 4012 为下市/信誉过低交易封杀门禁。
+ * 但它们同时返回了带原因的中文说明——前端若按通用 403 处理，
+ * 用户只会看到笼统的「无权限」，完全不知道具体门禁阻断原因。
+ * 因此这些业务门禁码必须透传后端文案。
  */
-const CERT_GATE_ERROR_CODES = new Set([7001, 7002])
+const CERT_GATE_ERROR_CODES = new Set([7001, 7002, 4012])
+
+/**
+ * 认证类错误码（与后端 ErrorCode 同源）。
+ *
+ * - 2001 LOGIN_FAILED：用户名或密码错误（未锁定），HTTP 401，`data.remainingAttempts` 给出
+ *   本请求人还能再试几次；第 5 次失败已使账号锁定，那一次后端直接返回 2018；
+ * - 2018 LOGIN_LOCKED：账号被临时锁定，HTTP 429，`data.retryAfterMinutes` 给出剩余分钟；
+ * - 2019 SESSION_REVOKED：会话已被全局吊销，HTTP 401。真实触发点只有三处：
+ *   登出（AuthService#logout）、改密（AuthService#changePassword）、管理员删除账号
+ *   （AdminUserService#deleteUser）——系统没有多端互踢机制，别写它；
+ * - 2003 TOKEN_EXPIRED：令牌自然到期，HTTP 401；
+ * - 1010 REQUEST_TOO_FREQUENT：限流（登录端点 5 次/60s），HTTP 400。
+ *
+ * 1010 与 2018 必须分开：前者是「请求太快，等服务端窗口」，后者是「密码错太多，等冷却」，
+ * 等待时长来源不同，合并会让文案与实际原因对不上。
+ */
+const LOGIN_FAILED_CODE = 2001
+const LOGIN_LOCKED_CODE = 2018
+const SESSION_REVOKED_CODE = 2019
+const TOKEN_EXPIRED_CODE = 2003
+const REQUEST_TOO_FREQUENT_CODE = 1010
+
 const NOT_FOUND_MESSAGE = 'Requested resource was not found'
 const NETWORK_ERROR_MESSAGE = 'Network error, please check your connection'
 
@@ -262,16 +286,56 @@ request.interceptors.response.use(
       // 需要自己渲染原因，所以这里必须留一个可取的副本。
       ;(error as { serverMessage?: string }).serverMessage = msg
 
+      const code = Number(data?.code)
+      const isLoginRequest = error.config?.url?.includes('/auth/login') ?? false
+
+      // 账号锁定（2018 / HTTP 429）：把剩余分钟数挂到 error 上，并直接给出「还需等待 N 分钟」。
+      // 提前 return，避免继续落到通用文案分支重复弹窗。调用方（登录页）可读 error.retryAfterMinutes
+      // 渲染常驻提示，2 秒就消失的 toast 不够。
+      if (code === LOGIN_LOCKED_CODE) {
+        const lockedPayload = data?.data as { retryAfterMinutes?: number } | null | undefined
+        const retryAfterMinutes = lockedPayload?.retryAfterMinutes
+        if (typeof retryAfterMinutes === 'number') {
+          ;(error as { retryAfterMinutes?: number }).retryAfterMinutes = retryAfterMinutes
+          if (!config?.suppressErrorMessage) {
+            showDeduplicatedError(t('login.lockedWait', { minutes: retryAfterMinutes }))
+          }
+          return Promise.reject(error)
+        }
+      }
+
       if (status === 401) {
-        const isLoginRequest = error.config?.url?.includes('/auth/login')
         if (!isLoginRequest) {
           onTokenRefreshFailed()
           clearTokens()
           appStore.logout()
           router.push('/login')
-          showDeduplicatedError(LOGIN_EXPIRED_MESSAGE)
+          // 同样是 401，原因不同文案不同：会话被吊销 / 自然过期 / 其余（含 2000 无凭证）
+          if (code === SESSION_REVOKED_CODE) {
+            showDeduplicatedError(t('login.sessionRevoked'))
+          } else if (code === TOKEN_EXPIRED_CODE) {
+            showDeduplicatedError(t('login.sessionExpired'))
+          } else {
+            showDeduplicatedError(t('login.invalidSession'))
+          }
         } else {
-          showDeduplicatedError(msg)
+          // 登录端点自身的 401：凭据错误（2001）。未锁定态必须把「还可再试 N 次」说出来，
+          // 否则用户只知道「错了」，不知道离锁定还有几步；触发锁定的第 5 次后端直接给 2018/429，
+          // 走上面的分支，因此这里不会出现「N=0」。
+          const failedPayload = data?.data as { remainingAttempts?: number } | null | undefined
+          const remainingAttempts = failedPayload?.remainingAttempts
+          if (code === LOGIN_FAILED_CODE && typeof remainingAttempts === 'number') {
+            ;(error as { remainingAttempts?: number }).remainingAttempts = remainingAttempts
+            if (!config?.suppressErrorMessage) {
+              showDeduplicatedError(
+                remainingAttempts <= 1
+                  ? t('login.lastAttempt')
+                  : t('login.remainingAttempts', { remaining: remainingAttempts }),
+              )
+            }
+          } else {
+            showDeduplicatedError(msg)
+          }
         }
       } else if (status === 403) {
         // 证书门禁：透传后端给出的具体原因（含吊销/过期说明），
@@ -279,7 +343,6 @@ request.interceptors.response.use(
         // 调用方声明 suppressErrorMessage 时一律不弹全局 toast，
         // 由调用方自己把 reason 渲染到就近位置（AI 面板即此场景）。
         if (!config?.suppressErrorMessage) {
-          const code = Number(data?.code)
           if (CERT_GATE_ERROR_CODES.has(code) && msg) {
             showDeduplicatedError(msg)
           } else {
@@ -289,6 +352,11 @@ request.interceptors.response.use(
       } else if (status === 404) {
         if (!config?.suppressErrorMessage) {
           showDeduplicatedError(NOT_FOUND_MESSAGE)
+        }
+      } else if (code === REQUEST_TOO_FREQUENT_CODE && isLoginRequest) {
+        // 登录端点限流：与 2018 分开，避免把「点太快」说成「密码错太多」
+        if (!config?.suppressErrorMessage) {
+          showDeduplicatedError(t('login.tooFrequent'))
         }
       } else if (!config?.suppressErrorMessage) {
         showDeduplicatedError(msg)

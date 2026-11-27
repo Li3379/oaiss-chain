@@ -50,7 +50,11 @@ public class AuthController {
      */
     @AuditLog(module = "User Authentication", action = "用户登录", description = "User Authentication 用户登录")
     @PostMapping("/login")
-    @RateLimit(key = "auth:login", limit = 5, period = 60, limitType = RateLimit.LimitType.IP_USER)
+    // 限流阈值必须高于「失败锁定」阈值：锁定是 5 次失败后 15 分钟（LoginAttemptService.MAX_LOGIN_ATTEMPTS），
+    // 若这里也是 5/60s，第 5 次请求会被限流先挡成 1010，用户永远走不到「还可再试 1 次」也看不到 2018 锁定，
+    // 锁定提示与剩余次数提示在真实链路上变成不可达（2026-11-27 实测：第 6 次即 1010）。
+    // 10/60s 仍能挡住脚本级爆破，真正的防爆破闸门是 15 分钟锁定本身。
+    @RateLimit(key = "auth:login", limit = 10, period = 60, limitType = RateLimit.LimitType.IP_USER)
     @Operation(
         summary = "用户登录", 
         description = "使用用户名密码进行登录，支持图形验证码校验。登录成功返回JWT令牌。"

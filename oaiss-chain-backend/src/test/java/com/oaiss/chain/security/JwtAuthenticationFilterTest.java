@@ -647,6 +647,83 @@ class JwtAuthenticationFilterTest {
         // The filter still processes past the whitelist check (no early return via whitelist)
     }
 
+    // ==================== 失败原因写入请求属性（供入口点分级出码） ====================
+
+    @Test
+    @DisplayName("会话黑名单命中应写入 SESSION_REVOKED 属性，且不解析用户名、不设置认证")
+    void doFilterInternal_sessionBlacklisted_shouldMarkSessionRevoked() throws ServletException, IOException {
+        String token = "revoked.session.token";
+        request.setRequestURI("/api/v1/admin/users");
+        request.addHeader("Authorization", "Bearer " + token);
+
+        when(jwtTokenProvider.validateToken(token)).thenReturn(true);
+        when(userSessionService.isTokenBlacklisted(token)).thenReturn(true);
+
+        filter.doFilterInternal(request, response, filterChain);
+
+        assertThat(request.getAttribute(JwtAuthenticationFilter.AUTH_FAILURE_ATTRIBUTE))
+                .isEqualTo(JwtAuthenticationFilter.AuthFailure.SESSION_REVOKED);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        // 黑名单判定只用 token 本身，不解析主体：不引入账号存在性 oracle
+        verify(jwtTokenProvider, never()).getUsernameFromToken(anyString());
+    }
+
+    @Test
+    @DisplayName("全局吊销命中应写入 SESSION_REVOKED 属性")
+    void doFilterInternal_globallyRevoked_shouldMarkSessionRevoked() throws ServletException, IOException {
+        String token = "globally.revoked.token";
+        request.setRequestURI("/api/v1/admin/users");
+        request.addHeader("Authorization", "Bearer " + token);
+
+        when(jwtTokenProvider.validateToken(token)).thenReturn(true);
+        when(userSessionService.isTokenBlacklisted(token)).thenReturn(false);
+        when(jwtTokenProvider.getUsernameFromToken(token)).thenReturn("enterprise001");
+        when(jwtTokenProvider.getIssuedAt(token)).thenReturn(new java.util.Date(1000L));
+        when(userSessionService.isSessionRevoked(eq("enterprise001"), any())).thenReturn(true);
+
+        filter.doFilterInternal(request, response, filterChain);
+
+        assertThat(request.getAttribute(JwtAuthenticationFilter.AUTH_FAILURE_ATTRIBUTE))
+                .isEqualTo(JwtAuthenticationFilter.AuthFailure.SESSION_REVOKED);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
+    @Test
+    @DisplayName("验签失败且自然过期应写入 TOKEN_EXPIRED，其余写入 TOKEN_INVALID")
+    void doFilterInternal_validateFailed_shouldDistinguishExpiredFromInvalid() throws ServletException, IOException {
+        String expiredToken = "expired.jwt.token";
+        request.setRequestURI("/api/v1/admin/users");
+        request.addHeader("Authorization", "Bearer " + expiredToken);
+        when(jwtTokenProvider.validateToken(expiredToken)).thenReturn(false);
+        when(jwtTokenProvider.isExpiredToken(expiredToken)).thenReturn(true);
+
+        filter.doFilterInternal(request, response, filterChain);
+        assertThat(request.getAttribute(JwtAuthenticationFilter.AUTH_FAILURE_ATTRIBUTE))
+                .isEqualTo(JwtAuthenticationFilter.AuthFailure.TOKEN_EXPIRED);
+
+        // 换一个格式错误/签名伪造的 token：必须是 TOKEN_INVALID，不能被误判成过期
+        MockHttpServletRequest garbageRequest = new MockHttpServletRequest();
+        garbageRequest.setRequestURI("/api/v1/admin/users");
+        garbageRequest.addHeader("Authorization", "Bearer garbage.jwt.token");
+        when(jwtTokenProvider.validateToken("garbage.jwt.token")).thenReturn(false);
+        when(jwtTokenProvider.isExpiredToken("garbage.jwt.token")).thenReturn(false);
+
+        filter.doFilterInternal(garbageRequest, response, new MockFilterChain());
+
+        assertThat(garbageRequest.getAttribute(JwtAuthenticationFilter.AUTH_FAILURE_ATTRIBUTE))
+                .isEqualTo(JwtAuthenticationFilter.AuthFailure.TOKEN_INVALID);
+    }
+
+    @Test
+    @DisplayName("完全没带 token 时不写任何失败属性（无凭证 ≠ 凭证无效）")
+    void doFilterInternal_noToken_shouldNotMarkAnyFailure() throws ServletException, IOException {
+        request.setRequestURI("/api/v1/admin/users");
+
+        filter.doFilterInternal(request, response, filterChain);
+
+        assertThat(request.getAttribute(JwtAuthenticationFilter.AUTH_FAILURE_ATTRIBUTE)).isNull();
+    }
+
     // ==================== Branch Coverage: Blacklisted Token ====================
 
     @Test

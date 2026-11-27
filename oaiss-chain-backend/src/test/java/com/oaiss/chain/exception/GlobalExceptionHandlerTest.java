@@ -117,7 +117,8 @@ class GlobalExceptionHandlerTest {
     @DisplayName("处理认证异常 - 返回401")
     void handleAuthenticationException_Returns401() {
         AuthenticationException ex = new AuthenticationException(ErrorCode.TOKEN_INVALID, "Token无效");
-        ResponseEntity<ApiResponse<Void>> response = handler.handleAuthenticationException(ex, request);
+        // 认证异常信封的 data 是 Object（锁定态要放 retryAfterMinutes），故此处类型随之放宽
+        ResponseEntity<ApiResponse<Object>> response = handler.handleAuthenticationException(ex, request);
         assertEquals(HttpStatus.UNAUTHORIZED, response.getStatusCode());
     }
 
@@ -222,6 +223,56 @@ class GlobalExceptionHandlerTest {
         AccessDeniedException ex = new AccessDeniedException("拒绝访问");
         ResponseEntity<ApiResponse<Void>> response = handler.handleAccessDeniedException(ex, request);
         assertEquals(HttpStatus.FORBIDDEN, response.getStatusCode());
+    }
+
+    @Test
+    @DisplayName("处理认证异常 - 2001 未锁定态把 remainingAttempts 放进 data（键集只有它）")
+    void handleAuthenticationException_LoginFailedCarriesRemainingAttempts() {
+        AuthenticationException ex = AuthenticationException.loginFailed(4);
+
+        ResponseEntity<ApiResponse<Object>> response = handler.handleAuthenticationException(ex, request);
+
+        assertEquals(HttpStatus.UNAUTHORIZED, response.getStatusCode());
+        assertEquals(ErrorCode.LOGIN_FAILED, response.getBody().getCode());
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> data = (java.util.Map<String, Object>) response.getBody().getData();
+        assertEquals(java.util.Set.of("remainingAttempts"), data.keySet());
+        assertEquals(4, data.get("remainingAttempts"));
+    }
+
+    @Test
+    @DisplayName("处理认证异常 - 2018 锁定态只回带 retryAfterMinutes，不回带剩余次数/失败次数")
+    void handleAuthenticationException_LoginLockedDoesNotLeakAttemptCounters() {
+        AuthenticationException ex = AuthenticationException.loginLocked(7);
+
+        ResponseEntity<ApiResponse<Object>> response = handler.handleAuthenticationException(ex, request);
+
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, response.getStatusCode());
+        assertEquals(ErrorCode.LOGIN_LOCKED, response.getBody().getCode());
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> data = (java.util.Map<String, Object>) response.getBody().getData();
+        assertEquals(java.util.Set.of("retryAfterMinutes"), data.keySet());
+        assertEquals(7, data.get("retryAfterMinutes"));
+    }
+
+    @Test
+    @DisplayName("处理认证异常 - 2019 会话吊销：401、data 为 null、正文不写吊销原因")
+    void handleAuthenticationException_SessionRevokedStaysGeneric() {
+        AuthenticationException ex = AuthenticationException.sessionRevoked();
+
+        ResponseEntity<ApiResponse<Object>> response = handler.handleAuthenticationException(ex, request);
+
+        assertEquals(HttpStatus.UNAUTHORIZED, response.getStatusCode());
+        assertEquals(ErrorCode.SESSION_REVOKED, response.getBody().getCode());
+        assertNull(response.getBody().getData(), "2019 不得回带任何结构化数据");
+
+        String message = response.getBody().getMessage();
+        assertNotNull(message);
+        // 单测里 messageSource 为 null，取到的是键名；解析后是「登录状态已失效，请重新登录」。
+        // 两种形态都不得携带具体吊销原因。
+        assertFalse(message.contains("登出"), message);
+        assertFalse(message.contains("改密"), message);
+        assertFalse(message.contains("管理员"), message);
     }
 
     // ==================== Unknown Exception ====================

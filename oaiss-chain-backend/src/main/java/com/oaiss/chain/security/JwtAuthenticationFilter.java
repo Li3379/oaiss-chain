@@ -33,6 +33,26 @@ import java.util.List;
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
+    /**
+     * 认证失败原因，由本过滤器写入请求属性，供 {@link JwtAuthenticationEntryPoint} 决定错误码。
+     *
+     * <p><b>为什么用请求属性而不是直接在过滤器里写响应体：</b>过滤器只负责「判定」，
+     * 未认证的请求最终由 Spring Security 的入口点统一出码。在这里提前写响应会绕过
+     * 入口点、并让后续安全链无法统一处理；而属性方案保持既有「只放行、不短路」的行为
+     * （{@code JwtAuthenticationFilterTest} 对 context 为 null / 不解析用户名有精确断言）。</p>
+     */
+    public enum AuthFailure {
+        /** 令牌自然到期（签名有效，仅时间失效） */
+        TOKEN_EXPIRED,
+        /** 令牌无效（格式错误、签名伪造、类型不符） */
+        TOKEN_INVALID,
+        /** 会话已被全局吊销（登出 / 改密 / 管理员删除账号后旧凭证继续使用） */
+        SESSION_REVOKED
+    }
+
+    /** 请求属性名：存放 {@link AuthFailure}，由入口点读取 */
+    public static final String AUTH_FAILURE_ATTRIBUTE = "com.oaiss.chain.security.AUTH_FAILURE";
+
     private final JwtTokenProvider jwtTokenProvider;
     private final CacheManager cacheManager;
 
@@ -89,6 +109,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             // 检查Token是否已被加入黑名单（用户已登出或Token被废止）
             if (userSessionService != null && userSessionService.isTokenBlacklisted(token)) {
                 log.debug("Token is blacklisted in userSessionService, skipping authentication");
+                request.setAttribute(AUTH_FAILURE_ATTRIBUTE, AuthFailure.SESSION_REVOKED);
                 filterChain.doFilter(request, response);
                 return;
             }
@@ -96,6 +117,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             Cache blacklist = cacheManager.getCache("tokenBlacklist");
             if (blacklist != null && blacklist.get(token) != null) {
                 log.debug("Token is blacklisted, skipping authentication");
+                request.setAttribute(AUTH_FAILURE_ATTRIBUTE, AuthFailure.SESSION_REVOKED);
                 filterChain.doFilter(request, response);
                 return;
             }
@@ -108,6 +130,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 // 检查用户是否在Token签发后执行过登出或改密（全局吊销）
                 if (userSessionService != null && userSessionService.isSessionRevoked(username, issuedAt)) {
                     log.debug("Session revoked for user: {}, skipping authentication", username);
+                    request.setAttribute(AUTH_FAILURE_ATTRIBUTE, AuthFailure.SESSION_REVOKED);
                     filterChain.doFilter(request, response);
                     return;
                 }
@@ -148,6 +171,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 SecurityContextHolder.clearContext();
                 EnterpriseContextHolder.clear();
             }
+        } else if (StringUtils.hasText(token)) {
+            // 有令牌但校验失败：区分「自然过期」与「无效」，供入口点选词。
+            // 两者都只基于本服务密钥的验签结果，不查用户库，因此不构成账号存在性 oracle。
+            request.setAttribute(AUTH_FAILURE_ATTRIBUTE,
+                    jwtTokenProvider.isExpiredToken(token)
+                            ? AuthFailure.TOKEN_EXPIRED
+                            : AuthFailure.TOKEN_INVALID);
         }
 
         filterChain.doFilter(request, response);
