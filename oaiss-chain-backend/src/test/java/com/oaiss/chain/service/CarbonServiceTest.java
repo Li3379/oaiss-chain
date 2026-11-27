@@ -430,7 +430,10 @@ class CarbonServiceTest {
         ReviewRequest reviewRequest = new ReviewRequest(1L, ReportStatusEnum.APPROVED.getCode(), "Approved");
 
         when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
-        when(digitalSignatureService.verifySignature(any(), any(), eq("tampered-signature-data"))).thenReturn(false);
+        // 走新的信任链入口：明细比布尔多一个 reason（UI 第三态依赖它）。
+        // 这里显式返回 NO_KEY_MATCH_ALL = 「有钥但都验不过」，即篡改证据。
+        when(digitalSignatureService.verifyAgainstKeyHistory(any(), any(), eq("tampered-signature-data"), any()))
+                .thenReturn(noKeyMatch());
 
         CarbonException ex = assertThrows(CarbonException.class,
                 () -> carbonService.reviewReport(currentUser, reviewRequest));
@@ -1494,8 +1497,8 @@ class CarbonServiceTest {
         when(carbonReportRepository.findByIdAndDeletedFalse(1L)).thenReturn(Optional.of(testReport));
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
         // 旧签名验不过 → 签名与内容已不符，必须重签
-        when(digitalSignatureService.verifySignature(any(), any(), eq("stale-signature-from-before-edit")))
-                .thenReturn(false);
+        when(digitalSignatureService.verifyAgainstKeyHistory(any(), any(), eq("stale-signature-from-before-edit"), any()))
+                .thenReturn(noKeyMatch());
         // 重签又因无密钥失败 → 拒绝提交
         when(digitalSignatureService.signReport(any(), any()))
                 .thenThrow(new RuntimeException("no usable key pair"));
@@ -1977,7 +1980,7 @@ class CarbonServiceTest {
         when(carbonReportRepository.save(any(CarbonReport.class))).thenAnswer(i -> i.getArgument(0));
         when(blockchainService.commitReportSnapshot(any())).thenReturn("tx-v2-1");
         // 本用例只关心快照内容，验签由其它用例覆盖
-        when(digitalSignatureService.verifySignature(any(), any(), any())).thenReturn(true);
+        when(digitalSignatureService.verifyAgainstKeyHistory(any(), any(), any(), any())).thenReturn(matched());
 
         carbonService.reviewReport(currentUser, reviewRequest);
 
@@ -2762,4 +2765,17 @@ class CarbonServiceTest {
         lenient().when(objectMapper.readTree(any(String.class)))
                 .thenAnswer(inv -> realMapper.readTree((String) inv.getArgument(0)));
     }
+
+    /** 有钥但全验不过（篡改证据）。 */
+    private static DigitalSignatureService.SignatureVerification noKeyMatch() {
+        return new DigitalSignatureService.SignatureVerification(false, null, null, null, false,
+                DigitalSignatureService.VerificationReason.NO_KEY_MATCH_ALL);
+    }
+
+    /** 快路径命中（任意一把钥）。 */
+    private static DigitalSignatureService.SignatureVerification matched() {
+        return new DigitalSignatureService.SignatureVerification(true, 1L, 1, 1, true,
+                DigitalSignatureService.VerificationReason.MATCHED);
+    }
+
 }

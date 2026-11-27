@@ -679,6 +679,10 @@ export default {
     sigInvalid: 'Signature Invalid (Tampering Detected)',
     sigTamperProofPass: 'Signature Verified (Tamper-proof Valid)',
     sigTamperProofAttention: 'Signature Attached (Unverified)',
+    // AC-1: a revoked/expired key match must not be phrased as "tamper-proof valid"
+    sigHistoricalKeyValid: 'Signature verified with a historical key (v{v})',
+    // AC-1: key gone / undecodable / verifier error is "cannot judge", not "tampered"
+    sigUnverifiableNoKey: 'Cannot verify (signing key missing or unusable — not a tamper verdict)',
     sigNone: 'No Digital Signature Generated',
     copyDigest: 'Copy Signature',
     copyDigestSuccess: 'Signature copied to clipboard',

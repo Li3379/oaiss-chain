@@ -450,3 +450,47 @@ export function buildTwoNumberEmissionData(inputs: TwoNumberInputs): string {
 
   return JSON.stringify(root, null, 2)
 }
+
+/**
+ * `buildTwoNumberEmissionData` 的**对偶**：把已存的两数载荷反解回表单的两个输入框。
+ *
+ * <p>为什么必须有它：编辑/驳回重提时表单要显示「原来填的是什么」。此前
+ * `applyInitial` 只把 `emissionData` 原文塞进 `formModel.emissionData`，两个
+ * `el-input-number` 绑定的 `fossilEmission` / `scope2Emission` 仍是 null，
+ * 于是「修改重提」打开后标题和周期都在、两个排放数却是空的，公式条显示
+ * 「= 待填写」。企业看不到审核员指出的原值，只能凭记忆重填——驳回整改
+ * 会退化成二次错误。</p>
+ *
+ * <p>只认本构造器产出的裸载荷形状（标量 `scope1` + `nationalStandardInputs`
+ * 里的 `purchasedElectricity`）。25 参历史载荷（`scope1` 是数组）**不反解**，
+ * 返回 null，由调用方保留原文——那些报告的两数本来就无从对应，
+ * 猜一个值填进去比留空更危险。</p>
+ *
+ * @returns 命中两数形状时返回两个数；形状不符（含解析失败）返回 null
+ */
+export function parseTwoNumberEmissionData(
+  raw: string | null | undefined,
+): { fossilEmission: number | null; purchasedElectricity: number | null } | null {
+  if (!raw) return null
+
+  let root: unknown
+  try {
+    root = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (root === null || typeof root !== 'object' || Array.isArray(root)) return null
+
+  const record = root as JsonRecord
+  const scope1 = record.scope1
+  // 两数载荷的 scope1 是标量；数组是 25 参历史形状，不属于本函数的管辖范围
+  if (typeof scope1 !== 'number' || !Number.isFinite(scope1)) return null
+
+  const nsi = record.nationalStandardInputs
+  const purchasedElectricity =
+    nsi !== null && typeof nsi === 'object' && !Array.isArray(nsi)
+      ? asNumber((nsi as JsonRecord).purchasedElectricity as number | null | undefined)
+      : null
+
+  return { fossilEmission: scope1, purchasedElectricity }
+}

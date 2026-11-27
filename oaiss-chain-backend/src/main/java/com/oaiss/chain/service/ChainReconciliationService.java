@@ -220,7 +220,12 @@ public class ChainReconciliationService {
         // 2. 链不可达 / 快照或 txHash 解析失败 / txHash 字段缺失
         String snapshot;
         try {
-            snapshot = blockchainService.queryReportSnapshot(report.getId());
+            // 身份必须是 (id, reportNo) 这一对：写侧自 Phase 22 起按 reportNo 写链，
+            // 存量记录仍在数字键下。只传 id 会读到「另一处」的历史——chain 新报告变 MISSING、
+            // ids 6/7/8/12/13 这类只在数字键下有版本的反倒能读。适配器负责两键都查并按
+            // 链上 reportNo 过滤归属；这里只提供事实，不猜键。
+            snapshot = blockchainService.queryReportSnapshot(
+                    ReportLedgerRef.of(report.getId(), report.getReportNo()));
         } catch (Exception e) {
             row.put("status", STATUS_UNVERIFIABLE);
             row.put("reason", e.getMessage());

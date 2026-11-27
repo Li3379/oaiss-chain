@@ -29,6 +29,7 @@ import com.oaiss.chain.service.CarbonTemplateService;
 import com.oaiss.chain.service.ChainReconciliationService;
 import com.oaiss.chain.service.DigitalSignatureService;
 import com.oaiss.chain.service.PowerGenerationFormulaService;
+import com.oaiss.chain.service.ReportLedgerRef;
 import com.oaiss.chain.util.EmissionDataValidator;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
@@ -536,7 +537,8 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
         carbonReportRepository.save(report);
 
         String snapshot = alignedV2Snapshot(report);
-        when(blockchainService.queryReportSnapshot(report.getId())).thenReturn(snapshot);
+        when(blockchainService.queryReportSnapshot(
+                ReportLedgerRef.of(report.getId(), report.getReportNo()))).thenReturn(snapshot);
 
         // ---- 5. 链上对账：内容逐项一致 → MATCHED，且不在差异清单里 ----
         var result = chainReconciliationService.reconcile(1, 200);

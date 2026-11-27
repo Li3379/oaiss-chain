@@ -681,6 +681,10 @@ export default {
     sigInvalid: '验签失败（防篡改异常）',
     sigTamperProofPass: '验签通过（防篡改有效）',
     sigTamperProofAttention: '已附带签名（未自动校验）',
+    // AC-1：命中 revoked/过期钥时不能说「防篡改有效」，要说明是历史密钥
+    sigHistoricalKeyValid: '签名由历史密钥验证通过（密钥 v{v}）',
+    // AC-1：钥已不存在/不可解码/验签过程出错 → 这是「没法判」，不是「被篡改」
+    sigUnverifiableNoKey: '无法验证（签名密钥缺失或不可用，非篡改判定）',
     sigNone: '尚未生成数字签名',
     copyDigest: '复制签名串',
     copyDigestSuccess: '签名串已复制到剪贴板',

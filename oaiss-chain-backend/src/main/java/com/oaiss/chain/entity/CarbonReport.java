@@ -128,6 +128,21 @@ public class CarbonReport extends BaseEntity {
     private String signatureData;
 
     /**
+     * 签名所依据的 RSA 密钥行 ID（{@code rsa_key_pair.id}，V4）。
+     *
+     * <p><b>它不是「验签结论」，是「签名归属」：</b>结论仍然
+     * {@link #signatureValid} 那样按需计算（{@code @Transient}），本列只回答
+     * 「这份签名是哪把钥产生的」。落库的理由是审计：一份历史报告在密钥轮换后
+     * 要能说清「当时用的是哪把钥」，而不是每次靠遍历全部历史公钥去猜。</p>
+     *
+     * <p><b>NULL 的含义是「未回填或未命中」，不是「无签名」：</b>验签对 NULL 的语义是
+     * 「退回遍历该用户全部历史公钥（含已吊销）」。因此新报告即使没写这一列，
+     * 验签也不会退化，只是走慢路径。</p>
+     */
+    @Column(name = "signature_key_id")
+    private Long signatureKeyId;
+
+    /**
      * 区块链交易哈希（上链后）
      */
     @Column(name = "blockchain_tx_hash", length = 255)

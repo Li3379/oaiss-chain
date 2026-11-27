@@ -126,11 +126,38 @@ public class FabricBlockchainService implements BlockchainServicePort {
     @Override
     public String commitReportSnapshot(CarbonReportSnapshot snapshot) {
         try {
-            log.info("[FABRIC] Committing report snapshot v2: reportId={}, enterpriseId={}",
-                    snapshot.getReportId(), snapshot.getEnterpriseId());
+            // ===== 链上键：用 business 唯一号 reportNo，不用自增主键 =====
+            //
+            // 与 commitTradeToChain 同一根因（BUG-QA-09）：链上 state key 若取自增主键，
+            // 主键复用后新报告会把存证写到旧报告的位置。报告侧因为是覆盖写，
+            // 这个错误**不会报错**，只会静默把 A 报告的存证换成 B 报告的——
+            // 比交易侧更隐蔽（交易侧至少会 already exists 报错）。
+            //
+            // 实测证据（2026-11-27 全账本 keys 0–40 扫描）：
+            //   · 裸 key "5" 里是**同一 reportNo** 的旧版（total 5030 / txHash ef682b4e，
+            //     reportNo 键下才是最新一版 5430 / f25fa30b）——它是版本，不是别人的数据；
+            //   · 真正「同号键装着别的报告」的是 key "1" 与 key "3"（链上 reportNo
+            //     与 DB 同 id 报告的 reportNo 不同）；
+            //   · ids 6/7/8/12/13 的链上版本**只**在数字键下（reportNo 键为空）。
+            // 读侧因此必须同时查 reportNo 键与数字键，并按 reportNo 过滤身份——
+            // 见 queryReportHistory(ReportLedgerRef) 的四条契约。
+            //
+            // 选 reportNo 而不是 reportID 的理由同交易侧：report_no 是时间戳+随机后缀，
+            // 天然唯一且永不复用。为空时退回自增主键（存量报告均有 reportNo）。
+            String reportNo = nullSafe(snapshot.getReportNo()).trim();
+            String ledgerKey = reportNo.isEmpty()
+                    ? String.valueOf(snapshot.getReportId())
+                    : reportNo;
+            if (reportNo.isEmpty()) {
+                log.warn("[FABRIC] report snapshot 缺少 reportNo，退回自增主键做链上键：reportId={}",
+                        snapshot.getReportId());
+            }
+
+            log.info("[FABRIC] Committing report snapshot v2: reportId={}, ledgerKey={}, enterpriseId={}",
+                    snapshot.getReportId(), ledgerKey, snapshot.getEnterpriseId());
             byte[] result = carbonContract.submitTransaction(
                     "CreateCarbonReportV2",
-                    String.valueOf(snapshot.getReportId()),
+                    ledgerKey,
                     nullSafe(snapshot.getReportNo()),
                     String.valueOf(snapshot.getEnterpriseId()),
                     nullSafe(snapshot.getAccountingPeriod()),
@@ -162,14 +189,34 @@ public class FabricBlockchainService implements BlockchainServicePort {
     @Override
     public String commitTradeToChain(Long tradeId, String tradeData) {
         try {
-            log.info("[FABRIC] Committing trade to chain: tradeId={}", tradeId);
+            // ===== 链上键：优先用业务唯一号 tradeNo，而不是数据库自增主键 =====
+            //
+            // 为什么必须这样：链码的 CreateTradeRecord 是**只增不改**（state 已存在就返回
+            // `trade %s already exists`）。若 key 取自增主键，主键一旦复用（旧交易被删、
+            // 清库重建、数据迁移），新交易就会撞上旧交易的 state，永远无法上链。
+            //
+            // 实测事故：数据库 trade#5 是 2026-11-22 的 4 吨交易，而链上 trade~5 里存的
+            // 是 2026-11-18 的 100 吨交易——两条不同的业务记录抢用了同一个 key，
+            // 新交易被 `already exists` 拒绝、重试 5 次进死信，blockchain_tx_hash 恒为 NULL。
+            // 更危险的是：按 tradeId 去链上核验，读回的是**另一笔交易**的内容。
+            //
+            // tradeNo（如 trade_1795321043430_f6401bcd）由时间戳+随机后缀生成，天然唯一
+            // 且永不复用，是账本里合适的业务主键。取不到时退回自增主键（保持旧行为，
+            // 不因解析失败阻断上链）。
+            String ledgerKey = extractTradeNo(tradeData);
+            if (ledgerKey == null) {
+                ledgerKey = String.valueOf(tradeId);
+                log.warn("[FABRIC] trade payload 缺少 tradeNo，退回自增主键做链上键：tradeId={}", tradeId);
+            }
+
+            log.info("[FABRIC] Committing trade to chain: tradeId={}, ledgerKey={}", tradeId, ledgerKey);
             byte[] result = carbonContract.submitTransaction(
                     "CreateTradeRecord",
-                    String.valueOf(tradeId),
+                    ledgerKey,
                     tradeData
             );
             String response = new String(result, StandardCharsets.UTF_8);
-            log.info("[FABRIC] Trade committed: tradeId={}, response={}", tradeId, response);
+            log.info("[FABRIC] Trade committed: tradeId={}, ledgerKey={}, response={}", tradeId, ledgerKey, response);
             return extractTxHashFromResponse(response);
         } catch (EndorseException e) {
             throw BlockchainException.smartContractError("CreateTradeRecord", e.getMessage());
@@ -177,6 +224,25 @@ public class FabricBlockchainService implements BlockchainServicePort {
             throw BlockchainException.txCommitFailed(String.valueOf(tradeId), e.getMessage());
         } catch (Exception e) {
             throw BlockchainException.txCommitFailed(String.valueOf(tradeId), e.getMessage());
+        }
+    }
+
+    /**
+     * 从交易 payload 里取业务唯一号 {@code tradeNo}。
+     *
+     * <p>返回 null 表示取不到（payload 非 JSON、缺该键、或值为空）——
+     * 调用方退回自增主键，不因解析失败阻断上链。</p>
+     */
+    private String extractTradeNo(String tradeData) {
+        if (tradeData == null || tradeData.isBlank()) return null;
+        try {
+            JsonNode node = objectMapper.readTree(tradeData).path("tradeNo");
+            if (!node.isTextual()) return null;
+            String value = node.asText().trim();
+            return value.isEmpty() ? null : value;
+        } catch (Exception e) {
+            log.debug("[FABRIC] trade payload 解析失败，退回自增主键做链上键: {}", e.getMessage());
+            return null;
         }
     }
 
@@ -194,74 +260,208 @@ public class FabricBlockchainService implements BlockchainServicePort {
         }
     }
 
+    /**
+     * 链上最新一版 v2 快照 = 归并结果的尾部（{@link BlockchainServicePort#queryReportSnapshot}）。
+     *
+     * <p><b>为什么不再「取链码数组首元素」：</b>Phase 22 起写侧把链上键从自增 ID 换成
+     * {@code reportNo}，而存量版本留在数字键下。只按一个键读，会读到「另一处」的历史：
+     * 例如 id=5 的数字键下只有 2026-11-21 的旧版，reportNo 键下才有 2026-11-22 的最新版；
+     * ids 6/7/8/12/13 则相反，只在数字键下有版本。所以「最新一版」必须来自
+     * {@link #reportVersions(ReportLedgerRef)} 的跨键归并结果，而不是任何单个键的数组位置。</p>
+     *
+     * <p>取值语义（区分「读不到」与「确实没有」）：链上没有任何<b>可归属</b>版本时返回
+     * {@code null}；候选键读取失败抛 {@code BlockchainException}，不吞成 null。</p>
+     */
     @Override
-    public String queryReportSnapshot(Long reportId) {
-        List<JsonNode> versions = readReportHistory(reportId);
-
-        // 链上无该 key 时链码返回空数组。
-        //
-        // ⚠ 历史顺序是**最新在前**（实测，2026-11-21 Phase 22）：
-        // 对同一 key 依次写入 1、2、3 后，QueryReportHistory 返回顺序为 3、2、1。
-        // Fabric 的 GetHistoryForKey 逆序迭代 historyLeveldb（按 blockNum+txNum 复合键
-        // 反向遍历），因此数组首元素才是最新一版。
-        //
-        // 旧实现取 versions.get(size-1)（末元素），注释写的是「最新一版在末尾」。
-        // 那个假设在 reject-on-exists 时代从未被暴露——每个 key 只有一个版本，
-        // 取首取末都一样。覆盖写（D-22-04）之后同一 key 会累积多个版本，该假设
-        // 立刻变成「详情页/对账读到的是最老那一版」：报告明明被重提过，读回的却是
-        // 首审前后那份快照，而且不报任何错。
-        return versions.isEmpty() ? null : versions.get(0).toString();
+    public String queryReportSnapshot(ReportLedgerRef ref) {
+        List<JsonNode> merged = reportVersions(ref);
+        return merged.isEmpty() ? null : merged.get(merged.size() - 1).toString();
     }
 
     /**
      * 链上全部版本，按**账本顺序（旧 → 新）**返回（{@link BlockchainServicePort#queryReportHistory}）。
      *
      * <p>端口契约要求「实现不负责倒序」——本方法返回账本顺序，「最新在前」由服务层反转。
-     * 但 {@link #readReportHistory} 拿到的是 Fabric 的逆序数组（新 → 旧），所以这里必须
-     * 刻意反转一次，而不是把链码数组原样交出去。两者都不能省：漏了这一步，服务层的
-     * 「反转成最新在前」会把最老一版顶到第一行（Ordering Bug 的镜像）。</p>
+     * 归并（含每个键内的「新 → 旧」反转）在 {@link #reportVersions(ReportLedgerRef)} 完成，
+     * 与 {@link #queryReportSnapshot} 共用同一份结果，两者不可能对「最新版」给出相反答案。</p>
      *
      * <p>字段缺失一律留 {@code null}，不用 {@code asText(null)}：Jackson 的
      * {@code asText(null)} 对缺失节点返回的是字符串 {@code "null"}，前端会把它
      * 渲染成一行看得见的「null」。</p>
      */
     @Override
-    public List<ChainReportVersionDto> queryReportHistory(Long reportId) {
-        List<JsonNode> newestFirst = readReportHistory(reportId);
-        List<ChainReportVersionDto> ledgerOrder = new ArrayList<>(newestFirst.size());
-        for (int i = newestFirst.size() - 1; i >= 0; i--) {
-            ledgerOrder.add(toChainReportVersion(newestFirst.get(i)));
+    public List<ChainReportVersionDto> queryReportHistory(ReportLedgerRef ref) {
+        List<JsonNode> merged = reportVersions(ref);
+        List<ChainReportVersionDto> ledgerOrder = new ArrayList<>(merged.size());
+        for (JsonNode node : merged) {
+            ledgerOrder.add(toChainReportVersion(node));
         }
         return ledgerOrder;
     }
 
     /**
+     * 候选链上键：reportNo 键（primary）在前，数字键（legacy）在后；去重。
+     *
+     * <p>数字键<b>永远</b>是候选：ids 6/7/8/12/13 的链上版本只在数字键下，去掉它
+     * 这些报告会直接从「2 版」变成「链上查无」，对账也会从 MATCHED 变 MISSING。</p>
+     */
+    private List<String> candidateKeys(ReportLedgerRef ref) {
+        List<String> keys = new ArrayList<>(2);
+        if (ref.reportNo() != null) {
+            keys.add(ref.reportNo());
+        }
+        String idKey = String.valueOf(ref.reportId());
+        if (!keys.contains(idKey)) {
+            keys.add(idKey);
+        }
+        return keys;
+    }
+
+    /**
+     * 按候选键读出所有<b>可归属于该报告</b>的版本，合并成账本顺序（旧 → 新）。
+     *
+     * <p>三步，缺一不可：</p>
+     * <ol>
+     *   <li><b>解析候选键</b>（{@link #candidateKeys}）：reportNo 键 + 数字键。</li>
+     *   <li><b>身份过滤</b>：只保留链上 {@code reportNo} 与 {@code ref.reportNo} 精确相等的
+     *       记录。链上 {@code reportId} 字段是写入时的 state key（{@code chaincode.go}
+     *       原样写入入参），与被查键恒等，<b>不能</b>用来做身份校验。
+     *       被过滤的记录只记 WARN，不改链、不删链。</li>
+     *   <li><b>稳定归并</b>：每个键内先反转成旧 → 新且不再重排；跨键按 {@code createdAt}
+     *       两路归并；同一时刻 legacy（数字键）在前、primary（reportNo 键）在后。
+     *       {@code createdAt} 缺失/不可解析视为最旧。</li>
+     * </ol>
+     *
+     * <p>任一候选键读取失败即抛（{@link #readReportHistory(String)}），不返回部分结果。</p>
+     */
+    private List<JsonNode> reportVersions(ReportLedgerRef ref) {
+        List<List<JsonNode>> groups = new ArrayList<>(2);
+        List<String> keys = candidateKeys(ref);
+        for (String key : keys) {
+            List<JsonNode> newestFirst = readReportHistory(key);
+            List<JsonNode> attributable = new ArrayList<>(newestFirst.size());
+            // 链码按 Fabric 实测顺序返回（新 → 旧）。逐项倒序走一遍，
+            // 既完成「key 内反转成账本顺序」，又顺手做身份过滤——绝不对数组整体重排，
+            // 同一键内的相对次序必须原样保留。
+            for (int i = newestFirst.size() - 1; i >= 0; i--) {
+                JsonNode node = newestFirst.get(i);
+                String foundReportNo = textOrNull(node, "reportNo");
+                if (ref.reportNo() != null && ref.reportNo().equals(foundReportNo)) {
+                    attributable.add(node);
+                } else {
+                    log.warn("[FABRIC] 跳过无法归属的链上报告版本：key={}, expectedReportNo={}, foundReportNo={}",
+                            key, ref.reportNo(), foundReportNo);
+                }
+            }
+            groups.add(attributable);
+        }
+        return mergeLedgerOrder(groups);
+    }
+
+    /**
+     * 跨键稳定归并：返回账本顺序（旧 → 新）。
+     *
+     * <p>最多两路（{@code candidateKeys} 至多两个）：groups[0] 是 primary（reportNo 键），
+     * groups[1] 是 legacy（数字键）。同一 {@code createdAt} 时 legacy 在前、primary 在后——
+     * 确定性优先：链码 {@code createdAt} 只到秒（{@code chaincode.go} 用 RFC3339 秒级），
+     * 同秒并列时无法分辨物理先后，只能钉死一个规则，否则顺序取决于 sort 实现而偶发漂移。</p>
+     */
+    private List<JsonNode> mergeLedgerOrder(List<List<JsonNode>> groups) {
+        if (groups.isEmpty()) {
+            return new ArrayList<>();
+        }
+        if (groups.size() == 1) {
+            return new ArrayList<>(groups.get(0));
+        }
+        List<JsonNode> legacy = groups.get(1);
+        List<JsonNode> primary = groups.get(0);
+        List<JsonNode> merged = new ArrayList<>(legacy.size() + primary.size());
+        int i = 0;
+        int j = 0;
+        while (i < legacy.size() && j < primary.size()) {
+            // <=：同一时刻 legacy 先出，于是 primary 被排在后面（tie-break 规则）
+            if (createdAtInstant(legacy.get(i)).compareTo(createdAtInstant(primary.get(j))) <= 0) {
+                merged.add(legacy.get(i++));
+            } else {
+                merged.add(primary.get(j++));
+            }
+        }
+        while (i < legacy.size()) {
+            merged.add(legacy.get(i++));
+        }
+        while (j < primary.size()) {
+            merged.add(primary.get(j++));
+        }
+        return merged;
+    }
+
+    /** {@code createdAt} → Instant；缺失或不可解析视为最旧（{@code Instant.MIN}）。 */
+    private Instant createdAtInstant(JsonNode node) {
+        String createdAt = textOrNull(node, "createdAt");
+        if (createdAt == null) {
+            return Instant.MIN;
+        }
+        try {
+            return Instant.parse(createdAt);
+        } catch (Exception e) {
+            // 秒级/带偏移等变体都试一遍；仍失败则按「最旧」处理，不抛——
+            // 排序失败不该把一份可读的账本记录变成 500。
+            try {
+                return java.time.OffsetDateTime.parse(createdAt).toInstant();
+            } catch (Exception ignored) {
+                log.warn("[FABRIC] 链上 createdAt 无法解析，按最旧排序：createdAt={}", createdAt);
+                return Instant.MIN;
+            }
+        }
+    }
+
+    /**
      * 调链码 {@code QueryReportHistory} 并解析成节点数组，**顺序与链码返回一致**（实测新 → 旧）。
      *
-     * <p>{@link #queryReportSnapshot} 与 {@link #queryReportHistory} 共用这一段：
-     * 两者调的是同一个链码函数，只是取法与排序语义不同。抽出来同时保证
-     * 「链码不可用 → BlockchainException」这一条在所有读取路径上一致。</p>
+     * <p><b>空/空白 payload = 空列表，这是契约而不是巧合。</b>链码对不存在的 key 走
+     * {@code GetHistoryForKey} 的空迭代，返回的是空输出（实测 {@code od -An -c} 只有一个
+     * {@code \n}），不是 {@code []}。此前能工作靠的是 {@code readTree("")} 返回
+     * {@code MissingNode}、{@code isArray()} 为假——一旦有人把解析换成
+     * {@code readValue}（对空串抛异常）或删掉 {@code isBlank} 分支，
+     * 「链上无此报告」就会变成 500。这里显式归一。</p>
+     *
+     * <p>解析失败 → {@code BlockchainException}；候选键中任何一个失败都整体抛，
+     * 由上层决定是错误态（服务层/详情页）还是 UNVERIFIABLE（对账）。</p>
      */
-    private List<JsonNode> readReportHistory(Long reportId) {
+    private List<JsonNode> readReportHistory(String key) {
         String historyJson;
         try {
-            log.info("[FABRIC] Querying report history: reportId={}", reportId);
-            byte[] result = carbonContract.evaluateTransaction("QueryReportHistory", String.valueOf(reportId));
+            log.info("[FABRIC] Querying report history: ledgerKey={}", key);
+            byte[] result = carbonContract.evaluateTransaction("QueryReportHistory", key);
             historyJson = new String(result, StandardCharsets.UTF_8);
         } catch (Exception e) {
             throw BlockchainException.chaincodeInvokeFailed("QueryReportHistory", e.getMessage());
         }
 
         List<JsonNode> versions = new ArrayList<>();
+        if (historyJson == null || historyJson.isBlank()) {
+            return versions;
+        }
+        JsonNode root;
         try {
-            JsonNode root = objectMapper.readTree(historyJson);
-            if (root != null && root.isArray()) {
-                root.forEach(versions::add);
-            }
+            root = objectMapper.readTree(historyJson);
         } catch (Exception e) {
             throw BlockchainException.chaincodeInvokeFailed("QueryReportHistory",
                     "链上历史无法解析: " + e.getMessage());
         }
+        // 「合法 JSON 但不是数组」不算「链上没有版本」：链码只回数组，
+        // 一旦出现对象/标量（如代理或链码返回 {"error":...}），那是读路径坏了，
+        // 必须抛错。之前这里 `if (root.isArray())` 之外静默返回空列表，
+        // 等于把一次故障渲染成「链上零版本」——与端口契约（无法解析要抛）相反。
+        if (root == null || root.isNull() || root.isMissingNode()) {
+            return versions;
+        }
+        if (!root.isArray()) {
+            String preview = historyJson.length() > 200 ? historyJson.substring(0, 200) + "..." : historyJson;
+            throw BlockchainException.chaincodeInvokeFailed("QueryReportHistory",
+                    "链上历史不是数组（读路径异常，不可当作「链上无版本」）: " + preview);
+        }
+        root.forEach(versions::add);
         return versions;
     }
 

@@ -3,7 +3,9 @@ package com.oaiss.chain.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.exception.BlockchainException;
 import com.oaiss.chain.security.JwtTokenProvider;
+import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.BlockchainServicePort;
+import com.oaiss.chain.service.CarbonService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -49,6 +51,12 @@ class BlockchainControllerTest {
 
     @MockBean
     private JwtTokenProvider jwtTokenProvider;
+
+    // Phase 22：/blockchain/report/{id} 不再直连端口，而是经 CarbonService 解析
+    // (id, reportNo) 这份链上身份。@WebMvcTest 必须显式提供该 bean，否则切片
+    // 上下文起不来——这也是「控制器还直传端口」会立刻变红的第一道闸。
+    @MockBean
+    private CarbonService carbonService;
 
     // ==================== Check Status Tests ====================
 
@@ -271,11 +279,11 @@ class BlockchainControllerTest {
     class QueryReportSnapshotTests {
 
         @Test
-        @DisplayName("查询报告链上快照成功")
+        @DisplayName("查询报告链上快照成功（控制器按数据库 ID 经服务层解析链上身份）")
         void testQueryReportSnapshotSuccess() throws Exception {
             Long reportId = 42L;
-            String snapshot = "{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"1234.56\"}";
-            when(blockchainService.queryReportSnapshot(reportId)).thenReturn(snapshot);
+            String snapshot = "{\"reportId\":\"CR-042\",\"schemaVersion\":\"v2\",\"totalEmission\":\"1234.56\"}";
+            when(carbonService.getReportChainSnapshot(any(), eq(reportId))).thenReturn(snapshot);
 
             mockMvc.perform(get("/blockchain/report/{reportId}", reportId)
                             .contentType(MediaType.APPLICATION_JSON))
@@ -283,28 +291,37 @@ class BlockchainControllerTest {
                     .andExpect(jsonPath("$.code").value(200))
                     .andExpect(jsonPath("$.data").value(snapshot));
 
-            verify(blockchainService, times(1)).queryReportSnapshot(reportId);
+            // 必须交给服务层（它才知道 reportNo），且路径 ID 原样传入。
+            // addFilters=false 时 @AuthenticationPrincipal 为 null，因此用 any() 匹配 principal，
+            // 另在下面单独断言「确实传了 principal 参数」。
+            verify(carbonService, times(1)).getReportChainSnapshot(any(), eq(reportId));
+            verify(blockchainService, never()).queryReportSnapshot(any());
         }
 
         @Test
-        @DisplayName("查询报告链上快照-链上无该报告")
+        @DisplayName("查询报告链上快照-库内有报告但链上无版本（200 + data:null + 明确文案）")
         void testQueryReportSnapshotNotFoundOnChain() throws Exception {
             Long reportId = 999L;
-            when(blockchainService.queryReportSnapshot(reportId)).thenReturn(null);
+            when(carbonService.getReportChainSnapshot(any(), eq(reportId))).thenReturn(null);
 
+            // 判据 4(b)：只回 200 + 空 data 时，监管无法区分「从没上链」与「接口坏了」。
+            // message 必须给出明确结论（这条断言就是「退回裸 200」时会红的那一条）。
             mockMvc.perform(get("/blockchain/report/{reportId}", reportId)
                             .contentType(MediaType.APPLICATION_JSON))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.code").value(200));
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.message").value(
+                            org.hamcrest.Matchers.containsString("链上无该报告的存证版本")))
+                    .andExpect(jsonPath("$.data").doesNotExist());
 
-            verify(blockchainService, times(1)).queryReportSnapshot(reportId);
+            verify(carbonService, times(1)).getReportChainSnapshot(any(), eq(reportId));
         }
 
         @Test
         @DisplayName("查询报告链上快照-链码调用失败")
         void testQueryReportSnapshotChaincodeFailure() throws Exception {
             Long reportId = 7L;
-            when(blockchainService.queryReportSnapshot(reportId))
+            when(carbonService.getReportChainSnapshot(any(), eq(reportId)))
                     .thenThrow(BlockchainException.chaincodeInvokeFailed("QueryReportHistory", "peer down"));
 
             mockMvc.perform(get("/blockchain/report/{reportId}", reportId)
@@ -312,7 +329,28 @@ class BlockchainControllerTest {
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value(5001));
 
-            verify(blockchainService, times(1)).queryReportSnapshot(reportId);
+            verify(carbonService, times(1)).getReportChainSnapshot(any(), eq(reportId));
+        }
+
+        @Test
+        @DisplayName("穿透端点把当前用户交给服务层（归属校验在服务层，不能丢 principal）")
+        void testQueryReportSnapshotPassesCurrentUser() throws Exception {
+            Long reportId = 42L;
+            when(carbonService.getReportChainSnapshot(any(), eq(reportId))).thenReturn("{}");
+
+            mockMvc.perform(get("/blockchain/report/{reportId}", reportId)
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk());
+
+            // 断言方法签名里有 @AuthenticationPrincipal 形参——丢掉它等于丢掉归属校验的输入。
+            var method = BlockchainController.class.getMethod(
+                    "queryReportSnapshot", JwtUserDetails.class, Long.class);
+            var annotations = method.getParameterAnnotations()[0];
+            boolean hasPrincipal = java.util.Arrays.stream(annotations)
+                    .anyMatch(a -> a.annotationType() == org.springframework.security.core.annotation.AuthenticationPrincipal.class);
+            assertThat(hasPrincipal)
+                    .as("queryReportSnapshot 的首参必须是 @AuthenticationPrincipal JwtUserDetails")
+                    .isTrue();
         }
 
         @Test
@@ -321,7 +359,8 @@ class BlockchainControllerTest {
             // @WebMvcTest(addFilters=false) 不执行方法级 @PreAuthorize（见 08-PATTERNS.md Trap 6），
             // 因此断言注解字面量而非 HTTP 状态码。
             // CR-01：快照含 txHash / enterpriseId / 签名且无归属校验，对企业开放即跨租户读取。
-            var handler = BlockchainController.class.getMethod("queryReportSnapshot", Long.class);
+            var handler = BlockchainController.class.getMethod(
+                    "queryReportSnapshot", JwtUserDetails.class, Long.class);
             PreAuthorize preAuthorize = handler.getAnnotation(PreAuthorize.class);
 
             assertThat(preAuthorize).isNotNull();

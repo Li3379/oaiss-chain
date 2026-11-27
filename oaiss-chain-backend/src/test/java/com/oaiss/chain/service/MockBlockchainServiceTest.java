@@ -97,7 +97,7 @@ class MockBlockchainServiceTest {
     @Test
     @DisplayName("测试链上报告快照在 Mock 下为空")
     void testQueryReportSnapshotReturnsNull() {
-        assertNull(blockchainService.queryReportSnapshot(1L));
+        assertNull(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001")));
     }
 
     @Test

@@ -705,4 +705,78 @@ describe('CarbonReportDetail.vue', () => {
       }
     })
   })
+
+  // ==================== AC-1：验签三态（历史钥 / 篡改 / 无法验证）====================
+  //
+  // 三条一起才完整：
+  //   1) 历史钥命中 → 说清「历史密钥 vN」，不说「防篡改有效」（完整但会误导）
+  //   2) 真篡改 → 必须保留红色「验签失败（防篡改异常）」（负向对照）
+  //   3) 钥缺失 → 说「无法验证」，**不能**说篡改（admission of ignorance ≠ accusation）
+  // 只写 (1) 时，一个「永远显示历史钥文案」的实现也会绿——那等于把告警永久静音。
+  describe('AC-1 验签三态', () => {
+    it('命中已轮换的历史密钥 → 显示「历史密钥 vN」，不显示「验签失败」', async () => {
+      vi.mocked(getReport).mockResolvedValueOnce({
+        ...mockReport,
+        signatureValid: true,
+        signatureKeyId: 15,
+        signatureKeyVersion: 13,
+        signatureKeyStatus: 0, // revoked = 历史钥
+        signatureVerificationReason: 'MATCHED',
+      } as never)
+
+      const wrapper = mountDetail()
+      await flush()
+      const text = wrapper.text()
+
+      expect(text).toContain('历史密钥')
+      expect(text).toContain('v13')
+      expect(text).not.toContain('验签失败（防篡改异常）')
+      // 也不该退化成笼统的「防篡改有效」——那会把「旧钥验过」说成「当前钥验过」
+      expect(text).not.toContain('验签通过（防篡改有效）')
+
+      wrapper.unmount()
+    })
+
+    it('真篡改（有钥但都验不过）→ 仍然显示红色「验签失败（防篡改异常）」', async () => {
+      vi.mocked(getReport).mockResolvedValueOnce({
+        ...mockReport,
+        signatureValid: false,
+        signatureKeyId: null,
+        signatureKeyVersion: null,
+        signatureKeyStatus: null,
+        signatureVerificationReason: 'NO_KEY_MATCH_ALL',
+      } as never)
+
+      const wrapper = mountDetail()
+      await flush()
+      const text = wrapper.text()
+
+      expect(text).toContain('验签失败（防篡改异常）')
+      expect(text).not.toContain('历史密钥')
+      expect(text).not.toContain('无法验证')
+
+      wrapper.unmount()
+    })
+
+    it('密钥缺失（无法验证）→ 说「无法验证」，绝不说篡改', async () => {
+      vi.mocked(getReport).mockResolvedValueOnce({
+        ...mockReport,
+        signatureValid: false,
+        signatureKeyId: null,
+        signatureKeyVersion: null,
+        signatureKeyStatus: null,
+        signatureVerificationReason: 'NO_KEY_FOR_USER',
+      } as never)
+
+      const wrapper = mountDetail()
+      await flush()
+      const text = wrapper.text()
+
+      expect(text).toContain('无法验证')
+      expect(text).not.toContain('验签失败（防篡改异常）')
+      expect(text).not.toContain('历史密钥')
+
+      wrapper.unmount()
+    })
+  })
 })

@@ -33,7 +33,7 @@ import {
 import { getReport, exportReportExcel } from '../../api/carbon'
 import { getPresignedUrl } from '../../api/file'
 import type { CarbonReportResponse, ChainReportVersion } from '../../types'
-import { formatAttachmentSize, formatDateTime, formatNumber } from '../../utils/format'
+import { formatAttachmentSize, formatChainTime, formatDateTime, formatNumber } from '../../utils/format'
 import PageHeader, { type PageHeaderAction } from '../../components/pen/PageHeader.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import StatusTag from '../../components/StatusTag.vue'
@@ -68,6 +68,36 @@ const downloadingAttachment = ref('')
  */
 const methodUnlabeled = computed(() => isUnlabeledMethod(report.value?.calculationMethod))
 const legacyMethodRaw = computed(() => (report.value?.calculationMethod || '').trim())
+
+/**
+ * AC-1：这次验签命中的是不是「历史密钥」。
+ *
+ * 判据用后端验签结果里的 signatureKeyStatus（0=revoked / 2=expired），
+ * **不**读 carbon_report.signature_key_id 列——列可能是 NULL（未回填）或过时。
+ * 命中历史钥不等于异常：它证明的是「这份签名是轮换前那把钥产生的」，
+ * 而原来那句「验签通过（防篡改有效）」在这里既不完整也不准确。
+ */
+const historicalKeyVersion = computed<number | null>(() => {
+  const status = report.value?.signatureKeyStatus
+  const version = report.value?.signatureKeyVersion
+  if (status === 0 || status === 2) {
+    return typeof version === 'number' ? version : null
+  }
+  return null
+})
+
+/**
+ * AC-1：`signatureValid === false` 里「没法判」的那几种。
+ *
+ * 后端把密钥缺失/不可解码/校验异常也判 false（fail-closed，审核闸门依赖它），
+ * 但它们不是篡改证据。不分开就会出现「钥被删了 → 页面指控用户篡改」——
+ * 一句假陈述，和本方案要消灭的「列表与弹窗各说一套」是同一类问题。
+ */
+const signatureUnverifiable = computed(() => {
+  if (report.value?.signatureValid !== false) return false
+  return ['NO_KEY_FOR_USER', 'KEY_UNUSABLE', 'VERIFICATION_ERROR']
+    .includes(report.value?.signatureVerificationReason || '')
+})
 
 /** 解析国标参数输入 */
 interface NationalStandardInputs {
@@ -735,8 +765,16 @@ onUnmounted(() => clearAiContext())
       <!-- 分区 3：数字签名与防篡改 (Digital Signature) -->
       <DataPanel :title="t('carbonReportDetail.sectionSignature')">
         <template #actions>
-          <el-tag v-if="report.signatureValid === true" type="success">
+          <!-- AC-1：历史钥命中与「当前钥命中」是两种事实，不能说成同一句 -->
+          <el-tag v-if="report.signatureValid === true && historicalKeyVersion !== null" type="info">
+            {{ t('carbonReportDetail.sigHistoricalKeyValid', { v: historicalKeyVersion }) }}
+          </el-tag>
+          <el-tag v-else-if="report.signatureValid === true" type="success">
             {{ t('carbonReportDetail.sigValid') }}
+          </el-tag>
+          <!-- 「没法判」不能用红色「防篡改异常」——那是对用户的假指控 -->
+          <el-tag v-else-if="signatureUnverifiable" type="warning">
+            {{ t('carbonReportDetail.sigUnverifiableNoKey') }}
           </el-tag>
           <el-tag v-else-if="report.signatureValid === false" type="danger">
             {{ t('carbonReportDetail.sigInvalid') }}
@@ -756,12 +794,16 @@ onUnmounted(() => clearAiContext())
             <el-descriptions-item :label="t('carbonReportDetail.sigStatus')">
               {{
                 report.signatureValid === true
-                  ? t('carbonReportDetail.sigTamperProofPass')
-                  : report.signatureValid === false
-                    ? t('carbonReportDetail.sigInvalid')
-                    : report.signatureData
-                      ? t('carbonReportDetail.sigTamperProofAttention')
-                      : t('carbonReportDetail.sigNone')
+                  ? historicalKeyVersion !== null
+                    ? t('carbonReportDetail.sigHistoricalKeyValid', { v: historicalKeyVersion })
+                    : t('carbonReportDetail.sigTamperProofPass')
+                  : signatureUnverifiable
+                    ? t('carbonReportDetail.sigUnverifiableNoKey')
+                    : report.signatureValid === false
+                      ? t('carbonReportDetail.sigInvalid')
+                      : report.signatureData
+                        ? t('carbonReportDetail.sigTamperProofAttention')
+                        : t('carbonReportDetail.sigNone')
               }}
             </el-descriptions-item>
             <el-descriptions-item :label="t('carbonReportDetail.signedAt')" :span="2">
@@ -954,7 +996,7 @@ onUnmounted(() => clearAiContext())
                     </template>
                   </el-table-column>
                   <el-table-column :label="t('chainHistory.colTime')" min-width="170">
-                    <template #default="{ row }">{{ formatDateTime(row.version.createdAt) }}</template>
+                    <template #default="{ row }">{{ formatChainTime(row.version.createdAt) }}</template>
                   </el-table-column>
                   <el-table-column :label="t('chainHistory.colPeriod')" min-width="110">
                     <template #default="{ row }">{{ row.version.accountingPeriod || '—' }}</template>

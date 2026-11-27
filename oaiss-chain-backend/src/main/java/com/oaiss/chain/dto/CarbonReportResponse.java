@@ -42,8 +42,41 @@ public class CarbonReportResponse {
     private String signatureData;
     /**
      * 签名验证结果：true=有效, false=无效(可能被篡改), null=无签名或未验证
+     *
+     * <p><b>false 不必然等于「被篡改」：</b>密钥缺失（用户已无钥）与验签过程异常
+     * 同样落 false（fail-closed，审核闸门依赖它）。要区分两者，读
+     * {@link #signatureVerificationReason}，不要只看这个布尔。</p>
      */
     private Boolean signatureValid;
+
+    /**
+     * 本次验签命中的密钥行 ID（{@code rsa_key_pair.id}，AC-1）。
+     *
+     * <p><b>它来自验签结果，不是直接读列：</b>{@code carbon_report.signature_key_id}
+     * 是「签名归属」的持久记录兼快路径提示，可能为 NULL（未回填）或过时；
+     * 这个字段回答的是「这次验签实际是哪把钥验过的」。两者正常时一致，
+     * 不一致即说明列写错了——这正是要把它暴露出来的原因。</p>
+     *
+     * <p>只读字段：不参与请求反序列化，也不落库。</p>
+     */
+    private Long signatureKeyId;
+
+    /** 命中钥的版本（同一用户内唯一，用于「密钥 v13」这类人话文案）；未命中为 null。 */
+    private Integer signatureKeyVersion;
+
+    /** 命中钥的状态：0=revoked（历史钥）/1=active/2=expired；未命中为 null。 */
+    private Integer signatureKeyStatus;
+
+    /**
+     * 验签判定理由，取值见 {@code DigitalSignatureService.VerificationReason}：
+     * {@code MATCHED / NO_SIGNATURE / NO_KEY_FOR_USER / NO_KEY_MATCH_ALL / KEY_UNUSABLE / VERIFICATION_ERROR}。
+     *
+     * <p><b>为什么必须有它：</b>没有这一项，前端只能把 {@code signatureValid=false}
+     * 一律渲染成「验签失败（防篡改异常）」——当钥已被删除时那是对用户的假指控。
+     * 它是 UI 第三态的唯一依据。</p>
+     */
+    private String signatureVerificationReason;
+
     private String blockchainTxHash;
     private LocalDateTime onChainAt;
 

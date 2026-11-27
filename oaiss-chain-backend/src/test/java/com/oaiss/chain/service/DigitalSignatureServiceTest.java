@@ -195,7 +195,8 @@ class DigitalSignatureServiceTest {
     @DisplayName("验签失败-密钥不存在")
     void testVerifySignatureFailKeyNotFound() {
         // Given
-        when(rsaKeyPairRepository.findLatestByUserId(1L)).thenReturn(Optional.empty());
+        when(rsaKeyPairRepository.findAllByUserIdAndDeletedFalseOrderByKeyVersionAsc(1L))
+                .thenReturn(java.util.List.of());
 
         // When & Then
         assertThrows(BlockchainException.class, () ->
@@ -203,15 +204,24 @@ class DigitalSignatureServiceTest {
     }
 
     @Test
-    @DisplayName("验签失败-密钥已撤销")
-    void testVerifySignatureFailKeyRevoked() {
-        // Given
+    @DisplayName("验签成功-密钥已撤销（AC-1：revoked 钥的历史签名必须可证）")
+    void testVerifySignatureRevokedKeyStillVerifies() throws Exception {
+        // 旧语义是「最新钥 revoked 就抛 rsaKeyRevoked」，但最新钥实际永远是 active
+        // （generateKeyPair 先 revoke 旧的再写新的），那条分支从未在真实数据上触发过。
+        // AC-1 的口径是「按签名当时的公钥判定」：撤销一把钥不能否定它此前签过的数据，
+        // 否则每次轮换都会把历史报告打成篡改。篡改仍会被拒——见篡改用例与
+        // CarbonServiceReportSignatureTest#tamperedPayloadFailsUnderEveryKey。
+        java.security.KeyPair realKeyPair = com.oaiss.chain.util.RsaKeyUtil.generateKeyPair();
+        testKeyPair.setPublicKey(com.oaiss.chain.util.RsaKeyUtil.encodeKey(realKeyPair.getPublic()));
+        testKeyPair.setPrivateKey(com.oaiss.chain.util.RsaKeyUtil.encodeKey(realKeyPair.getPrivate()));
         testKeyPair.setKeyStatus(0); // Revoked
-        when(rsaKeyPairRepository.findLatestByUserId(1L)).thenReturn(Optional.of(testKeyPair));
+        String data = "test-data";
+        String signature = com.oaiss.chain.util.RsaKeyUtil.sign(data, realKeyPair.getPrivate());
+        when(rsaKeyPairRepository.findAllByUserIdAndDeletedFalseOrderByKeyVersionAsc(1L))
+                .thenReturn(java.util.List.of(testKeyPair));
 
-        // When & Then
-        assertThrows(BlockchainException.class, () ->
-            digitalSignatureService.verifySignature(1L, "test-data", "test-signature"));
+        assertTrue(digitalSignatureService.verifySignature(1L, data, signature),
+                "历史 revoked 钥签过的数据必须验得通过：撤销不是「让历史签名失效」的开关");
     }
 
     @Test
@@ -321,7 +331,8 @@ class DigitalSignatureServiceTest {
         testKeyPair.setPublicKey(publicKeyBase64);
         testKeyPair.setPrivateKey(privateKeyBase64);
         
-        when(rsaKeyPairRepository.findLatestByUserId(1L)).thenReturn(Optional.of(testKeyPair));
+        when(rsaKeyPairRepository.findAllByUserIdAndDeletedFalseOrderByKeyVersionAsc(1L))
+                .thenReturn(java.util.List.of(testKeyPair));
 
         // When
         boolean isValid = digitalSignatureService.verifySignature(1L, testData, signature);
@@ -344,7 +355,8 @@ class DigitalSignatureServiceTest {
         testKeyPair.setPublicKey(publicKeyBase64);
         testKeyPair.setPrivateKey(privateKeyBase64);
         
-        when(rsaKeyPairRepository.findLatestByUserId(1L)).thenReturn(Optional.of(testKeyPair));
+        when(rsaKeyPairRepository.findAllByUserIdAndDeletedFalseOrderByKeyVersionAsc(1L))
+                .thenReturn(java.util.List.of(testKeyPair));
 
         // When - Verify with tampered data
         boolean isValid = digitalSignatureService.verifySignature(1L, "tampered-data", signature);
@@ -369,7 +381,8 @@ class DigitalSignatureServiceTest {
         testKeyPair.setKeyStatus(2); // Expired status
         testKeyPair.setExpiresAt(LocalDateTime.now().minusDays(1));
         
-        when(rsaKeyPairRepository.findLatestByUserId(1L)).thenReturn(Optional.of(testKeyPair));
+        when(rsaKeyPairRepository.findAllByUserIdAndDeletedFalseOrderByKeyVersionAsc(1L))
+                .thenReturn(java.util.List.of(testKeyPair));
 
         // When
         boolean isValid = digitalSignatureService.verifySignature(1L, testData, signature);
@@ -675,7 +688,8 @@ class DigitalSignatureServiceTest {
         testKeyPair.setKeyStatus(2); // Expired status
         testKeyPair.setExpiresAt(LocalDateTime.now().minusDays(1));
 
-        when(rsaKeyPairRepository.findLatestByUserId(1L)).thenReturn(Optional.of(testKeyPair));
+        when(rsaKeyPairRepository.findAllByUserIdAndDeletedFalseOrderByKeyVersionAsc(1L))
+                .thenReturn(java.util.List.of(testKeyPair));
 
         // When - expired keys are allowed for verification (with warning)
         boolean isValid = digitalSignatureService.verifySignature(1L, testData, signature);
@@ -726,13 +740,20 @@ class DigitalSignatureServiceTest {
     }
 
     @Test
-    @DisplayName("verifySignature-密钥被撤销时抛出异常")
-    void testVerifySignatureRevokedKey() {
+    @DisplayName("verifySignature-只有一把 revoked 钥时仍可验签（全仓唯一全 revoked 用户形状）")
+    void testVerifySignatureOnlyRevokedKeyStillVerifies() throws Exception {
+        // 库里 user 7 就是这个形状：唯一一把钥 key_status=0。若保留「latest 是 revoked
+        // 就抛」的逻辑，该用户的历史签名会永远 5009/异常，UI 只能显示红字。
+        java.security.KeyPair realKeyPair = com.oaiss.chain.util.RsaKeyUtil.generateKeyPair();
+        testKeyPair.setPublicKey(com.oaiss.chain.util.RsaKeyUtil.encodeKey(realKeyPair.getPublic()));
+        testKeyPair.setPrivateKey(com.oaiss.chain.util.RsaKeyUtil.encodeKey(realKeyPair.getPrivate()));
         testKeyPair.setKeyStatus(0); // Revoked
-        when(rsaKeyPairRepository.findLatestByUserId(1L)).thenReturn(Optional.of(testKeyPair));
+        String data = "data";
+        String sig = com.oaiss.chain.util.RsaKeyUtil.sign(data, realKeyPair.getPrivate());
+        when(rsaKeyPairRepository.findAllByUserIdAndDeletedFalseOrderByKeyVersionAsc(1L))
+                .thenReturn(java.util.List.of(testKeyPair));
 
-        assertThrows(BlockchainException.class,
-                () -> digitalSignatureService.verifySignature(1L, "data", "sig"));
+        assertTrue(digitalSignatureService.verifySignature(1L, data, sig));
     }
 
     @Test
@@ -750,7 +771,8 @@ class DigitalSignatureServiceTest {
         testKeyPair.setKeyStatus(1); // Active status but expired by date
         testKeyPair.setExpiresAt(LocalDateTime.now().minusDays(1));
 
-        when(rsaKeyPairRepository.findLatestByUserId(1L)).thenReturn(Optional.of(testKeyPair));
+        when(rsaKeyPairRepository.findAllByUserIdAndDeletedFalseOrderByKeyVersionAsc(1L))
+                .thenReturn(java.util.List.of(testKeyPair));
 
         boolean isValid = digitalSignatureService.verifySignature(1L, testData, signature);
         assertTrue(isValid);
@@ -869,7 +891,8 @@ class DigitalSignatureServiceTest {
         testKeyPair.setKeyStatus(1); // Active
         testKeyPair.setExpiresAt(null); // null expiry
 
-        when(rsaKeyPairRepository.findLatestByUserId(1L)).thenReturn(Optional.of(testKeyPair));
+        when(rsaKeyPairRepository.findAllByUserIdAndDeletedFalseOrderByKeyVersionAsc(1L))
+                .thenReturn(java.util.List.of(testKeyPair));
 
         boolean isValid = digitalSignatureService.verifySignature(1L, testData, sig);
         assertTrue(isValid);

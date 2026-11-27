@@ -74,7 +74,7 @@ spring:
     baseline-version: 0
     locations: classpath:db/migration
     table: flyway_schema_history
-    # 基线重写后只有 V1、V2 两条迁移，不存在「低版本号后到」的场景。
+    # 基线重写后 V1–V4 都是「按版本号顺序一次性落地」的迁移，不存在「低版本号后到」的场景。
     # 保留 out-of-order=true 只会把「忘记升版本号」从硬失败降级为静默乱序执行，
     # 因此改为 false：版本乱序必须是启动失败，而不是悄悄跑过去。
     out-of-order: false
@@ -183,7 +183,7 @@ ml:
     url: ${ML_SERVICE_URL:http://localhost:8001}
     secret: ${ML_SERVICE_SECRET:oaiss-ml-shared-secret-key-2026}
     connect-timeout: 5s
-    read-timeout: 30s
+    read-timeout: 60s
 
 # Resilience4j Circuit Breaker for ML service
 resilience4j:
@@ -192,7 +192,7 @@ resilience4j:
       default:
         failure-rate-threshold: 50
         slow-call-rate-threshold: 80
-        slow-call-duration-threshold: 5s
+        slow-call-duration-threshold: 45s
         wait-duration-in-open-state: 30s
         sliding-window-type: COUNT_BASED
         sliding-window-size: 10
@@ -204,7 +204,7 @@ resilience4j:
   timelimiter:
     configs:
       default:
-        timeout-duration: 28s
+        timeout-duration: 60s
 
 # Hyperledger Fabric configuration
 fabric:

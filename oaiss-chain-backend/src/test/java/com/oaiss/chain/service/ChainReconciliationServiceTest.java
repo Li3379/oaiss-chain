@@ -166,6 +166,11 @@ class ChainReconciliationServiceTest {
     private String v2Snapshot(String txHash) {
         return "{\"reportId\":\"1\",\"reportNo\":\"CR-001\",\"enterpriseId\":\"1\",\"accountingPeriod\":\"2026-Q1\",\"totalEmission\":\"100.00\",\"scope1Emission\":\"80.00\",\"scope2Emission\":\"20.00\",\"scope3Emission\":\"0.00\",\"desulfEmission\":\"\",\"transmissionLossEmission\":\"\",\"sf6Emission\":\"\",\"signature\":\"sig-001\",\"schemaVersion\":\"v2\",\"txHash\":\"" + txHash + "\"}";
     }
+    /** 对账必须传「完整链上身份」：数据库 ID + reportNo（Phase 22 读回键）。 */
+    private static ReportLedgerRef ref(long reportId, String reportNo) {
+        return ReportLedgerRef.of(reportId, reportNo);
+    }
+
     @Test
     @DisplayName("第 1 行：已标记 HISTORICAL_MOCK → 不查链、txHashVerified=null")
     void reconcile_classifiesMarkedMockRecordsSeparately() {
@@ -180,14 +185,14 @@ class ChainReconciliationServiceTest {
         assertEquals("HISTORICAL_MOCK", result.getDetails().get(0).get("status"));
         assertEquals(null, result.getDetails().get(0).get("txHashVerified"), "欠账永不验证");
         // 已标记的记录无须再去查链——那正是标记的意义：省掉必然失败的往返
-        verify(blockchainService, never()).queryReportSnapshot(anyLong());
+        verify(blockchainService, never()).queryReportSnapshot(any());
     }
 
     @Test
     @DisplayName("第 2 行：链不可达 → UNVERIFIABLE，不得误判为缺失")
     void reconcile_marksUnverifiableWhenChainUnreachable() {
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L))
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001")))
                 .thenThrow(new RuntimeException("Fabric network timeout"));
 
         var result = chainReconciliationService.reconcile(1, 10);
@@ -200,7 +205,7 @@ class ChainReconciliationServiceTest {
     @DisplayName("第 2 行：快照缺 txHash 字段 → UNVERIFIABLE（不得填 false）")
     void reconcile_marksUnverifiableWhenTxHashFieldMissing() {
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L))
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001")))
                 .thenReturn("{\"reportId\":\"1\",\"totalEmission\":\"100.00\"}");
 
         var result = chainReconciliationService.reconcile(1, 10);
@@ -213,7 +218,7 @@ class ChainReconciliationServiceTest {
     @DisplayName("第 3 行：链上查无记录 → MISSING_ON_CHAIN，txHashVerified=false")
     void reconcile_marksMissingWhenChainHasNoRecord() {
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(null);
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(null);
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -226,7 +231,7 @@ class ChainReconciliationServiceTest {
     @DisplayName("第 4 行：v1 结构 → HISTORICAL_V1，仍做哈希验证、不做内容比对")
     void reconcile_classifiesV1AsHistoricalButStillVerifiesHash() {
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn("{\"reportId\":\"1\",\"totalEmission\":\"\",\"schemaVersion\":\"v1\",\"txHash\":\"tx-001\"}");
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn("{\"reportId\":\"1\",\"totalEmission\":\"\",\"schemaVersion\":\"v1\",\"txHash\":\"tx-001\"}");
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -240,7 +245,7 @@ class ChainReconciliationServiceTest {
     @DisplayName("第 4 行：v1 哈希不符仍归 HISTORICAL_V1，仅由 txHashVerified=false 暴露")
     void reconcile_v1HashMismatchStaysHistorical() {
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn("{\"reportId\":\"1\",\"totalEmission\":\"\",\"schemaVersion\":\"v1\",\"txHash\":\"tx-OTHER\"}");
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn("{\"reportId\":\"1\",\"totalEmission\":\"\",\"schemaVersion\":\"v1\",\"txHash\":\"tx-OTHER\"}");
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -251,7 +256,7 @@ class ChainReconciliationServiceTest {
     @DisplayName("第 5 行：v2 但 totalEmission 为空 → INSUFFICIENT_DATA（不得判 MATCHED）")
     void reconcile_v2EmptyTotalIsInsufficientNotMatched() {
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn("{\"reportId\":\"1\",\"totalEmission\":\"\",\"schemaVersion\":\"v2\",\"txHash\":\"tx-001\"}");
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn("{\"reportId\":\"1\",\"totalEmission\":\"\",\"schemaVersion\":\"v2\",\"txHash\":\"tx-001\"}");
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -263,7 +268,7 @@ class ChainReconciliationServiceTest {
     @DisplayName("第 6 行：可比对字段数 < 4 → INSUFFICIENT_DATA")
     void reconcile_tooFewComparableFieldsIsInsufficient() {
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn("{\"totalEmission\":\"100.00\",\"schemaVersion\":\"v2\",\"txHash\":\"tx-001\"}");
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn("{\"totalEmission\":\"100.00\",\"schemaVersion\":\"v2\",\"txHash\":\"tx-001\"}");
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -281,7 +286,7 @@ class ChainReconciliationServiceTest {
         onChainReport.setSignatureData("sig-001");
         stubAll(List.of(onChainReport));
         String snap = v2Snapshot("tx-001").replace("\"totalEmission\":\"100.00\"", "\"totalEmission\":\"150.00\"");
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(snap);
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(snap);
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -305,7 +310,7 @@ class ChainReconciliationServiceTest {
         // 目标必须从空串起替换：v2Snapshot 的过程排放已是 ""（未申报语义），
         // 再拿 "0" 去 replace 是 no-op，链侧会一直留空 → 两侧 null → 判一致 → 用例假红。
         String snap = v2Snapshot("tx-001").replace("\"desulfEmission\":\"\"", "\"desulfEmission\":\"99\"");
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(snap);
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(snap);
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -325,7 +330,7 @@ class ChainReconciliationServiceTest {
         stubAll(List.of(onChainReport));
         // v2Snapshot 无 data 字段 → 链侧为 null、库侧非空 → 仅一侧非空即差异
         String snap = v2Snapshot("tx-001");
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(snap);
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(snap);
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -340,7 +345,7 @@ class ChainReconciliationServiceTest {
     void reconcile_hashMismatchWithEqualContentIsMismatch() {
         alignAllFields();
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(v2Snapshot("tx-OTHER"));
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(v2Snapshot("tx-OTHER"));
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -357,7 +362,7 @@ class ChainReconciliationServiceTest {
     void reconcile_marksMatchedWhenEverythingAgrees() {
         alignAllFields();
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(v2Snapshot("tx-001"));
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(v2Snapshot("tx-001"));
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -403,7 +408,7 @@ class ChainReconciliationServiceTest {
         alignAllFields(); // 不设 emissionData：两数报告的过程排放键本就不存在
         stubAll(List.of(onChainReport));
         // v2Snapshot 的过程排放三项已是空串（= 未申报），库侧亦为 null
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(v2Snapshot("tx-001"));
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(v2Snapshot("tx-001"));
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -437,8 +442,8 @@ class ChainReconciliationServiceTest {
         missing.setId(4L);
 
         stubAll(List.of(onChainReport, mock, missing));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(null);
-        when(blockchainService.queryReportSnapshot(4L)).thenReturn(null);
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(null);
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(4L, "CR-X"))).thenReturn(null);
 
         var r = chainReconciliationService.reconcile(1, 10);
 
@@ -455,7 +460,7 @@ class ChainReconciliationServiceTest {
     @DisplayName("分页：明细按 offset 切片，但计数始终是全局")
     void reconcile_paginatesDetailsButKeepsGlobalCounts() {
         stubAll(List.of(onChainReport, dbOnlyReport));
-        when(blockchainService.queryReportSnapshot(anyLong())).thenReturn(null);
+        when(blockchainService.queryReportSnapshot(any())).thenReturn(null);
 
         var r = chainReconciliationService.reconcile(2, 1);
 
@@ -469,7 +474,7 @@ class ChainReconciliationServiceTest {
     @DisplayName("Mock 环境：链上恒 null 时不把全部报告误判为不一致")
     void reconcile_treatsMockNullAsMissingNotMismatch() {
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(anyLong())).thenReturn(null);
+        when(blockchainService.queryReportSnapshot(any())).thenReturn(null);
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -570,7 +575,7 @@ class ChainReconciliationServiceTest {
                 .replace("\"transmissionLossEmission\":\"\"", "\"transmissionLossEmission\":\"0\"")
                 .replace("\"sf6Emission\":\"\"", "\"sf6Emission\":\"0\"");
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(legacySnapshot);
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(legacySnapshot);
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -600,7 +605,7 @@ class ChainReconciliationServiceTest {
         String tampered = v2Snapshot("tx-001")
                 .replace("\"desulfEmission\":\"\"", "\"desulfEmission\":\"99\"");
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(tampered);
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(tampered);
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -630,7 +635,7 @@ class ChainReconciliationServiceTest {
         // 链侧是未申报（""）
         String snap = v2Snapshot("tx-001");
         stubAll(List.of(onChainReport));
-        when(blockchainService.queryReportSnapshot(1L)).thenReturn(snap);
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(snap);
 
         var result = chainReconciliationService.reconcile(1, 10);
 
@@ -640,5 +645,35 @@ class ChainReconciliationServiceTest {
         var fields = (List<String>) result.getDetails().get(0).get("mismatchFields");
         assertTrue(fields != null && fields.contains("desulfEmission"),
                 "脱硫口径不一致必须上榜，实际: " + fields);
+    }
+
+    // ==================== Phase 22 读回键：对账必须传完整身份 ====================
+    //
+    // 棘轮记录（2026-11-27）：
+    //   改前：`queryReportSnapshot(report.getId())`——只查数字键。写侧按 reportNo 写链后，
+    //        新建/重提报告在数字键下没有版本，对账一律报 MISSING_ON_CHAIN（假警报），
+    //        而链上其实有该报告的最新快照。
+    //   新判据：入参 `ReportLedgerRef.of(report.getId(), report.getReportNo())`。
+    //   变红方式：退回 `queryReportSnapshot(report.getId())` 编译红；传 null reportNo
+    //        桩不匹配 → 快照为 null → 断言 MATCHED 红（且现实里会变成 MISSING）。
+
+    @Test
+    @DisplayName("对账传 (id, reportNo)：身份不全就会把「链上有」误判成 MISSING")
+    void reconcile_passesFullLedgerIdentity() {
+        alignAllFields();
+        stubAll(List.of(onChainReport));
+        when(blockchainService.queryReportSnapshot(ref(1L, "CR-001"))).thenReturn(v2Snapshot("tx-001"));
+
+        var result = chainReconciliationService.reconcile(1, 10);
+
+        assertEquals(1, result.getMatched(), "内容逐项一致必须判 MATCHED，实际: " + result.getDetails());
+        assertEquals(Boolean.TRUE, result.getDetails().get(0).get("txHashVerified"));
+
+        org.mockito.ArgumentCaptor<ReportLedgerRef> captor =
+                org.mockito.ArgumentCaptor.forClass(ReportLedgerRef.class);
+        verify(blockchainService).queryReportSnapshot(captor.capture());
+        assertEquals(Long.valueOf(1L), captor.getValue().reportId());
+        assertEquals("CR-001", captor.getValue().reportNo(),
+                "reportNo 必须随请求传下去；漏掉它适配器无法归属链上版本，对账会假报缺失");
     }
 }

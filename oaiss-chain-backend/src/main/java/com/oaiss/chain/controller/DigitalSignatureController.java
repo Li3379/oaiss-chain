@@ -105,7 +105,7 @@ public class DigitalSignatureController {
             description = "未登录"
         ),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "5002",
+            responseCode = "5009",
             description = "密钥对不存在"
         )
     })
@@ -174,7 +174,7 @@ public class DigitalSignatureController {
             description = "未登录"
         ),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "5002",
+            responseCode = "5009",
             description = "密钥对不存在"
         ),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -199,6 +199,9 @@ public class DigitalSignatureController {
     }
 
     /**
+     * <p>错误码说明：密钥不存在是 {@code ErrorCode.RSA_KEY_PAIR_NOT_FOUND = 5009}
+     * （constant/ErrorCode.java:249）。本类 Swagger 注释此前三处误写 5002，而 5002 是
+     * {@code TX_COMMIT_FAILED}；实现行为从未变过，变的只是文档。
      * 【业务功能】：使用申报企业公钥校验碳报告签名真实性（防篡改检测）
      * 【对应前端页面】：views/auditor/AuditList.vue (/auditor/audit/list)
      * 【对应前端API】：api/signature.ts -> verifySignature()
@@ -227,7 +230,7 @@ public class DigitalSignatureController {
             description = "未登录"
         ),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(
-            responseCode = "5002",
+            responseCode = "5009",
             description = "签名者密钥对不存在"
         ),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(

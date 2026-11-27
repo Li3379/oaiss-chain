@@ -16,7 +16,14 @@ import lombok.Data;
 @Builder
 public class CarbonReportSnapshot {
 
-    /** 报告 ID（链上主键） */
+    /**
+     * 数据库报告 ID；仅用于 reportNo 缺失时的链上键回退。
+     *
+     * <p>注意同名的**链上**字段：链码把 {state key} 原样写进 {@code reportId}
+     * （{@code chaincode.go#CreateCarbonReportV2}），所以链上 {@code reportId} 是
+     * 字符串键（可能是 reportNo，也可能是数字 ID），且与被查键恒等——
+     * 不能拿它做身份校验，也不能当作「这就是数据库主键」。</p>
+     */
     private Long reportId;
 
     /** 所属企业 ID —— v1 缺失的关键字段 */

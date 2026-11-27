@@ -62,6 +62,21 @@ export interface CarbonReportResponse {
   signatureData: string
   /** 签名验证结果：true=有效 false=无效(可能被篡改) null=无签名或未验证 */
   signatureValid?: boolean | null
+  /**
+   * AC-1：本次验签实际命中的密钥（只读，来自验签结果而非列值）。
+   * 有它才能在「密钥已轮换」时说清是 v 几验过的，而不是笼统一句「防篡改有效」。
+   */
+  signatureKeyId?: number | null
+  /** 命中钥的版本（同一用户内唯一）；未命中为 null */
+  signatureKeyVersion?: number | null
+  /** 命中钥状态：0=revoked（历史钥）/1=active/2=expired；未命中为 null */
+  signatureKeyStatus?: number | null
+  /**
+   * AC-1：验签判定理由。`signatureValid=false` 只有 NO_KEY_MATCH_ALL 才等于
+   * 「有钥但都验不过」（篡改证据）；NO_KEY_FOR_USER / KEY_UNUSABLE /
+   * VERIFICATION_ERROR 是「没法判」，UI 不得渲染成「防篡改异常」。
+   */
+  signatureVerificationReason?: string | null
   blockchainTxHash: string
   onChainAt: string
   /** 链上存证标记：HISTORICAL_MOCK 表示该哈希仅存于本地库，链上并不存在 */

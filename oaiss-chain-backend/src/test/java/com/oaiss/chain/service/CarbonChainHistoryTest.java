@@ -30,10 +30,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -52,6 +52,9 @@ class CarbonChainHistoryTest {
 
     private static final Long REPORT_ID = 11L;
     private static final Long ENTERPRISE_ID = 5L;
+    /** 与下方 report 夹具的 reportNo 逐字一致——服务层必须把 id 与它一起传给端口。 */
+    private static final String REPORT_NO = "CR20260101001";
+    private static final ReportLedgerRef REF = ReportLedgerRef.of(REPORT_ID, REPORT_NO);
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -102,7 +105,7 @@ class CarbonChainHistoryTest {
         reviewerUser.setRoles(List.of("REVIEWER"));
 
         report = CarbonReport.builder()
-                .reportNo("CR20260101001")
+                .reportNo(REPORT_NO)
                 .enterpriseId(ENTERPRISE_ID)
                 .submitterId(1L)
                 .accountingPeriod("2026-Q1")
@@ -137,7 +140,7 @@ class CarbonChainHistoryTest {
     @Test
     @DisplayName("有 3 个版本 → 反转成「最新在前」返回（第 0 条是 2026-09）")
     void chainHistory_isReturnedNewestFirst() {
-        when(blockchainService.queryReportHistory(REPORT_ID)).thenReturn(ledgerOrderedVersions());
+        when(blockchainService.queryReportHistory(REF)).thenReturn(ledgerOrderedVersions());
 
         List<ChainReportVersionDto> versions = carbonService.getReportChainHistory(reviewerUser, REPORT_ID);
 
@@ -152,7 +155,7 @@ class CarbonChainHistoryTest {
     @Test
     @DisplayName("端口返回空列表 → 返回空列表（不是 null、不是异常）")
     void chainHistory_emptyStaysEmpty() {
-        when(blockchainService.queryReportHistory(REPORT_ID)).thenReturn(List.of());
+        when(blockchainService.queryReportHistory(REF)).thenReturn(List.of());
 
         List<ChainReportVersionDto> versions = carbonService.getReportChainHistory(reviewerUser, REPORT_ID);
 
@@ -161,9 +164,24 @@ class CarbonChainHistoryTest {
     }
 
     @Test
+    @DisplayName("端口返回 null（违反契约）→ 抛异常，不归一成空列表「链上确实没有」")
+    void chainHistory_nullFromPortFailsClosed() {
+        // 端口契约（BlockchainServicePort#queryReportHistory 第 3 条）：null 只表示调用失败，
+        // 失败必须以异常表达。门面若把 null 归一成 List.of()，前端就会把一次故障
+        // 渲染成中性的「链上暂无版本记录」——这正是 T-22-16 要消除的混同。
+        // 这条守卫是「退回归一写法」时会变红的那一条。
+        when(blockchainService.queryReportHistory(REF)).thenReturn(null);
+
+        BlockchainException ex = assertThrows(BlockchainException.class,
+                () -> carbonService.getReportChainHistory(reviewerUser, REPORT_ID),
+                "null 必须冒泡成异常；写成空列表等于把「读不到」说成「没有」");
+        assertTrue(ex.getMessage().contains("null"), "异常信息应点明端口返回了 null：" + ex.getMessage());
+    }
+
+    @Test
     @DisplayName("includeChainHistory=true 且端口抛 BlockchainException → 详情仍返回，chainVersions 为 null")
     void detailSurvivesChainOutageWithNullChainVersions() {
-        when(blockchainService.queryReportHistory(REPORT_ID))
+        when(blockchainService.queryReportHistory(REF))
                 .thenThrow(BlockchainException.chaincodeInvokeFailed("QueryReportHistory", "peer down"));
 
         CarbonReportResponse response = carbonService.getReport(reviewerUser, REPORT_ID, true);
@@ -179,7 +197,7 @@ class CarbonChainHistoryTest {
     @Test
     @DisplayName("includeChainHistory=true 且端口正常 → chainVersions 填充且最新在前")
     void detailFillsChainVersionsWhenRequested() {
-        when(blockchainService.queryReportHistory(REPORT_ID)).thenReturn(ledgerOrderedVersions());
+        when(blockchainService.queryReportHistory(REF)).thenReturn(ledgerOrderedVersions());
 
         CarbonReportResponse response = carbonService.getReport(reviewerUser, REPORT_ID, true);
 
@@ -198,7 +216,7 @@ class CarbonChainHistoryTest {
         assertNotNull(viaExplicitFalse);
         assertNull(viaOverload.getChainVersions());
         assertNull(viaExplicitFalse.getChainVersions());
-        verify(blockchainService, never()).queryReportHistory(anyLong());
+        verify(blockchainService, never()).queryReportHistory(any());
     }
 
     @Test
@@ -227,7 +245,7 @@ class CarbonChainHistoryTest {
         assertThrows(AuthorizationException.class,
                 () -> carbonService.getReportChainHistory(enterpriseUser, REPORT_ID));
 
-        verify(blockchainService, never()).queryReportHistory(anyLong());
+        verify(blockchainService, never()).queryReportHistory(any());
     }
 
     @Test
@@ -240,10 +258,10 @@ class CarbonChainHistoryTest {
                 .build();
         ownEnterprise.setId(ENTERPRISE_ID);
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(ownEnterprise));
-        when(blockchainService.queryReportHistory(REPORT_ID)).thenReturn(List.of());
+        when(blockchainService.queryReportHistory(REF)).thenReturn(List.of());
 
         assertNotNull(carbonService.getReportChainHistory(enterpriseUser, REPORT_ID));
-        verify(blockchainService).queryReportHistory(eq(REPORT_ID));
+        verify(blockchainService).queryReportHistory(eq(REF));
     }
 
     @Test
@@ -253,6 +271,89 @@ class CarbonChainHistoryTest {
 
         assertThrows(RuntimeException.class,
                 () -> carbonService.getReportChainHistory(reviewerUser, 999L));
-        verify(blockchainService, never()).queryReportHistory(anyLong());
+        verify(blockchainService, never()).queryReportHistory(any());
+    }
+
+    // ==================== Phase 22 读回键：服务层必须交出完整身份 ====================
+    //
+    // 棘轮记录（2026-11-27）：
+    //   改前：`queryReportHistory(reportId)`——服务层只传数据库 ID，适配器只能查数字键。
+    //        写侧已按 reportNo 写链，于是「链上确实有版本」被读成空/旧版，
+    //        而详情页显示得像是「暂无版本」。
+    //   新判据：入参必须是 `ReportLedgerRef.of(reportId, report.getReportNo())` 这一对。
+    //   变红方式：退回只传 id（编译红）、传 `of(id, null)`（此处 reportNo 断言红 /
+    //        桩不匹配导致返回空）、或忘了解析实体上的 reportNo。
+
+    @Test
+    @DisplayName("端口入参是 (id, reportNo) 这一对，不是裸 ID")
+    void servicePassesFullLedgerIdentityToPort() {
+        when(blockchainService.queryReportHistory(REF)).thenReturn(List.of());
+
+        carbonService.getReportChainHistory(reviewerUser, REPORT_ID);
+
+        org.mockito.ArgumentCaptor<ReportLedgerRef> captor =
+                org.mockito.ArgumentCaptor.forClass(ReportLedgerRef.class);
+        verify(blockchainService).queryReportHistory(captor.capture());
+        assertEquals(REPORT_ID, captor.getValue().reportId());
+        assertEquals(REPORT_NO, captor.getValue().reportNo(),
+                "reportNo 必须来自库内实体；传 null 时适配器无法把任何链上版本归属给这份报告");
+    }
+
+    @Test
+    @DisplayName("详情 includeChainHistory=true 传同一份身份，且不再二次查库")
+    void detailPathUsesSameIdentityWithoutSecondRepositoryLookup() {
+        when(blockchainService.queryReportHistory(REF)).thenReturn(ledgerOrderedVersions());
+
+        CarbonReportResponse response = carbonService.getReport(reviewerUser, REPORT_ID, true);
+
+        assertNotNull(response.getChainVersions());
+        verify(blockchainService, times(1)).queryReportHistory(eq(REF));
+        // 改前详情路径调 getReportChainHistory，等于同一请求查库两次、校验两次。
+        verify(carbonReportRepository, times(1)).findByIdAndDeletedFalse(REPORT_ID);
+    }
+
+    // ==================== 穿透端点服务半边：GET /blockchain/report/{id} ====================
+
+    @Test
+    @DisplayName("穿透端点：库内有报告 → 用库内 reportNo 查链，返回快照")
+    void snapshotEndpointResolvesReportNoFromDatabase() {
+        when(blockchainService.queryReportSnapshot(REF)).thenReturn("{\"reportNo\":\"CR20260101001\"}");
+
+        String snapshot = carbonService.getReportChainSnapshot(reviewerUser, REPORT_ID);
+
+        assertEquals("{\"reportNo\":\"CR20260101001\"}", snapshot);
+        verify(blockchainService).queryReportSnapshot(eq(REF));
+    }
+
+    @Test
+    @DisplayName("穿透端点：库内无此报告 → REPORT_NOT_FOUND，不再伪装成「链上查无」")
+    void snapshotEndpointThrowsWhenReportMissing() {
+        // 判据 4(b)：链上身份是 (id, reportNo)，库里没有这个 ID 就没有任何可归属的期望值。
+        // 此前这里返回 data:null，与「库内有报告但链上无版本」在最外层完全同形——
+        // 监管分不清「这份报告从没上链」和「这个 ID 根本不存在」。
+        when(carbonReportRepository.findByIdAndDeletedFalse(999L)).thenReturn(Optional.empty());
+
+        assertThrows(com.oaiss.chain.exception.CarbonException.class,
+                () -> carbonService.getReportChainSnapshot(reviewerUser, 999L),
+                "库内无此报告必须给业务错误码，不能返回 null");
+        // 既然答案已经确定，就不该再去问链（省一次 RPC，也避免把「对象不存在」说成「链上查无」）
+        verify(blockchainService, never()).queryReportSnapshot(any());
+    }
+
+    @Test
+    @DisplayName("穿透端点：企业用户读他人报告快照 → 权限异常，且不访问链码")
+    void snapshotEndpointRejectsCrossEnterpriseRead() {
+        Enterprise otherEnterprise = Enterprise.builder()
+                .userId(99L)
+                .enterpriseName("Other Corp")
+                .creditCode("123456789012345678")
+                .build();
+        otherEnterprise.setId(99L);
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(otherEnterprise));
+
+        assertThrows(AuthorizationException.class,
+                () -> carbonService.getReportChainSnapshot(enterpriseUser, REPORT_ID));
+
+        verify(blockchainService, never()).queryReportSnapshot(any());
     }
 }

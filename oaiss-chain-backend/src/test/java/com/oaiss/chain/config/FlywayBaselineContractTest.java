@@ -22,7 +22,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>它固化的六件事（每一条都对应一个曾经真实发生或极易发生的静默失败）：
  * <ol>
- *   <li>{@code db/migration} 下恰好只剩 V1、V2 与 V3 —— 否则旧迁移会被继续执行；</li>
+ *   <li>{@code db/migration} 下恰好只剩 V1、V2、V3 与 V4（{@code signature_key_id}，
+ *       AC-1）—— 否则旧迁移会被继续执行；多一个少一个都说明有人改了执行面；</li>
  *   <li>归档目录是 {@code db/migration} 的<strong>兄弟</strong>目录而非子目录 ——
  *       实测子目录会被 Flyway 递归扫描并执行（resolved=28, executed=28）；</li>
  *   <li>归档集合包含最后两个文件（V29_1、V30）—— 防止「搬漏最后两个」；</li>
@@ -44,15 +45,16 @@ class FlywayBaselineContractTest {
     private static final String BASELINE_V1 = "V1__init_schema.sql";
     private static final String BASELINE_V2 = "V2__seed_data.sql";
     private static final String BASELINE_V3 = "V3__report_review_history.sql";
+    private static final String BASELINE_V4 = "V4__add_signature_key_id.sql";
 
     @Test
-    void migrationDirectoryContainsOnlyTheThreeBaselineScripts() throws IOException {
+    void migrationDirectoryContainsOnlyTheFourBaselineScripts() throws IOException {
         Set<String> sqlFiles = sqlFileNames(MIGRATION_DIR);
 
         assertThat(sqlFiles)
-                .as("db/migration 下必须恰好是 V1 基线 + V2 种子 + V3 审核事件表；"
-                        + "任何其他迁移都会被 Flyway 执行")
-                .containsExactlyInAnyOrder(BASELINE_V1, BASELINE_V2, BASELINE_V3);
+                .as("db/migration 下必须恰好是 V1 基线 + V2 种子 + V3 审核事件表 + "
+                        + "V4 签名密钥归属列；任何其他迁移都会被 Flyway 执行")
+                .containsExactlyInAnyOrder(BASELINE_V1, BASELINE_V2, BASELINE_V3, BASELINE_V4);
     }
 
     @Test
@@ -65,6 +67,12 @@ class FlywayBaselineContractTest {
         assertThat(archived)
                 .as("27 条历史迁移必须原样留档（V4..V21、V23..V30、V29_1）")
                 .hasSize(27);
+        // 归档里有一个 V4__enterprise_admission.sql，与 db/migration 的
+        // V4__add_signature_key_id.sql 版本号相同、文件名不同。两者能共存的前提
+        // 是 locations 只指向 db/migration——本测试下一条断言就是这个前提。
+        assertThat(archived)
+                .as("归档必须仍含历史 V4：它证明「两个 V4 靠目录隔离」是真的，而不是已被人挪走")
+                .contains("V4__enterprise_admission.sql");
 
         // 关键断言：归档目录绝不能是 db/migration 的子路径。
         // Flyway 会递归扫描 locations，子目录里的文件照样被执行。

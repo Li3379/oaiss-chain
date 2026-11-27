@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   buildEmissionData,
   buildTwoNumberEmissionData,
+  parseTwoNumberEmissionData,
   FACTOR_SCALE,
   BURN_COEFFICIENT,
   FUEL_PREFIXES,
@@ -381,5 +382,48 @@ describe('reportPayload.buildTwoNumberEmissionData（两数收敛载荷，与 bu
     const root = parse(buildEmissionData(referenceInputs))
     expect(Array.isArray(root.scope1)).toBe(true)
     expect(root.nationalStandardInputs!.templateType).toBe('POWGEN_25')
+  })
+})
+
+describe('reportPayload.parseTwoNumberEmissionData（两数载荷反解，构造器的对偶）', () => {
+  it('构造器产出的载荷能被反解回原样两数（往返一致）', () => {
+    const built = buildTwoNumberEmissionData({ fossilEmission: 1200, purchasedElectricity: 5000 })
+    const parsed = parseTwoNumberEmissionData(built)
+
+    expect(parsed).not.toBeNull()
+    expect(parsed!.fossilEmission).toBe(1200)
+    expect(parsed!.purchasedElectricity).toBe(5000)
+  })
+
+  it('只有直接排放、无购电量时，电量反解为 null 而不是 0', () => {
+    const built = buildTwoNumberEmissionData({ fossilEmission: 2000 })
+    const parsed = parseTwoNumberEmissionData(built)
+
+    expect(parsed!.fossilEmission).toBe(2000)
+    // 0 会被当作「本期购电量为零」提交出去；null 才是「没填」
+    expect(parsed!.purchasedElectricity).toBeNull()
+  })
+
+  it('25 参历史载荷（scope1 是数组）不反解，返回 null 由调用方保留原文', () => {
+    // 这类报告的两个数无从对应，猜一个值填进表单比留空更危险
+    expect(parseTwoNumberEmissionData('{"scope1":[{"activity_data":10,"emission_factor":2}]}')).toBeNull()
+  })
+
+  it('空值、非法 JSON、非对象、scope1 缺失都安全返回 null', () => {
+    expect(parseTwoNumberEmissionData('')).toBeNull()
+    expect(parseTwoNumberEmissionData(null)).toBeNull()
+    expect(parseTwoNumberEmissionData(undefined)).toBeNull()
+    expect(parseTwoNumberEmissionData('not json')).toBeNull()
+    expect(parseTwoNumberEmissionData('[]')).toBeNull()
+    expect(parseTwoNumberEmissionData('"str"')).toBeNull()
+    expect(parseTwoNumberEmissionData('{"scope2":[]}')).toBeNull()
+  })
+
+  it('购电量字段非数值时不编造数字', () => {
+    const parsed = parseTwoNumberEmissionData(
+      '{"scope1":1200,"nationalStandardInputs":{"purchasedElectricity":"abc"}}',
+    )
+    expect(parsed!.fossilEmission).toBe(1200)
+    expect(parsed!.purchasedElectricity).toBeNull()
   })
 })

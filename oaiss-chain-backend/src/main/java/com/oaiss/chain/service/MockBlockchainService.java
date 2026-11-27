@@ -168,15 +168,20 @@ public class MockBlockchainService implements BlockchainServicePort {
     }
 
     /**
-     * 按报告 ID 读回链上 v2 快照。
+     * 按报告身份读回链上 v2 快照。
      *
      * <p>Mock 模式没有账本，提交只返回一个哈希、不落任何存储，因此这里恒返回
      * {@code null}（语义 = 链上查无此记录）。刻意不在 Mock 里伪造一份快照：
      * 否则开发环境会看到「对账一致」的假象，而真实 Fabric 上未必一致。</p>
+     *
+     * <p>签名里带 {@link ReportLedgerRef} 而不是单个 ID，是为了让 Mock 与 Fabric 实现
+     * 共享同一份端口契约（候选键 + 身份归属由适配器负责）；Mock 没有账本，因此
+     * 不需要用到 reportNo 去解析键——只把身份打进日志便于排查。</p>
      */
     @Override
-    public String queryReportSnapshot(Long reportId) {
-        log.info("[MOCK] Query report snapshot: reportId={} (mock keeps no ledger)", reportId);
+    public String queryReportSnapshot(ReportLedgerRef ref) {
+        log.info("[MOCK] Query report snapshot: reportId={}, reportNo={} (mock keeps no ledger)",
+                ref.reportId(), ref.reportNo());
         return null;
     }
 
@@ -191,8 +196,9 @@ public class MockBlockchainService implements BlockchainServicePort {
      * 「调用失败」（T-22-16 的四态分离）。</p>
      */
     @Override
-    public List<ChainReportVersionDto> queryReportHistory(Long reportId) {
-        log.info("[MOCK] Query report history: reportId={} (mock keeps no ledger, hence no version)", reportId);
+    public List<ChainReportVersionDto> queryReportHistory(ReportLedgerRef ref) {
+        log.info("[MOCK] Query report history: reportId={}, reportNo={} (mock keeps no ledger, hence no version)",
+                ref.reportId(), ref.reportNo());
         return List.of();
     }
 

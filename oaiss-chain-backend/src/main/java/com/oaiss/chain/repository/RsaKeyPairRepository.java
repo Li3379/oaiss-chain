@@ -49,6 +49,27 @@ public interface RsaKeyPairRepository extends JpaRepository<RsaKeyPair, Long> {
     Optional<RsaKeyPair> findLatestByUserId(@Param("userId") Long userId);
 
     /**
+     * 按版本升序取出该用户<b>全部未软删</b>的公钥——验签信任链的遍历入口。
+     *
+     * <p><b>为什么不是「最新一把」：</b>每次 {@code generateKeyPair} 都会先把旧钥
+     * {@code key_status=0}（revoked），但历史签名依然是由旧钥产生的。只查最新钥
+     * 会把「用已轮换钥签过的报告」判成篡改；用历史公钥验过则是密码学证明，
+     * 不是放宽判据（篡改在任何一把钥下都不过）。</p>
+     *
+     * <p><b>为什么方法名带 {@code DeletedFalse}：</b>Spring Data 的派生查询按名字生成
+     * 条件，少写这一段就会把软删钥也读回来——而快路径 {@code findById} 会显式判
+     * {@code deleted=false}。两条路径口径不一致，会让回填脚本的
+     * {@code --verify-mode=both} 自证检查在软删钥上自相矛盾。</p>
+     *
+     * <p><b>为什么升序：</b>命中判定与顺序无关（RSA 要么过要么不过），升序只是让
+     * 回填与诊断日志里「v1 → v14」的读数稳定可读。</p>
+     *
+     * @param userId 用户ID
+     * @return 该用户未软删的密钥对，按 keyVersion 升序；无钥时为空列表
+     */
+    List<RsaKeyPair> findAllByUserIdAndDeletedFalseOrderByKeyVersionAsc(Long userId);
+
+    /**
      * 检查用户是否已有有效密钥对
      * Check if user has active key pair
      * 

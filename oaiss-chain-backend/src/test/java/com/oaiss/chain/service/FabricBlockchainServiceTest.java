@@ -19,6 +19,7 @@ import org.hyperledger.fabric.protos.common.Envelope;
 import org.hyperledger.fabric.protos.common.Header;
 import org.hyperledger.fabric.protos.common.Payload;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -113,7 +114,48 @@ class FabricBlockchainServiceTest {
     }
 
     @Test
-    void commitTradeToChain_shouldSubmitTransactionAndReturnTxHash() throws Exception {
+    @DisplayName("报告链上键必须用 reportNo，不用自增主键（BUG-QA-09 报告侧回归）")
+    void commitReportSnapshot_usesReportNoAsLedgerKey() throws Exception {
+        // 报告侧是覆盖写，key 复用**不会报错**，只会静默把 A 报告的存证覆盖成 B 报告的，
+        // 比交易侧更隐蔽。
+        // 实测事实修正（2026-11-27 全账本扫描）：裸 key "5" 里是**同一 reportNo** 的旧版
+        // （total 5030 / ef682b4e），reportNo 键下才是最新版（5430 / f25fa30b）——
+        // 它是版本，不是别人的数据。真正「同号键装着别的报告」的是 key "1" 与 key "3"。
+        com.oaiss.chain.dto.CarbonReportSnapshot snap =
+                com.oaiss.chain.dto.CarbonReportSnapshot.builder()
+                        .reportId(5L)
+                        .reportNo("report_1795271020333_9e4614ea")
+                        .enterpriseId(1L)
+                        .accountingPeriod("2026-Q3")
+                        .totalEmission("100")
+                        .scope1Emission("30")
+                        .scope2Emission("60")
+                        .scope3Emission("10")
+                        .desulfEmission("")
+                        .transmissionLossEmission("")
+                        .sf6Emission("")
+                        .signature("sig")
+                        .data("{}")
+                        .build();
+
+        when(carbonContract.submitTransaction(
+                eq("CreateCarbonReportV2"), eq("report_1795271020333_9e4614ea"), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn("{\"txHash\":\"hash5\"}".getBytes(StandardCharsets.UTF_8));
+
+        service.commitReportSnapshot(snap);
+
+        // 第一个参数是链上 key，必须是 reportNo；不能是 "5"
+        org.mockito.ArgumentCaptor<String> key =
+                org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(carbonContract).submitTransaction(eq("CreateCarbonReportV2"), key.capture(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        assertEquals("report_1795271020333_9e4614ea", key.getValue());
+    }
+
+    @Test
+    @DisplayName("trade payload 不是 JSON 时退回自增主键做链上键（解析失败不阻断上链）")
+    void commitTradeToChain_fallsBackToIdWhenPayloadNotJson() throws Exception {
         String jsonResponse = "{\"txHash\":\"trade456\",\"status\":\"OK\"}";
         when(carbonContract.submitTransaction(eq("CreateTradeRecord"), eq("2"), eq("tradeData")))
                 .thenReturn(jsonResponse.getBytes(StandardCharsets.UTF_8));
@@ -122,6 +164,40 @@ class FabricBlockchainServiceTest {
 
         assertEquals("trade456", result);
         verify(carbonContract).submitTransaction("CreateTradeRecord", "2", "tradeData");
+    }
+
+    @Test
+    @DisplayName("链上键必须用业务唯一号 tradeNo，而不是自增主键（BUG-QA-09 回归）")
+    void commitTradeToChain_usesTradeNoAsLedgerKey() throws Exception {
+        // 历史事故：自增主键复用后，新交易撞上旧交易的 state key，被链码
+        // `already exists` 永久拒绝；而按 tradeId 去链上核验会读回另一笔交易。
+        // 因此链上键必须取 payload 里的 tradeNo（时间戳+随机后缀，天然唯一）。
+        String payload = "{\"tradeNo\":\"trade_1795321043430_f6401bcd\","
+                + "\"tradeType\":\"AUCTION\",\"quantity\":4.0000}";
+        String jsonResponse = "{\"txHash\":\"abc789\",\"status\":\"OK\"}";
+        when(carbonContract.submitTransaction(
+                eq("CreateTradeRecord"), eq("trade_1795321043430_f6401bcd"), eq(payload)))
+                .thenReturn(jsonResponse.getBytes(StandardCharsets.UTF_8));
+
+        String result = service.commitTradeToChain(5L, payload);
+
+        assertEquals("abc789", result);
+        // 关键断言：第二个参数是 tradeNo，不能是 "5"
+        verify(carbonContract).submitTransaction(
+                "CreateTradeRecord", "trade_1795321043430_f6401bcd", payload);
+    }
+
+    @Test
+    @DisplayName("tradeNo 为空串时退回自增主键（不把空键写进账本）")
+    void commitTradeToChain_blankTradeNoFallsBackToId() throws Exception {
+        String payload = "{\"tradeNo\":\"\",\"tradeType\":\"P2P\"}";
+        String jsonResponse = "{\"txHash\":\"tx1\",\"status\":\"OK\"}";
+        when(carbonContract.submitTransaction(eq("CreateTradeRecord"), eq("7"), eq(payload)))
+                .thenReturn(jsonResponse.getBytes(StandardCharsets.UTF_8));
+
+        service.commitTradeToChain(7L, payload);
+
+        verify(carbonContract).submitTransaction("CreateTradeRecord", "7", payload);
     }
 
     @Test
@@ -1396,24 +1472,38 @@ class FabricBlockchainServiceTest {
         assertTrue(String.valueOf(record.get("previousHash")).startsWith("0x"));
     }
 
-    // 棘轮记录（D-22-04 覆盖写的连带修正，2026-11-21）：
-    //   原判据：`QueryReportHistory` 返回的数组**末元素**是最新一版，取 get(size-1)。
-    //   新判据：数组**首元素**是最新一版，取 get(0)。
-    //   为何更强：原判据的夹具把版本按「旧→新」排列，于是「取末尾」与「取最新」在
-    //            夹具上恰好一致——测试通过并不能证明假设成立，它只是复述了实现。
-    //            新夹具按 Fabric 真实返回顺序（新→旧，实测 3、2、1）排列，因此
-    //            「取首」与「取末」会给出**不同**答案，断言才有鉴别力；并且额外
-    //            断言返回值不是最老那一版，覆盖写后「读回最老快照」这个真实缺陷
-    //            会被当场判红。
+    // ==================== queryReportSnapshot / queryReportHistory（Phase 22 读回键）====================
+    //
+    // 棘轮记录（Phase 22 读回键，2026-11-27）：
+    //   改前：两个方法都只按 `String.valueOf(reportId)` 查一个键，snapshot 取该键数组首元素。
+    //        真实链上同一 reportNo 的版本可能分处两键：id=5 的数字键下只有 2026-11-21 旧版，
+    //        reportNo 键下才有 2026-11-22 最新版；ids 6/7/8/12/13 则**只**在数字键下有版本。
+    //        于是「最新一版」读成旧版、或整份报告读成「链上查无」，且不报任何错。
+    //   新判据：候选键 = reportNo 键 + 数字键；身份按链上 reportNo 精确过滤；
+    //        两路稳定归并（key 内保序、同秒 legacy 先）；snapshot 取归并尾部。
+    //   为何这组断言有鉴别力：夹具里**每个键各有一版、且两键的键名不同**——
+    //       读错键、漏回退、key 内不反转、缺少身份过滤、取最旧，都会给出不同答案。
+
+    /** 同一份报告在链上的业务主键（测试默认值）。 */
+    private static final String REPORT_NO = "CR-042";
+
+    private void stubHistory(String key, String json) throws Exception {
+        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq(key)))
+                .thenReturn(json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static ReportLedgerRef ref(long reportId, String reportNo) {
+        return ReportLedgerRef.of(reportId, reportNo);
+    }
+
     @Test
     void queryReportSnapshot_shouldReturnLatestVersionFromChaincodeHistory() throws Exception {
         // Fabric GetHistoryForKey 逆序迭代：同一 key 依次写 100、200 后返回 200 在前。
-        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("42")))
-                .thenReturn(("[{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"200\"},"
-                        + "{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"100\"}]")
-                        .getBytes(StandardCharsets.UTF_8));
+        stubHistory(REPORT_NO, "[]");
+        stubHistory("42", ("[{\"reportId\":\"42\",\"reportNo\":\"" + REPORT_NO + "\",\"schemaVersion\":\"v2\",\"totalEmission\":\"200\"},"
+                + "{\"reportId\":\"42\",\"reportNo\":\"" + REPORT_NO + "\",\"schemaVersion\":\"v2\",\"totalEmission\":\"100\"}]"));
 
-        String snapshot = service.queryReportSnapshot(42L);
+        String snapshot = service.queryReportSnapshot(ref(42L, REPORT_NO));
 
         assertNotNull(snapshot);
         assertTrue(snapshot.contains("\"totalEmission\":\"200\""),
@@ -1424,44 +1514,42 @@ class FabricBlockchainServiceTest {
 
     @Test
     void queryReportSnapshot_shouldReturnNullWhenLedgerHasNoRecord() throws Exception {
-        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("404")))
-                .thenReturn("[]".getBytes(StandardCharsets.UTF_8));
+        stubHistory(REPORT_NO, "[]");
+        stubHistory("404", "[]");
 
-        assertNull(service.queryReportSnapshot(404L));
+        assertNull(service.queryReportSnapshot(ref(404L, REPORT_NO)));
     }
 
     @Test
     void queryReportSnapshot_shouldWrapChaincodeFailureAsBlockchainException() throws Exception {
-        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("9")))
+        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq(REPORT_NO)))
                 .thenThrow(new RuntimeException("peer down"));
 
-        assertThrows(BlockchainException.class, () -> service.queryReportSnapshot(9L));
+        assertThrows(BlockchainException.class, () -> service.queryReportSnapshot(ref(9L, REPORT_NO)));
     }
-
-    // ==================== queryReportHistory（全版本，REQ-S4-05 / D-22-05）====================
 
     @Test
     void queryReportHistory_returnsAllVersionsInLedgerOrder() throws Exception {
-        // 链码按 Fabric 实测顺序返回（新 → 旧）：v2(300) 在前，v2(200) 次之，v1 最老在末尾。
+        // 链码按 Fabric 实测顺序返回（新 → 旧），三个版本都在数字键下（存量报告的形态）。
         // 端口契约要求「账本顺序（旧 → 新）」，因此实现必须反转，不能原样透出。
-        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("42")))
-                .thenReturn(("[{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"300\","
-                        + "\"accountingPeriod\":\"2026-Q3\",\"scope1Emission\":\"100\",\"scope2Emission\":\"120\","
-                        + "\"scope3Emission\":\"80\",\"createdAt\":\"2026-09-01T00:00:00Z\"},"
-                        + "{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"200\","
-                        + "\"accountingPeriod\":\"2026-Q2\",\"scope1Emission\":\"70\",\"scope2Emission\":\"80\","
-                        + "\"scope3Emission\":\"50\",\"createdAt\":\"2026-06-01T00:00:00Z\"},"
-                        + "{\"reportId\":\"42\",\"schemaVersion\":\"v1\",\"createdAt\":\"2026-03-01T00:00:00Z\"}]")
-                        .getBytes(StandardCharsets.UTF_8));
+        stubHistory(REPORT_NO, "[]");
+        stubHistory("42", ("[{\"reportId\":\"42\",\"reportNo\":\"" + REPORT_NO + "\",\"schemaVersion\":\"v2\",\"totalEmission\":\"300\","
+                + "\"accountingPeriod\":\"2026-Q3\",\"scope1Emission\":\"100\",\"scope2Emission\":\"120\","
+                + "\"scope3Emission\":\"80\",\"createdAt\":\"2026-09-01T00:00:00Z\"},"
+                + "{\"reportId\":\"42\",\"reportNo\":\"" + REPORT_NO + "\",\"schemaVersion\":\"v2\",\"totalEmission\":\"200\","
+                + "\"accountingPeriod\":\"2026-Q2\",\"scope1Emission\":\"70\",\"scope2Emission\":\"80\","
+                + "\"scope3Emission\":\"50\",\"createdAt\":\"2026-06-01T00:00:00Z\"},"
+                + "{\"reportId\":\"42\",\"reportNo\":\"" + REPORT_NO + "\",\"schemaVersion\":\"v2\","
+                + "\"createdAt\":\"2026-03-01T00:00:00Z\"}]"));
 
-        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions = service.queryReportHistory(42L);
+        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions =
+                service.queryReportHistory(ref(42L, REPORT_NO));
 
         // 全部版本，不裁剪（区别于 queryReportSnapshot 只取最新一版）
         assertEquals(3, versions.size());
 
         // 账本顺序：旧 → 新
         assertEquals("2026-03-01T00:00:00Z", versions.get(0).getCreatedAt());
-        assertEquals("v1", versions.get(0).getSchemaVersion());
         assertEquals("2026-06-01T00:00:00Z", versions.get(1).getCreatedAt());
         assertEquals("2026-09-01T00:00:00Z", versions.get(2).getCreatedAt());
 
@@ -1472,29 +1560,251 @@ class FabricBlockchainServiceTest {
         assertEquals("120", versions.get(2).getScope2Emission());
         assertEquals("80", versions.get(2).getScope3Emission());
 
-        // v1 老记录缺失的字段是 null，不是 "null" 字符串、也不是 0
+        // 缺失字段是 null，不是 "null" 字符串、也不是 0
         assertNull(versions.get(0).getAccountingPeriod());
         assertNull(versions.get(0).getTotalEmission());
         assertNull(versions.get(0).getScope1Emission());
     }
 
+    /**
+     * v1 记录没有 reportNo（链码 v1 映射不带该字段）→ 无法归属 → 不合并。
+     *
+     * <p>这条守的是「身份规则不设例外」：rev.1 曾允许「无 reportNo 的数字键记录」被接受，
+     * 但全账本 keys 0–40 实测无 v1 记录，该例外买不到任何数据，只留一条无法证伪的通路。</p>
+     */
+    @Test
+    void queryReportHistory_v1RecordWithoutReportNoIsNotAttributable() throws Exception {
+        stubHistory(REPORT_NO, "[]");
+        stubHistory("42", "[{\"reportId\":\"42\",\"schemaVersion\":\"v1\",\"createdAt\":\"2026-03-01T00:00:00Z\"}]");
+
+        assertTrue(service.queryReportHistory(ref(42L, REPORT_NO)).isEmpty(),
+                "v1 记录没有 reportNo，无法证明属于本报告，不得呈现");
+        assertNull(service.queryReportSnapshot(ref(42L, REPORT_NO)));
+    }
+
     @Test
     void queryReportHistory_returnsEmptyListWhenLedgerHasNoRecord() throws Exception {
-        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("404")))
-                .thenReturn("[]".getBytes(StandardCharsets.UTF_8));
+        stubHistory(REPORT_NO, "[]");
+        stubHistory("404", "[]");
 
-        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions = service.queryReportHistory(404L);
+        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions =
+                service.queryReportHistory(ref(404L, REPORT_NO));
 
         assertNotNull(versions, "无版本必须是空列表而不是 null——null 在端口层表示调用失败");
         assertTrue(versions.isEmpty());
     }
 
     @Test
+    @DisplayName("链上返回合法 JSON 但不是数组 → 抛异常，不得当作「链上无版本」")
+    void queryReportHistory_nonArrayPayloadFailsClosed() throws Exception {
+        // 链码 QueryReportHistory 只回数组（或空 payload）。出现对象/标量说明读路径坏了
+        // （代理改写、链码异常包装等）。旧写法 `if (root.isArray())` 之外静默返回空列表，
+        // 会把一次故障渲染成「链上确实零版本」。这条守卫是「退回静默空列表」时会变红的那一条。
+        stubHistory(REPORT_NO, "{\"error\":\"boom\"}");
+
+        BlockchainException ex = assertThrows(BlockchainException.class,
+                () -> service.queryReportHistory(ref(42L, REPORT_NO)),
+                "合法 JSON 但不是数组必须抛错：读不到 ≠ 没有");
+        assertTrue(ex.getMessage().contains("不是数组"), "异常信息应点明载荷形状：" + ex.getMessage());
+    }
+
+    @Test
     void queryReportHistory_wrapsChaincodeFailureAsBlockchainException() throws Exception {
-        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("9")))
+        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq(REPORT_NO)))
                 .thenThrow(new RuntimeException("peer down"));
 
-        assertThrows(BlockchainException.class, () -> service.queryReportHistory(9L));
+        assertThrows(BlockchainException.class, () -> service.queryReportHistory(ref(9L, REPORT_NO)));
+    }
+
+    /**
+     * 守卫 1：空 payload = 空列表（实测契约）。
+     *
+     * <p>链码对不存在的 key 返回空输出（stdout 只有一个换行），不是 {@code []}。
+     * 两种形态都测：{@code new byte[0]} 与 {@code "\n"}。</p>
+     *
+     * <p><b>变红方式：</b>把解析换成 {@code readValue}、把空当异常、或删掉
+     * {@code isBlank()} 分支，这里立刻抛 {@code BlockchainException} 而不是返回空。</p>
+     */
+    @Test
+    void emptyPayloadMeansEmptyListNotError() throws Exception {
+        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq(REPORT_NO)))
+                .thenReturn(new byte[0]);
+        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("42")))
+                .thenReturn("\n".getBytes(StandardCharsets.UTF_8));
+
+        assertTrue(service.queryReportHistory(ref(42L, REPORT_NO)).isEmpty(),
+                "空 payload 是「链上确实没有」，不是「读不到」");
+        assertNull(service.queryReportSnapshot(ref(42L, REPORT_NO)),
+                "两个键都空 → 无可归属版本 → snapshot null");
+    }
+
+    /**
+     * 守卫 2（id=5 形态）：同一 reportNo 的两版分处两键，必须都读到。
+     *
+     * <p>夹具逐字取自 2026-11-27 实测：数字键 "5" 是 2026-11-21 的旧版（5030 / ef682b4e），
+     * reportNo 键是 2026-11-22 的最新版（5430 / f25fa30b）。</p>
+     *
+     * <p><b>变红方式：</b>只读 reportNo 键 → 只剩 1 版、快照是旧版；
+     * 只读数字键 → 快照是 2026-11-21 那版；取归并头部 → 同样是最旧一版。</p>
+     */
+    @Test
+    void queryReportHistory_mergesVersionsAcrossReportNoAndLegacyKeys() throws Exception {
+        String reportNo = "report_1795271020333_9e4614ea";
+        stubHistory(reportNo, ("[{\"reportId\":\"" + reportNo + "\",\"reportNo\":\"" + reportNo + "\","
+                + "\"schemaVersion\":\"v2\",\"totalEmission\":\"5430\",\"txHash\":\"f25fa30b\","
+                + "\"createdAt\":\"2026-11-22T15:04:21Z\"}]"));
+        stubHistory("5", ("[{\"reportId\":\"5\",\"reportNo\":\"" + reportNo + "\","
+                + "\"schemaVersion\":\"v2\",\"totalEmission\":\"5030\",\"txHash\":\"ef682b4e\","
+                + "\"createdAt\":\"2026-11-21T14:23:42Z\"}]"));
+
+        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions =
+                service.queryReportHistory(ref(5L, reportNo));
+
+        assertEquals(2, versions.size(), "两键各一版，合并后必须是 2 版（只读一键会少版本）");
+        assertEquals("2026-11-21T14:23:42Z", versions.get(0).getCreatedAt(), "账本顺序：旧的在前");
+        assertEquals("5030", versions.get(0).getTotalEmission());
+        assertEquals("2026-11-22T15:04:21Z", versions.get(1).getCreatedAt(), "最新的在末尾");
+        assertEquals("5430", versions.get(1).getTotalEmission());
+
+        String snapshot = service.queryReportSnapshot(ref(5L, reportNo));
+        assertNotNull(snapshot);
+        assertTrue(snapshot.contains("f25fa30b"), "快照必须是最新版（reportNo 键那版）");
+        assertFalse(snapshot.contains("ef682b4e"), "不得返回数字键下的旧版");
+    }
+
+    /**
+     * 守卫 2 的另一半：只读 reportNo 键时才 1 版——数字键回退不可省。
+     *
+     * <p>ids 6/7/8/12/13 的真实形态是「数字键 2 版、reportNo 键空」。
+     * 这里先钉住「reportNo 键独有时只有 1 版」，让下一条用例（数字键独有）的
+     * 2 版断言有对照，不会两个断言一起错还互相当证据。</p>
+     */
+    @Test
+    void queryReportHistory_reportNoKeyOnlyYieldsThatOneVersion() throws Exception {
+        stubHistory(REPORT_NO, ("[{\"reportId\":\"" + REPORT_NO + "\",\"reportNo\":\"" + REPORT_NO + "\","
+                + "\"schemaVersion\":\"v2\",\"totalEmission\":\"5430\",\"createdAt\":\"2026-11-22T15:04:21Z\"}]"));
+        stubHistory("42", "[]");
+
+        assertEquals(1, service.queryReportHistory(ref(42L, REPORT_NO)).size());
+    }
+
+    /**
+     * 守卫 3（ids 6/7/8/12/13 的真实形态）：版本只在数字键下，仍必须可读且取最新。
+     *
+     * <p>夹具：数字键 "6" 两版（5430 / ea571feb @14:26:27 在前，5030 / f69e29c0 @14:26:22 在后），
+     * reportNo 键为空。</p>
+     *
+     * <p><b>变红方式：</b>删掉数字键回退 → 0 版；key 内不反转 → 快照是 5030 那版。</p>
+     */
+    @Test
+    void queryReportHistory_legacyNumericKeyOnlyReportIsStillReadable() throws Exception {
+        String reportNo = "report_1795271180091_d30fa4ba";
+        stubHistory(reportNo, "[]");
+        stubHistory("6", ("[{\"reportId\":\"6\",\"reportNo\":\"" + reportNo + "\","
+                + "\"schemaVersion\":\"v2\",\"totalEmission\":\"5430\",\"txHash\":\"ea571feb\","
+                + "\"createdAt\":\"2026-11-22T14:26:27Z\"},"
+                + "{\"reportId\":\"6\",\"reportNo\":\"" + reportNo + "\","
+                + "\"schemaVersion\":\"v2\",\"totalEmission\":\"5030\",\"txHash\":\"f69e29c0\","
+                + "\"createdAt\":\"2026-11-22T14:26:22Z\"}]"));
+
+        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions =
+                service.queryReportHistory(ref(6L, reportNo));
+
+        assertEquals(2, versions.size(), "数字键下的两版必须都读到——只读 reportNo 键会变成「链上查无」");
+        assertEquals("2026-11-22T14:26:22Z", versions.get(0).getCreatedAt());
+        assertEquals("2026-11-22T14:26:27Z", versions.get(1).getCreatedAt());
+
+        String snapshot = service.queryReportSnapshot(ref(6L, reportNo));
+        assertNotNull(snapshot);
+        assertTrue(snapshot.contains("ea571feb"), "最新版必须是 5430 / ea571feb");
+    }
+
+    /**
+     * 守卫 4（key 1 / key 3 的真实形态）：同号键里装的是别的报告 → 必须过滤掉并留 WARN。
+     *
+     * <p>FK 依据：链上 {@code reportId} 字段 = 写入时的 state key，与被查键恒等，
+     * 拿它做身份校验挡不住任何东西；唯一能证明归属的是链上 {@code reportNo}。</p>
+     *
+     * <p><b>变红方式：</b>删掉身份过滤 → 读到别人的 9999 吨；改用链上 {@code reportId}
+     * 校验 → 同样通过（它就等于 key），用例照样看到 9999。</p>
+     */
+    @Test
+    void queryReportHistory_recordsOfAnotherReportAreFilteredAndWarned() throws Exception {
+        ch.qos.logback.classic.Logger fabricLogger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(FabricBlockchainService.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.setContext(fabricLogger.getLoggerContext());
+        appender.start();
+        fabricLogger.addAppender(appender);
+        try {
+            stubHistory("CR-001", "[]");
+            stubHistory("1", "[{\"reportId\":\"1\",\"reportNo\":\"report_1794982216890_0bb0c8f5\","
+                    + "\"schemaVersion\":\"v2\",\"totalEmission\":\"9999\",\"createdAt\":\"2026-11-19T00:00:00Z\"}]");
+
+            assertTrue(service.queryReportHistory(ref(1L, "CR-001")).isEmpty(),
+                    "链上记录属于别的 reportNo，不得冒充本报告的版本");
+            assertNull(service.queryReportSnapshot(ref(1L, "CR-001")));
+
+            String warns = appender.list.stream()
+                    .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                    .filter(m -> m.contains("跳过无法归属"))
+                    .reduce("", (a, b) -> a + b);
+            assertTrue(warns.contains("key=1"), "WARN 必须带上看的是哪个键：" + warns);
+            assertTrue(warns.contains("report_1794982216890_0bb0c8f5"),
+                    "WARN 必须带上实际找到的 reportNo，便于诊断：" + warns);
+        } finally {
+            fabricLogger.detachAppender(appender);
+        }
+    }
+
+    /**
+     * 守卫 6：跨键同秒 → legacy（数字键）在前、primary（reportNo 键）在后，且确定。
+     *
+     * <p>链码 {@code createdAt} 只到秒，同秒时无法判断物理先后；不钉死规则，
+     * 顺序就取决于归并实现细节，出现偶发漂移。这里同时断言 snapshot = primary，
+     * 因为 tie-break 把 primary 排在末尾。</p>
+     *
+     * <p><b>变红方式：</b>把 tie 规则改成 primary 先 → snapshot 变成数字键那版。</p>
+     */
+    @Test
+    void queryReportHistory_sameSecondTiePutsLegacyBeforePrimary() throws Exception {
+        String sameSecond = "2026-11-22T15:04:21Z";
+        stubHistory(REPORT_NO, ("[{\"reportId\":\"" + REPORT_NO + "\",\"reportNo\":\"" + REPORT_NO + "\","
+                + "\"schemaVersion\":\"v2\",\"totalEmission\":\"PRIMARY\",\"createdAt\":\"" + sameSecond + "\"}]"));
+        stubHistory("5", ("[{\"reportId\":\"5\",\"reportNo\":\"" + REPORT_NO + "\","
+                + "\"schemaVersion\":\"v2\",\"totalEmission\":\"LEGACY\",\"createdAt\":\"" + sameSecond + "\"}]"));
+
+        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions =
+                service.queryReportHistory(ref(5L, REPORT_NO));
+
+        assertEquals(2, versions.size());
+        assertEquals("LEGACY", versions.get(0).getTotalEmission(), "同秒并列时数字键在前");
+        assertEquals("PRIMARY", versions.get(1).getTotalEmission(), "同秒并列时 reportNo 键在后");
+
+        String snapshot = service.queryReportSnapshot(ref(5L, REPORT_NO));
+        assertNotNull(snapshot);
+        assertTrue(snapshot.contains("PRIMARY"), "归并尾部是 primary 键那版");
+    }
+
+    /**
+     * 守卫 7：任一候选键失败 → 整体抛，绝不返回「只剩 1 版」的部分结果。
+     *
+     * <p>部分结果正是本缺陷的形态：少一版的「成功」会让前端与对账都以为报告没被重提过。
+     * 宁可错误态（前端刷新按钮 / 对账 UNVERIFIABLE）也不要假成功。</p>
+     *
+     * <p><b>变红方式：</b>吞掉异常、或改为 continue 跳过失败键，返回 1 版。</p>
+     */
+    @Test
+    void queryReportHistory_failingSecondKeyIsNotSwallowedAsPartialResult() throws Exception {
+        stubHistory(REPORT_NO, ("[{\"reportId\":\"" + REPORT_NO + "\",\"reportNo\":\"" + REPORT_NO + "\","
+                + "\"schemaVersion\":\"v2\",\"totalEmission\":\"5430\",\"createdAt\":\"2026-11-22T15:04:21Z\"}]"));
+        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("5")))
+                .thenThrow(new RuntimeException("peer down"));
+
+        assertThrows(BlockchainException.class, () -> service.queryReportHistory(ref(5L, REPORT_NO)),
+                "一个键读失败不得退化成「只有 1 版」的成功");
+        assertThrows(BlockchainException.class, () -> service.queryReportSnapshot(ref(5L, REPORT_NO)));
     }
 
     /**
@@ -1506,12 +1816,13 @@ class FabricBlockchainServiceTest {
      */
     @Test
     void queryReportHistory_dtoExposesNoHashFields() throws Exception {
-        when(carbonContract.evaluateTransaction(eq("QueryReportHistory"), eq("42")))
-                .thenReturn(("[{\"reportId\":\"42\",\"schemaVersion\":\"v2\",\"totalEmission\":\"200\","
-                        + "\"txHash\":\"LEAKED-HASH-abc123\",\"createdAt\":\"2026-06-01T00:00:00Z\"}]")
-                        .getBytes(StandardCharsets.UTF_8));
+        stubHistory(REPORT_NO, "[]");
+        stubHistory("42", ("[{\"reportId\":\"42\",\"reportNo\":\"" + REPORT_NO + "\",\"schemaVersion\":\"v2\","
+                + "\"totalEmission\":\"200\",\"txHash\":\"LEAKED-HASH-abc123\","
+                + "\"createdAt\":\"2026-06-01T00:00:00Z\"}]"));
 
-        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions = service.queryReportHistory(42L);
+        java.util.List<com.oaiss.chain.dto.ChainReportVersionDto> versions =
+                service.queryReportHistory(ref(42L, REPORT_NO));
         assertEquals(1, versions.size());
 
         java.util.Set<String> fieldNames = new java.util.HashSet<>();

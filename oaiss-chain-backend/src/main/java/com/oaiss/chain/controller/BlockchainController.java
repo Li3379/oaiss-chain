@@ -1,7 +1,9 @@
 package com.oaiss.chain.controller;
 
 import com.oaiss.chain.dto.ApiResponse;
+import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.BlockchainServicePort;
+import com.oaiss.chain.service.CarbonService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
@@ -10,6 +12,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -35,6 +38,7 @@ import com.oaiss.chain.annotation.AuditLog;
 public class BlockchainController {
 
     private final BlockchainServicePort blockchainService;
+    private final CarbonService carbonService;
 
     /**
      * 【业务功能】：探活底层 Hyperledger Fabric 网络健康度（通道、节点状态、最新区块高度与智能合约版本）
@@ -93,20 +97,49 @@ public class BlockchainController {
      * <p>Phase 8 CR-01：该端点返回的是原始账本快照（含 txHash、enterpriseId、签名），
      * 且没有归属校验，对 ENTERPRISE 开放等同于跨租户任意读取。企业端已无消费方，
      * 故授权收口为 ADMIN / REVIEWER / THIRD_PARTY。</p>
+     *
+     * <p><b>Phase 22 读回键修正（改前/改后）：</b>改前控制器把路径参数直接当链上键传给端口，
+     * 只读数字键。写侧改为按 reportNo 写之后，新建报告的 {@code data} 恒为 {@code null}
+     * （看起来像「链上无此记录」，实际链上有）；而 ids 6/7/8/12/13 这类只在数字键下有版本
+     * 的存量报告读得到。改后改调 {@code CarbonService#getReportChainSnapshot}：
+     * 先按数据库 ID 取报告、解析出 {@code (id, reportNo)}，再交给适配器跨键读取并按
+     * reportNo 过滤归属。调用者仍只按数字 ID 寻址（不接受客户端传链上键），
+     * {@code @PreAuthorize} 逐字未动，归属校验在服务层复用
+     * {@code assertEnterpriseOwnsReport}。</p>
+     *
+     * <p><b>HTTP 契约（三种结局各自可分辨）：</b></p>
+     * <ul>
+     *   <li>读到了 → 200 + 快照 JSON（{@code data} 是被转义的 JSON 字符串，既有形态）；</li>
+     *   <li>库内有报告、链上无可归属版本 → 200 + {@code data:null} + 明确文案
+     *       「链上无该报告的存证版本」——不给出这句话，监管会把「没上过链」与「接口坏了」混起来；</li>
+     *   <li>库内无此报告 → 业务错误码 {@code REPORT_NOT_FOUND}（与
+     *       {@code GET /carbon/reports/{id}} 同语义），不再伪装成 {@code data:null}；</li>
+     *   <li>链不可用 → 400 + code 5001。</li>
+     * </ul>
      */
     @AuditLog(module = "区块链", action = "查询报告链上快照", description = "区块链 查询报告链上快照")
     @GetMapping("/report/{reportId}")
-    @Operation(summary = "查询报告链上快照", description = "按报告ID读回链上v2快照原始记录，用于与本地库对账核验")
+    @Operation(summary = "查询报告链上快照", description = "按数据库报告ID读回链上v2快照最新一版（reportNo 由服务端解析），用于与本地库对账核验")
     @ApiResponses(value = {
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "成功获取链上快照"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "成功获取链上快照；库内有报告但链上无可归属版本时 data 为 null 且 message 明确说明"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "链不可用或链上记录无法解析（code 5001）"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "未授权访问"),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "链上无该报告记录")
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "权限不足"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "库内无此报告（业务码 REPORT_NOT_FOUND，HTTP 仍是 200 信封）")
     })
     @SecurityRequirement(name = "Bearer Authentication")
-    @Parameter(name = "reportId", description = "碳报告ID（链上主键）", required = true, example = "1")
+    @Parameter(name = "reportId", description = "数据库报告ID", required = true, example = "1")
     @PreAuthorize("hasAnyRole('ADMIN', 'REVIEWER', 'THIRD_PARTY')")
-    public ApiResponse<String> queryReportSnapshot(@PathVariable Long reportId) {
-        return ApiResponse.success(blockchainService.queryReportSnapshot(reportId));
+    public ApiResponse<String> queryReportSnapshot(
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
+            @PathVariable Long reportId) {
+        String snapshot = carbonService.getReportChainSnapshot(currentUser, reportId);
+        if (snapshot == null) {
+            // 「库内有报告、链上无可归属版本」必须给出一句明确结论：
+            // 只回 200 + 空 data，监管无法判断是「从没上链」还是「读取坏了」。
+            return ApiResponse.success(null, "链上无该报告的存证版本（库内有报告，链上无可归属记录）");
+        }
+        return ApiResponse.success(snapshot);
     }
 
     /**

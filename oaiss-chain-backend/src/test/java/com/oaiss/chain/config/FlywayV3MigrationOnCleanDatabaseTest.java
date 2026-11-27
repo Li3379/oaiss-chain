@@ -4,12 +4,16 @@ import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.output.MigrateOutput;
 import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -18,14 +22,15 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 /**
- * 在**真实 MySQL 空库**上跑一遍 Flyway V1 → V3，证明迁移真的被执行、且落在 right shape 上。
+ * 在**真实 MySQL 空库**上跑一遍 Flyway V1 → V4，证明迁移真的被执行、且落在 right shape 上。
  *
  * <p><b>为什么必须有这个测试（本计划唯一的「Flyway 真跑过」证据）：</b>
  * {@code scripts/db/apply-baseline-scratch.sh} 用裸 mysql 客户端逐文件灌 SQL，
  * <b>不会创建 {@code flyway_schema_history}</b>。因此 {@code verify-db-baseline.sh}
- * 走的是 {@code skip_note} 分支，会跳过「行数 3 / version 集合 1,2,3」这两条断言。
+ * 走的是 {@code skip_note} 分支，会跳过「行数 4 / version 集合 1,2,3,4」这两条断言。
  * 也就是说：只靠 scratch 门禁，本轮改的那两条 history 断言<b>从未被执行过</b>。
  * 本测试补上那一段。</p>
  *
@@ -87,30 +92,30 @@ class FlywayV3MigrationOnCleanDatabaseTest {
     }
 
     @Test
-    void flywayAppliesExactlyThreeMigrations() {
+    void flywayAppliesExactlyFourMigrations() {
         assertThat(migrateResult.migrationsExecuted)
-                .as("空库上必须执行 V1、V2、V3 三条迁移")
-                .isEqualTo(3);
+                .as("空库上必须执行 V1、V2、V3、V4 四条迁移")
+                .isEqualTo(4);
 
         Set<String> versions = new LinkedHashSet<>();
         for (MigrateOutput output : migrateResult.migrations) {
             versions.add(output.version == null ? "null" : output.version);
         }
         assertThat(versions)
-                .as("执行的版本集合必须恰为 {1,2,3}")
-                .containsExactly("1", "2", "3");
+                .as("执行的版本集合必须恰为 {1,2,3,4}")
+                .containsExactly("1", "2", "3", "4");
     }
 
     @Test
-    void schemaHistoryHoldsExactlyThreeSuccessfulRows() throws Exception {
+    void schemaHistoryHoldsExactlyFourSuccessfulRows() throws Exception {
         try (Connection conn = connect();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
                      "SELECT COUNT(*) FROM flyway_schema_history")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1))
-                    .as("flyway_schema_history 必须恰 3 行")
-                    .isEqualTo(3);
+                    .as("flyway_schema_history 必须恰 4 行")
+                    .isEqualTo(4);
         }
 
         try (Connection conn = connect();
@@ -120,8 +125,8 @@ class FlywayV3MigrationOnCleanDatabaseTest {
                              + "FROM flyway_schema_history")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString(1))
-                    .as("version 集合必须为 1,2,3")
-                    .isEqualTo("1,2,3");
+                    .as("version 集合必须为 1,2,3,4")
+                    .isEqualTo("1,2,3,4");
         }
 
         try (Connection conn = connect();
@@ -142,6 +147,75 @@ class FlywayV3MigrationOnCleanDatabaseTest {
             assertThat(rs.getInt(1))
                     .as("迁移必须全部成功")
                     .isZero();
+        }
+    }
+
+    @Test
+    @DisplayName("V4 在已迁移的库上再执行一遍：不抛异常，列仍恰好 1 行且类型不变")
+    void v4ScriptCanRunTwice() throws Exception {
+        // MySQL 8 不支持 ADD COLUMN IF NOT EXISTS，所以 V4 用 information_schema 判存
+        // + PREPARE/EXECUTE。谁把它「简化」回裸 ADD COLUMN，第二次执行就是 1060。
+        //
+        // 为什么放在本类而不是单独一个 Testcontainers 类：
+        //   surefire forkCount=4，再起一个 mysql:8.0 容器会在全量跑时与别的上下文抢内存
+        //   （实测全量 mvn test 里第二个容器 ContainerLaunch failed，但单独跑 100% 绿）。
+        //   本类已经有容器与 V1→V4 的库，在同一库上重放 V4 是零额外成本，且更贴近真实
+        //   「被手工执行过两次」的场景。
+        Path script = Path.of("src/main/resources/db/migration/V4__add_signature_key_id.sql");
+        assertThat(Files.exists(script))
+                .as("V4 迁移文件必须存在：%s", script.toAbsolutePath())
+                .isTrue();
+
+        String sql = Files.readString(script, StandardCharsets.UTF_8);
+
+        // 先剥掉 `--` 行注释再按 ';' 切分：注释是自然语言，里面出现分号/引号很正常，
+        // 不剥会把注释从中间切断并抛 SQLSyntaxError（那红的是切分方式，不是迁移）。
+        String withoutComments = sql.lines()
+                .map(line -> {
+                    int i = line.indexOf("--");
+                    return i >= 0 ? line.substring(0, i) : line;
+                })
+                .reduce("", (a, b) -> a + b + "\n");
+
+        // 同一个 Connection：SET @ddl / PREPARE 是会话级，换连接 @ddl 就是 NULL。
+        assertThatCode(() -> {
+            try (Connection conn = connect()) {
+                for (String rawStmt : withoutComments.split(";")) {
+                    String stmt = rawStmt.strip();
+                    if (stmt.isEmpty()) {
+                        continue;
+                    }
+                    try (Statement st = conn.createStatement()) {
+                        st.execute(stmt);
+                    }
+                }
+            }
+        }).as("第二次执行 V4 不得抛异常（改成裸 ADD COLUMN 会 1060 Duplicate column）")
+                .doesNotThrowAnyException();
+
+        assertSignatureKeyIdShape();
+    }
+
+    @Test
+    @DisplayName("V4 真的加了 signature_key_id（bigint / NULL / 恰一列）")
+    void v4AddsSignatureKeyIdColumn() throws Exception {
+        assertSignatureKeyIdShape();
+    }
+
+    private void assertSignatureKeyIdShape() throws Exception {
+        try (Connection conn = connect();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT DATA_TYPE, IS_NULLABLE FROM information_schema.COLUMNS "
+                             + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'carbon_report' "
+                             + "AND COLUMN_NAME = 'signature_key_id'")) {
+            assertThat(rs.next())
+                    .as("signature_key_id 必须存在——这是「V4 真的执行过」的直接证据，"
+                            + "而不只是「执行了 4 条」这个计数")
+                    .isTrue();
+            assertThat(rs.getString("DATA_TYPE")).isEqualTo("bigint");
+            assertThat(rs.getString("IS_NULLABLE")).isEqualTo("YES");
+            assertThat(rs.next()).as("signature_key_id 只能有一列").isFalse();
         }
     }
 

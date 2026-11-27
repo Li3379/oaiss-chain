@@ -38,6 +38,7 @@ import com.oaiss.chain.util.CommonUtils;
 import com.oaiss.chain.util.EmissionDataValidator;
 import com.oaiss.chain.util.EmissionIntensitySanity;
 import com.oaiss.chain.util.MessageUtils;
+import com.oaiss.chain.util.SignaturePayloads;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -271,6 +272,12 @@ public class CarbonService {
         // 否则吊销后仍可源源不断产出待审报告，审核员无从分辨谁在合规主体之列。
         certificateGateService.assertEnterpriseAdmitted(enterprise.getId());
 
+        // 配额参数前置校验（TASK-02）：正式送审时若启用配额分配，必须具备有效发电量与机组类型，
+        // 阻断状态跃迁至 SUBMITTED 并保持报告处于草稿状态，绝不进入审核池触发扣分。
+        if (quotaAllocationEnabled) {
+            quotaAllocationService.validatePrerequisites(report);
+        }
+
         calculateEmissions(report);
         // 位置约束（D-19-03）两条：
         //   1. 必须在 calculateEmissions 之后——四列刚由载荷重算，此前读到的是上一次的值或 null，
@@ -310,104 +317,20 @@ public class CarbonService {
     }
 
     /**
-     * 构造签名/验签载荷。
+     * 构造签名/验签载荷——<b>唯一实现</b>在 {@link SignaturePayloads#build}。
      *
-     * <p><b>为什么不能只签 {@code emissionData}</b>：配额发放依赖发电量与机组类型
-     * （配额 = 发电量 × 基准值，机组类型决定查哪一行基准值）。它们不在签名范围内，
-     * 意味着「签名有效」只证明排放明细没被改，不证明配额依据没被改——
-     * 篡改产量的人只要不碰 emissionData，验签照样通过。
+     * <p>本方法保留为一行委托，原因有两个：</p>
+     * <ol>
+     *   <li>{@code CarbonSignaturePayloadTest} 直接测这个 package-private 方法，
+     *       它同时是「签名/验签/回填共用同一份载荷」的回归网；</li>
+     *   <li>任何调用方都不该知道载荷规则的细节，D-19-01/D-19-02 的约束只写在
+     *       {@link SignaturePayloads} 一处，改坏一处即全库签名失效。</li>
+     * </ol>
      *
-     * <p><b>为什么要有旧格式回退</b>：改成新载荷会让全部存量签名失效。
-     * 存量报告在本轮之前没有 {@code output_quantity} 与 {@code unit_type}
-     * （V25 才加这两列），因此按「有没有配额依据」分流：
-     * <ul>
-     *   <li>有产量或机组类型 → 新载荷（JSON，字段有序，确定性强）</li>
-     *   <li>两者都没有 → 旧载荷（就是 emissionData 原文），存量签名继续有效</li>
-     * </ul>
-     *
-     * <p><b>为什么 {@code dataSource} 也要进载荷（D-19-01 / REQ-S1-04）：</b>
-     * 数据来源声明（实测 / 官方缺省值 / 第三方核查）决定「这份数据凭什么可信」，
-     * 而 {@code emissionData} 本身虽然被整体签进去，但它的<b>形状</b>不属于本次签名契约的一部分：
-     * 只要有人把 {@code dataSource} 从对象里删掉、或改掉凭证编号，验签就会在「无法证明来源」的报告上
-     * 依然通过。把它作为独立段追加，等于把「来源声明存在且是这份」也纳入签名覆盖范围。
-     *
-     * <p><b>为什么必须是「三字段全空才回退」而不是「有任一字段就包裹」：</b>
-     * 这是本方法唯一不可逆的约束（D-19-02）。存量报告的 {@code output_quantity} /
-     * {@code unit_type} 为 NULL、也从未有过 {@code dataSource}，它们必须继续命中「原样返回」，
-     * 否则全库签名当场失效且不可恢复。反过来，只要 report 带了任一配额依据或来源声明，
-     * 就必须包裹——「有产量但没来源」同样不能退回旧格式，否则产量重新落到签名之外。
-     *
-     * <p>签名与验签必须调同一个方法，否则两条路径一分开就会出现
-     * 「签的时候带产量、验的时候不带」这类永远失败的签名。
+     * @see SignaturePayloads#build
      */
     String signaturePayload(CarbonReport report) {
-        String emissionData = report.getEmissionData();
-        BigDecimal outputQuantity = report.getOutputQuantity();
-        String unitType = report.getUnitType();
-        JsonNode dataSource = readDataSourceNode(emissionData);
-
-        if (outputQuantity == null && (unitType == null || unitType.isBlank()) && dataSource == null) {
-            return emissionData;
-        }
-
-        // 手写 JSON 而不是用 ObjectMapper 序列化一个 Map：
-        // Map 的键顺序不保证稳定，序列化结果一变签名就失效，且这种失效难以复现。
-        StringBuilder sb = new StringBuilder(emissionData == null ? 0 : emissionData.length() + 80);
-        sb.append("{\"emissionData\":");
-        // emissionData 本身已是 JSON 对象，作为值嵌入时直接原样拼接，不二次转义。
-        sb.append(emissionData == null ? "null" : emissionData);
-        sb.append(",\"outputQuantity\":");
-        sb.append(outputQuantity == null ? "null" : outputQuantity.stripTrailingZeros().toPlainString());
-        sb.append(",\"unitType\":");
-        sb.append(unitType == null || unitType.isBlank() ? "null" : "\"" + unitType + "\"");
-        // 第四段只能追加在末尾：前三段的相对顺序一旦变动，全部存量签名失效（D-19-02）。
-        if (dataSource != null) {
-            sb.append(",\"dataSource\":");
-            // JsonNode.toString() 保留字段与顺序，且对同一输入是确定性的。
-            sb.append(dataSource.toString());
-        }
-        sb.append('}');
-        return sb.toString();
-    }
-
-    /**
-     * 从 {@code emissionData} 中解出有效的 {@code dataSource} 节点。
-     *
-     * <p><b>为什么解析失败要返回 null 而不是抛异常：</b>本方法同时服务于签名与<b>验签</b>
-     * 两条路径（{@link #verifyReportSignature} 会调 {@link #signaturePayload}）。
-     * 若脏载荷在验签路径上抛异常，一份历史报告就会从「签名无效」变成「查询详情报错」，
-     * 审核员连看都看不到（T-19-03）。返回 null 等价于「未声明来源」，退化为旧格式。
-     *
-     * <p><b>为什么 {@code type} 空白就视为未声明：</b>{@code dataSource} 的可信判据全在
-     * {@code type} 这个固定枚举上（D-19-01）。只有凭证号而没有来源类型的对象不是一个可判定的声明，
-     * 放进签名载荷只会让载荷无谓变化而不增加任何可验证信息（T-19-02）。
-     *
-     * @param emissionData 载荷原文，可为 null/空白/非法 JSON
-     * @return 形如 {@code {"type":"METERED",...}} 的对象节点；不满足条件时返回 null
-     */
-    private JsonNode readDataSourceNode(String emissionData) {
-        if (emissionData == null || emissionData.isBlank()) {
-            return null;
-        }
-        JsonNode root;
-        try {
-            root = objectMapper.readTree(emissionData);
-        } catch (Exception e) {
-            // 验签路径绝不能因为脏载荷抛异常——降级为「未声明来源」。
-            return null;
-        }
-        if (root == null || !root.isObject()) {
-            return null;
-        }
-        JsonNode dataSource = root.get("dataSource");
-        if (dataSource == null || !dataSource.isObject()) {
-            return null;
-        }
-        String type = dataSource.path("type").asText(null);
-        if (type == null || type.isBlank()) {
-            return null;
-        }
-        return dataSource;
+        return SignaturePayloads.build(report, objectMapper);
     }
 
     /**
@@ -420,7 +343,10 @@ public class CarbonService {
             com.oaiss.chain.dto.SignatureResult result =
                     digitalSignatureService.signReport(userId, signaturePayload(report));
             report.setSignatureData(result.getSignature());
-            log.info("Report {} auto-signed by user {}", report.getReportNo(), userId);
+            // 签名归属必须与签名同生共死：编辑重签后若还留着旧 keyId，这一列就是
+            // 「永久错误的审计字段」，而回填侧的 CONFLICT 只在回填时看，抓不到。
+            report.setSignatureKeyId(result.getKeyId());
+            log.info("Report {} auto-signed by user {} with key {}", report.getReportNo(), userId, result.getKeyId());
             return true;
         } catch (Exception e) {
             log.warn("Auto-sign skipped for report {} by user {}: {}", report.getReportNo(), userId, e.getMessage());
@@ -439,7 +365,9 @@ public class CarbonService {
             com.oaiss.chain.dto.SignatureResult result =
                     digitalSignatureService.signReport(userId, signaturePayload(report));
             report.setSignatureData(result.getSignature());
-            log.info("Report {} re-signed after edit by user {}", report.getReportNo(), userId);
+            report.setSignatureKeyId(result.getKeyId());
+            log.info("Report {} re-signed after edit by user {} with key {}",
+                    report.getReportNo(), userId, result.getKeyId());
             return true;
         } catch (Exception e) {
             log.warn("Strict re-sign failed for edited report {}: {}", report.getReportNo(), e.getMessage());
@@ -533,7 +461,10 @@ public class CarbonService {
         }
 
         // 可信签名链：审核时用企业公钥验签，验证数据来源与完整性
-        Boolean signatureValid = verifyReportSignature(report);
+        DigitalSignatureService.SignatureVerification signatureVerification = verifyReportSignatureDetail(report);
+        Boolean signatureValid = signatureVerification.reason() == DigitalSignatureService.VerificationReason.NO_SIGNATURE
+                ? null
+                : signatureVerification.valid();
 
         // 如果存在签名数据，但验签结果为 false (签名与内容不符，存在篡改伪造风险)，严禁通过审核！
         if (Boolean.FALSE.equals(signatureValid) && Objects.equals(request.getReviewResult(), ReportStatusEnum.APPROVED.getCode())) {
@@ -603,7 +534,7 @@ public class CarbonService {
         log.info("Carbon report reviewed: {} -> status={}, signatureValid={}, autoChained={}",
                 report.getReportNo(), report.getStatus(), signatureValid, chained);
 
-        CarbonReportResponse response = toResponseWithSignature(report, signatureValid);
+        CarbonReportResponse response = toResponseWithSignature(report, signatureVerification);
         // 上链结果显式下发：审核员必须能看见「停在审核通过、尚未上链」，
         // 而不是只看到一句「审核完成」。成功时 reason 为 null（不污染正常响应）。
         //
@@ -947,27 +878,71 @@ public class CarbonService {
         }
     }
 
+    /**
+     * 验签（布尔兼容入口）。
+     *
+     * <p><b>语义：</b>{@code true}=验过；{@code false}=有钥但都验不过（或过程异常）；
+     * {@code null}=无签名。审核闸门依赖「false 阻止通过」，因此这里<b>保持</b>
+     * fail-closed：密钥缺失/校验异常一律落到 false，绝不让「没法判」变成放行。</p>
+     *
+     * <p><b>「没法判」与「被篡改」的区别不在这里，而在 {@link #verifyReportSignatureDetail}
+     * 的 reason 上：</b>前者不该在 UI 上写「防篡改异常」，后者必须。</p>
+     */
     public Boolean verifyReportSignature(CarbonReport report) {
-        if (report.getSignatureData() == null || report.getSignatureData().isBlank()) {
+        DigitalSignatureService.SignatureVerification detail = verifyReportSignatureDetail(report);
+        if (detail.reason() == DigitalSignatureService.VerificationReason.NO_SIGNATURE) {
             return null; // 无签名（存量/无钥放行）
         }
+        return detail.valid();
+    }
+
+    /**
+     * 验签明细：结论 + 命中的钥 + 理由。详情/审核响应用它填 {@code signatureKeyId}
+     * 等只读字段；{@link #verifyReportSignature} 是它的布尔投影。
+     *
+     * <p><b>载荷必须与签名时同源：</b>这里调 {@code signaturePayload(report)}，
+     * 与 {@code signReportIfPossible}/{@code signReportStrict} 是同一个方法
+     * （最终都在 {@link SignaturePayloads}）。一旦验签路径自己拼载荷，
+     * D-19-01/D-19-02 的约束就会两处漂移，回填也会以「算出来的载荷和签的不一样」失败。</p>
+     *
+     * <p><b>声明的 keyId 只是提示，不是判据：</b>把 {@code report.getSignatureKeyId()}
+     * 传给服务后，未命中会<b>退回遍历</b>。写错的 keyId 不能把真签名判成篡改。</p>
+     */
+    public DigitalSignatureService.SignatureVerification verifyReportSignatureDetail(CarbonReport report) {
+        if (report.getSignatureData() == null || report.getSignatureData().isBlank()) {
+            return new DigitalSignatureService.SignatureVerification(false, null, null, null, false,
+                    DigitalSignatureService.VerificationReason.NO_SIGNATURE);
+        }
         try {
-            // submitterId 即签名企业用户；用其最新公钥验签。
-            // 载荷必须与签名时同源（signaturePayload），否则「签时带产量、验时不带」的
-            // 不对称会让每一份新报告都验签失败。
-            return digitalSignatureService.verifySignature(
+            return digitalSignatureService.verifyAgainstKeyHistory(
                     report.getSubmitterId(),
                     signaturePayload(report),
-                    report.getSignatureData());
+                    report.getSignatureData(),
+                    report.getSignatureKeyId());
         } catch (Exception e) {
+            // 校验过程本身出错（DB/解码等）：归到「无法验证」，不是篡改证据。
             log.warn("Signature verification failed for report {}: {}", report.getReportNo(), e.getMessage());
-            return Boolean.FALSE;
+            return new DigitalSignatureService.SignatureVerification(false, null, null, null, false,
+                    DigitalSignatureService.VerificationReason.VERIFICATION_ERROR);
         }
     }
 
-    private CarbonReportResponse toResponseWithSignature(CarbonReport report, Boolean signatureValid) {
+    /**
+     * 把验签明细同时写进「布尔结论」与「签名归属」两组只读字段。
+     *
+     * <p>布尔仍按「无签名 → null」的老语义，前端已有的三态分支（success / danger / info）
+     * 因此不需要重写；新增的 {@code signatureVerificationReason} 让前端能把
+     * 「密钥缺失/无法验证」从红色「防篡改异常」里分出来。</p>
+     */
+    private CarbonReportResponse toResponseWithSignature(
+            CarbonReport report, DigitalSignatureService.SignatureVerification detail) {
         CarbonReportResponse response = toResponse(report);
-        response.setSignatureValid(signatureValid);
+        boolean noSignature = detail.reason() == DigitalSignatureService.VerificationReason.NO_SIGNATURE;
+        response.setSignatureValid(noSignature ? null : detail.valid());
+        response.setSignatureKeyId(detail.keyId());
+        response.setSignatureKeyVersion(detail.keyVersion());
+        response.setSignatureKeyStatus(detail.keyStatus());
+        response.setSignatureVerificationReason(detail.reason().name());
         return response;
     }
 
@@ -1441,8 +1416,8 @@ public class CarbonService {
         CarbonReport report = carbonReportRepository.findByIdAndDeletedFalse(reportId)
                 .orElseThrow(() -> CarbonException.reportNotFound(reportId));
         assertEnterpriseOwnsReport(currentUser, report, "无权查看其他企业的碳报告");
-        // 与接口文档契约一致：详情响应携带验签结果（无签名 → null）
-        CarbonReportResponse response = toResponseWithSignature(report, verifyReportSignature(report));
+        // 与接口文档契约一致：详情响应携带验签结果（无签名 → null）与命中钥（AC-1）
+        CarbonReportResponse response = toResponseWithSignature(report, verifyReportSignatureDetail(report));
         // 强度评估只在这里做（单条，一次查库）。列表路径 toResponse 刻意不查（N+1）。
         enrichIntensity(response, report);
         // 审核一屏的只读事实：来源声明 / 因子年度与出处 / 净购电量与因子 / 上期 / 轮次。
@@ -1450,7 +1425,9 @@ public class CarbonService {
         enrichReviewScreenFields(response, report);
         if (includeChainHistory) {
             try {
-                response.setChainVersions(getReportChainHistory(currentUser, reportId));
+                // 复用上面已加载并已做过归属校验的实体，不再二次查库、二次校验。
+                // 键（reportNo + id）在这里解析后交给适配器；服务层不猜链上键。
+                response.setChainVersions(chainHistoryOf(report));
             } catch (BlockchainException e) {
                 // 履历是辅助信息：一次 Fabric 抖动不该让企业看不到自己的报告。
                 // chainVersions 留 null（≠ 空列表），前端据此渲染 error 态 + 刷新按钮。
@@ -1477,6 +1454,12 @@ public class CarbonService {
      * 把「读不到」也归一成空列表，前端就会把 Fabric 掉线渲染成中性的「暂无版本记录」——
      * 那正是 T-22-16 声称要消除的混同。</p>
      *
+     * <p><b>Phase 22 读回键修正：</b>改前这里直接调 {@code queryReportHistory(reportId)}，
+     * 只读数字键；而写侧已改按 reportNo 写，于是详情页与对账在真实环境里
+     * 「链上明明有版本，却显示链上查无 / 只有 1 版」。改后传
+     * {@link ReportLedgerRef}（id + reportNo），由适配器同时查 reportNo 键与数字键、
+     * 按链上 reportNo 过滤身份并归并——见 {@link #chainHistoryOf(CarbonReport)}。</p>
+     *
      * @param currentUser 当前用户（企业用户仅限本企业）
      * @param reportId 报告 ID
      * @return 全部版本，最新在前；链上无版本时为空列表（非 null）
@@ -1488,14 +1471,78 @@ public class CarbonService {
                 .orElseThrow(() -> CarbonException.reportNotFound(reportId));
         assertEnterpriseOwnsReport(currentUser, report, "无权查看其他企业碳报告的链上履历");
 
-        List<ChainReportVersionDto> ledgerOrder = blockchainService.queryReportHistory(reportId);
-        if (ledgerOrder == null || ledgerOrder.isEmpty()) {
+        return chainHistoryOf(report);
+    }
+
+    /**
+     * 已加载报告 → 链上履历（最新在前）。详情路径与 {@link #getReportChainHistory} 共用。
+     *
+     * <p>抽出来的理由不只是去重：详情路径已经查过库、也已经做过归属校验，
+     * 再调 {@code getReportChainHistory} 会二次查库 + 二次校验（同一请求两次主键查询）。
+     * 更重要的是键必须在这里一次解析——{@code reportId} 只是数据库地址，
+     * 链上身份是 {@code (id, reportNo)} 这一对。</p>
+     *
+     * <p>顺序：适配器返回账本顺序（旧 → 新），本方法反转成「最新在前」的展示契约；
+     * 空列表＝「链上确实没有」，异常＝「读不到」，两者<b>不</b>互相归一。
+     * 端口返回 {@code null} 按契约违约处理（抛错），不降级成空列表。</p>
+     */
+    private List<ChainReportVersionDto> chainHistoryOf(CarbonReport report) {
+        List<ChainReportVersionDto> ledgerOrder = blockchainService.queryReportHistory(
+                ReportLedgerRef.of(report.getId(), report.getReportNo()));
+        // 端口契约第 3 条（BlockchainServicePort#queryReportHistory）：null 在这一层只表示
+        // 「调用失败」，而调用失败以异常表达；空列表才是「链上确实一个版本都没有」。
+        // 所以 null 绝不能与空列表归一：归一之后，任何一个未来实现返回 null，
+        // 前端都会把它渲染成中性的「链上暂无版本记录」——正是 T-22-16 要消除的混同。
+        // 这是一条 fail-closed 的防御分支：宁可给一个可定位的 500，也不要一句假的「没有」。
+        if (ledgerOrder == null) {
+            throw BlockchainException.chaincodeInvokeFailed("QueryReportHistory",
+                    "端口返回 null，违反「读不到必须以异常表达」的契约，不得归一为空列表");
+        }
+        if (ledgerOrder.isEmpty()) {
             return List.of();
         }
-        // 端口承诺「账本顺序（旧 → 新）」；展示要「最新在前」，反转留在这里
         List<ChainReportVersionDto> newestFirst = new ArrayList<>(ledgerOrder);
         java.util.Collections.reverse(newestFirst);
         return newestFirst;
+    }
+
+    /**
+     * 按数据库报告 ID 读回链上最新一版原始快照（{@code GET /blockchain/report/{id}} 的服务端半边）。
+     *
+     * <p><b>改前用户看到什么：</b>该端点在 Phase 22 写侧切键之后只查数字键，于是新建/重提过的
+     * 报告快照读成 {@code data:null}（表现为「链上无此记录」），而链上其实有该报告的版本；
+     * ids 6/7/8/12/13 这类只在数字键下有版本的存量报告反而能读到。
+     * <b>改后：</b>链路是「请求 ID → 库内实体 → (id, reportNo) → 适配器跨键读取」，
+     * 与详情页履历、对账用同一套身份与归并规则，因此三处对「最新一版」的答案一致。</p>
+     *
+     * <p><b>鉴权面不变：</b>调用者仍只能按数字 ID 寻址，reportNo 由服务端解析，
+     * 不接受客户端传链上键。归属校验复用 {@link #assertEnterpriseOwnsReport}
+     * （审阅角色可跨企业；企业角色仅限本企业——端点本身的 {@code @PreAuthorize}
+     * 仍是 ADMIN/REVIEWER/THIRD_PARTY，未放宽）。</p>
+     *
+     * <p><b>两种「没有」必须可分辨（判据 4(b)）：</b></p>
+     * <ol>
+     *   <li><b>库内无此报告</b> → 抛 {@code REPORT_NOT_FOUND}（与 {@code GET /carbon/reports/{id}}
+     *       同一语义）。理由：链上身份是 {@code (id, reportNo)} 这一对，库里没有这个 ID
+     *       就不存在任何「可归属」的期望值，链条根本无从判定——这不是「链上查无」，
+     *       而是被寻址的对象不存在。此前两种「没有」都返回 {@code data:null}，
+     *       监管无法区分「这份报告从没上链」与「这个 ID 根本不存在」。</li>
+     *   <li><b>库内有报告、链上无可归属版本</b> → 返回 {@code null}，由控制器给出
+     *       明确的「链上无该报告的存证版本」文案（200 + data:null，不是 404）。</li>
+     * </ol>
+     *
+     * @param currentUser 当前用户
+     * @param reportId 数据库报告 ID
+     * @return 链上快照 JSON 原文；库内有报告但链上无可归属版本时为 {@code null}
+     * @throws CarbonException 库内无此报告（REPORT_NOT_FOUND）
+     */
+    @Transactional(readOnly = true)
+    public String getReportChainSnapshot(JwtUserDetails currentUser, Long reportId) {
+        CarbonReport report = carbonReportRepository.findByIdAndDeletedFalse(reportId)
+                .orElseThrow(() -> CarbonException.reportNotFound(reportId));
+        assertEnterpriseOwnsReport(currentUser, report, "无权查看其他企业碳报告的链上快照");
+        return blockchainService.queryReportSnapshot(
+                ReportLedgerRef.of(report.getId(), report.getReportNo()));
     }
 
     /**
@@ -1669,7 +1716,10 @@ public class CarbonService {
         calculateEmissions(report);
 
         // 旧签名覆盖的是旧 emissionData，内容一变必然失效，先清空。
+        // keyId 必须一起清：它回答的是「这份签名是谁产生的」，签名没了它就无意义，
+        // 留着会让下一轮验签拿一把本次签名无关的钥当快路径提示。
         report.setSignatureData(null);
+        report.setSignatureKeyId(null);
 
         // 立刻用企业私钥重签——**而不是**把「签名」这件事留到 submit。
         // 理由：留到 submit 的话，一份从未签名的新草稿与一份「编辑后签名丢失」的草稿
@@ -2128,9 +2178,10 @@ public class CarbonService {
      * 列表批量方法 {@code findMaxRoundNoByReportIds} 只服务分页。</p>
      */
     private void enrichReviewScreenFields(CarbonReportResponse response, CarbonReport report) {
-        // (i) 来源声明：判据是 type 非空（与 readDataSourceNode 的验签口径逐字一致）。
-        //     未声明 → 整体 null，前端渲染中性 chip；绝不因 voucherNo 为空判「未声明」。
-        JsonNode dataSourceNode = readDataSourceNode(report.getEmissionData());
+        // (i) 来源声明：判据是 type 非空（与 SignaturePayloads 的验签口径逐字一致——
+        //     同一个方法，不是两份实现）。未声明 → 整体 null，前端渲染中性 chip；
+        //     绝不因 voucherNo 为空判「未声明」。
+        JsonNode dataSourceNode = SignaturePayloads.dataSourceNode(report.getEmissionData(), objectMapper);
         if (dataSourceNode != null) {
             response.setDataSource(DataSourceDeclarationDto.builder()
                     .type(textOrNull(dataSourceNode, "type"))
