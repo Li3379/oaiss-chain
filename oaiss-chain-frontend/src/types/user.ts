@@ -1,3 +1,5 @@
+import type { PagedItems } from './api'
+
 /** User info returned by profile and user detail endpoints. */
 export interface UserInfoResponse {
   userId: number
@@ -93,3 +95,31 @@ export interface EnterpriseQuotaResponse {
   remainingQuota: number | string
   usageRate: number | string
 }
+
+/**
+ * 配额变动流水（`GET /enterprise/quota/transactions` 的只读行）。
+ *
+ * <p>字段与后端 {@code QuotaTransaction} 一致：`tradableBefore/After` 是**可交易余额**
+ * 的前后值，相邻两条流水的 after/before 必须相等——这正是配额账本能被对账的前提。
+ * `enterprise` 的碳配额四字段仍是余额唯一真相源，本类型只读不写。
+ */
+export interface QuotaTransactionRow {
+  id: number
+  txNo: string
+  enterpriseId: number
+  /** FREEZE 冻结 / UNFREEZE 解冻 / TRANSFER 成交扣减 / INCREASE 买入增加 / ROLLBACK 驳回回滚 */
+  changeType: string
+  amount: number | string
+  tradableBefore: number | string
+  tradableAfter: number | string
+  frozenBefore?: number | string
+  frozenAfter?: number | string
+  /** AUCTION / P2P / AUDIT / MANUAL */
+  source?: string | null
+  relatedTradeId?: number | null
+  relatedReportId?: number | null
+  remark?: string | null
+  createdAt: string
+}
+
+export type QuotaTransactionPage = PagedItems<QuotaTransactionRow>

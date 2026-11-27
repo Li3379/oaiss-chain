@@ -11,7 +11,7 @@
  */
 import request from './request'
 import type { EnterpriseAdmissionResponse } from '../types/admin'
-import type { EnterpriseQuotaResponse, EnterpriseResponse } from '../types/user'
+import type { EnterpriseQuotaResponse, EnterpriseResponse, QuotaTransactionPage } from '../types/user'
 
 /**
  * 【业务功能】：获取当前登录企业的主体工商档案与资质信息
@@ -31,6 +31,21 @@ export function getEnterpriseInfo(): Promise<EnterpriseResponse> {
  */
 export function getQuotaInfo(): Promise<EnterpriseQuotaResponse> {
   return request.get('/enterprise/quota')
+}
+
+/**
+ * 【业务功能】：分页查询本企业配额变动流水（只读，逐笔含变动前后可交易余额）
+ * 【对应前端页面】：EnterpriseInfo.vue (/enterprise/info) 「配额账本」面板
+ * 【界面触发操作】：进入企业信息页自动加载；用于定位「可交易额度为什么是这个数」
+ * 【后端对应端点】：EnterpriseController -> GET /enterprise/quota/transactions
+ *
+ * <p>企业身份只从 JWT 取，端点不接受 enterpriseId 入参——结构上无法读他企业账本。
+ * 总数/分页形态由 request 拦截器归一为 `{ items, total, ... }`。
+ */
+export function getQuotaTransactions(pageNum = 1, pageSize = 20): Promise<QuotaTransactionPage> {
+  return request.get('/enterprise/quota/transactions', {
+    params: { page: pageNum, size: pageSize },
+  })
 }
 
 /**

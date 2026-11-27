@@ -1,0 +1,58 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Login.vue > snapshot > matches DOM snapshot 1`] = `
+"<div data-v-08aaad4e="" class="login-page">
+  <!-- 左栏：品牌叙事 + 存证凭证 + 实拍配图（pen Aside 760px / 浅色 shell） -->
+  <aside data-v-08aaad4e="" class="brand-panel">
+    <header data-v-08aaad4e="" class="brand-mark"><span data-v-08aaad4e="" class="brand-mark__badge" aria-hidden="true"><i data-v-08aaad4e="" class="el-icon" style="font-size: 17px;"><svg data-v-08aaad4e="" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><path fill="currentColor" d="M715.648 625.152 670.4 579.904l90.496-90.56c75.008-74.944 85.12-186.368 22.656-248.896-62.528-62.464-173.952-52.352-248.96 22.656L444.16 353.6l-45.248-45.248 90.496-90.496c100.032-99.968 251.968-110.08 339.456-22.656 87.488 87.488 77.312 239.424-22.656 339.456l-90.496 90.496zm-90.496 90.496-90.496 90.496C434.624 906.112 282.688 916.224 195.2 828.8c-87.488-87.488-77.312-239.424 22.656-339.456l90.496-90.496 45.248 45.248-90.496 90.56c-75.008 74.944-85.12 186.368-22.656 248.896 62.528 62.464 173.952 52.352 248.96-22.656l90.496-90.496zm0-362.048 45.248 45.248L398.848 670.4 353.6 625.152z"></path></svg></i></span><span data-v-08aaad4e="" class="brand-mark__col"><strong data-v-08aaad4e="">双碳链动系统</strong><em data-v-08aaad4e="">OAISS CHAIN PLATFORM</em></span></header>
+    <div data-v-08aaad4e="" class="brand-mid">
+      <h1 data-v-08aaad4e="" class="brand-headline">每一次提交，都留下可验证的痕迹。</h1>
+      <p data-v-08aaad4e="" class="brand-narrative">报告经企业私钥签名后进入审核，审核通过即自动写入联盟链。任何一次改动都会留下新版本，旧版本不会被覆盖。</p><!-- 链上存证凭证：登录态未知时如实呈现「待同步」，不编造链上数据 -->
+      <section data-v-08aaad4e="" class="proof-card" aria-label="最近一次存证">
+        <header data-v-08aaad4e="" class="proof-card__head"><span data-v-08aaad4e="" class="proof-card__caps">最近一次存证</span><span data-v-08aaad4e="" class="proof-card__stamp">等待链上同步</span></header>
+        <div data-v-08aaad4e="" class="proof-card__body"><span data-v-08aaad4e="" class="proof-card__key">交易哈希</span><span data-v-08aaad4e="" class="proof-card__value">登录后可查看贵司的存证哈希</span></div>
+      </section>
+    </div>
+    <figure data-v-08aaad4e="" class="brand-art"><img data-v-08aaad4e="" src="/src/assets/pen/forest-aerial.jpg" alt="每一次提交，都留下可验证的痕迹。" loading="eager" decoding="async"></figure>
+    <footer data-v-08aaad4e="" class="brand-foot"><span data-v-08aaad4e="" class="brand-foot__copyright">© 2026 双碳链动 · 中国碳排放权注册登记机构</span><span data-v-08aaad4e="" class="brand-foot__version">v1.5.3</span></footer>
+  </aside><!-- 右栏：392px 登录卡 -->
+  <main data-v-08aaad4e="" class="form-panel"><a data-v-08aaad4e="" href="/official-home" class="back-home"><i data-v-08aaad4e="" class="el-icon" style="font-size: 14px;"><svg data-v-08aaad4e="" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+          <path fill="currentColor" d="M512 128 128 447.936V896h255.936V640H640v256h255.936V447.936z"></path>
+        </svg></i><span data-v-08aaad4e="">返回官网首页</span></a>
+    <div data-v-08aaad4e="" class="form-card">
+      <h1 data-v-08aaad4e="" class="form-card__title">登录</h1>
+      <p data-v-08aaad4e="" class="form-card__subtitle">使用企业账号或监管机构账号进入系统。</p>
+      <form data-v-08aaad4e="" model="[object Object]" rules="[object Object]" label-position="top" aria-label="login form" scroll-to-error="">
+        <div data-v-08aaad4e="" class="el-form-item"><input data-v-08aaad4e="" value=""></div>
+        <div data-v-08aaad4e="" class="el-form-item"><input data-v-08aaad4e="" value=""></div>
+        <div data-v-08aaad4e="" class="el-form-item captcha-item">
+          <div data-v-08aaad4e="" class="captcha-row"><input data-v-08aaad4e="" value=""><img data-v-08aaad4e="" src="data:image/png;base64,abc123" class="captcha-image" alt="验证码"></div>
+        </div>
+        <div data-v-08aaad4e="" class="form-options"><label data-v-08aaad4e=""><input type="checkbox" checked="">记住账号</label></div><!-- 账号锁定：常驻提示（toast 2 秒就没了，不足以告知「还要等 N 分钟」） -->
+        <!--v-if--><button data-v-08aaad4e="" type="button" class="submit-btn">
+          <!--v-if--><span data-v-08aaad4e="">进入系统</span>
+        </button>
+      </form><!-- 首次登录指引（pen Hint：noteBg 底 + 发丝线） -->
+      <p data-v-08aaad4e="" class="login-hint">首次登录请使用管理员分配的初始账号；登录后前往「个人中心」生成 RSA 密钥对，用于报告签名。</p>
+      <div data-v-08aaad4e="" class="demo-block">
+        <p data-v-08aaad4e="" class="demo-label">演示账号快捷填充（验证码仍需输入）</p>
+        <div data-v-08aaad4e="" class="demo-grid"><button data-v-08aaad4e="" type="button" class="demo-chip"><i data-v-08aaad4e="" class="el-icon" style="font-size: 14px;"><svg data-v-08aaad4e="" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+                <path fill="currentColor" d="M192 128v704h384V128zm-32-64h448a32 32 0 0 1 32 32v768a32 32 0 0 1-32 32H160a32 32 0 0 1-32-32V96a32 32 0 0 1 32-32"></path>
+                <path fill="currentColor" d="M256 256h256v64H256zm0 192h256v64H256zm0 192h256v64H256zm384-128h128v64H640zm0 128h128v64H640zM64 832h896v64H64z"></path>
+                <path fill="currentColor" d="M640 384v448h192V384zm-32-64h256a32 32 0 0 1 32 32v512a32 32 0 0 1-32 32H608a32 32 0 0 1-32-32V352a32 32 0 0 1 32-32"></path>
+              </svg></i><span data-v-08aaad4e="">企业用户</span></button><button data-v-08aaad4e="" type="button" class="demo-chip"><i data-v-08aaad4e="" class="el-icon" style="font-size: 14px;"><svg data-v-08aaad4e="" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+                <path fill="currentColor" d="M512 896a384 384 0 1 0 0-768 384 384 0 0 0 0 768m0 64a448 448 0 1 1 0-896 448 448 0 0 1 0 896"></path>
+                <path fill="currentColor" d="M745.344 361.344a32 32 0 0 1 45.312 45.312l-288 288a32 32 0 0 1-45.312 0l-160-160a32 32 0 1 1 45.312-45.312L480 626.752z"></path>
+              </svg></i><span data-v-08aaad4e="">审核员</span></button><button data-v-08aaad4e="" type="button" class="demo-chip"><i data-v-08aaad4e="" class="el-icon" style="font-size: 14px;"><svg data-v-08aaad4e="" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+                <path fill="currentColor" d="M544 768v128h192a32 32 0 1 1 0 64H288a32 32 0 1 1 0-64h192V768H192A128 128 0 0 1 64 640V256a128 128 0 0 1 128-128h640a128 128 0 0 1 128 128v384a128 128 0 0 1-128 128zM192 192a64 64 0 0 0-64 64v384a64 64 0 0 0 64 64h640a64 64 0 0 0 64-64V256a64 64 0 0 0-64-64z"></path>
+              </svg></i><span data-v-08aaad4e="">监管机构</span></button><button data-v-08aaad4e="" type="button" class="demo-chip"><i data-v-08aaad4e="" class="el-icon" style="font-size: 14px;"><svg data-v-08aaad4e="" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+                <path fill="currentColor" d="M224 160a64 64 0 0 0-64 64v576a64 64 0 0 0 64 64h576a64 64 0 0 0 64-64V224a64 64 0 0 0-64-64zm0-64h576a128 128 0 0 1 128 128v576a128 128 0 0 1-128 128H224A128 128 0 0 1 96 800V224A128 128 0 0 1 224 96"></path>
+                <path fill="currentColor" d="M384 416a64 64 0 1 0 0-128 64 64 0 0 0 0 128m0 64a128 128 0 1 1 0-256 128 128 0 0 1 0 256"></path>
+                <path fill="currentColor" d="M480 320h256q32 0 32 32t-32 32H480q-32 0-32-32t32-32m160 416a64 64 0 1 0 0-128 64 64 0 0 0 0 128m0 64a128 128 0 1 1 0-256 128 128 0 0 1 0 256"></path>
+                <path fill="currentColor" d="M288 640h256q32 0 32 32t-32 32H288q-32 0-32-32t32-32"></path>
+              </svg></i><span data-v-08aaad4e="">管理员</span></button></div>
+      </div>
+    </div><button data-v-08aaad4e="" type="button" class="back-home--mobile">返回官网首页</button>
+  </main>
+</div>"
+`;

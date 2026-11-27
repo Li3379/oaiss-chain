@@ -125,7 +125,7 @@ public class CarbonCoinController {
      */
     @AuditLog(module = "碳币管理", action = "GETTRANSACTIONS", description = "碳币管理 GETTRANSACTIONS")
     @GetMapping("/transactions")
-    @Operation(summary = "交易流水", description = "查询碳币交易流水记录，支持按交易类型筛选，分页返回。不传userId时查询当前用户。")
+    @Operation(summary = "交易流水", description = "查询碳币交易流水记录，支持按交易类型（1-充值, 2-购买配额, 3-出售配额, 4-历史转账遗留值, 5-发放, 6-回收, 7-兑换配额, 8-挂单冻结, 9-解冻, 10-撮合扣划冻结, 11-P2P冻结转出）筛选，分页返回。不传userId时查询当前用户。")
     @ApiResponses(value = {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "成功获取交易流水"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "参数无效"),
@@ -134,7 +134,7 @@ public class CarbonCoinController {
     @SecurityRequirement(name = "Bearer Authentication")
     public ApiResponse<Page<CarbonCoinTransaction>> getTransactions(
             @Parameter(description = "用户ID（不传则查询当前用户）", example = "1") @RequestParam(required = false) Long userId,
-            @Parameter(description = "交易类型：1-充值, 2-购买配额, 3-出售配额, 4-历史转账遗留值（转账功能已下线）", example = "1") @RequestParam(required = false) Integer txType,
+            @Parameter(description = "交易类型：1-充值, 2-购买配额, 3-出售配额, 4-历史转账遗留值（转账功能已下线）, 5-发放, 6-回收, 7-兑换配额, 8-挂单冻结, 9-解冻, 10-撮合扣划冻结, 11-P2P 冻结转出", example = "1") @RequestParam(required = false) Integer txType,
             @Parameter(description = "页码（从1开始）", example = "1") @RequestParam(defaultValue = "1") Integer page,
             @Parameter(description = "每页大小", example = "20") @RequestParam(defaultValue = "20") Integer size,
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser) {

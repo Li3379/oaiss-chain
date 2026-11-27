@@ -39,6 +39,36 @@ vi.mock('../../api/enterprise', () => ({
     })
   ),
   updateContact: vi.fn(() => Promise.resolve()),
+  // 配额账本：两笔首尾相接的变动，末笔 after=3000 与 quotaInfo.tradableQuota 一致 → 一致
+  // 时间必须晚于 QUOTA_LEDGER_AUDIT_FROM：审计起点之前的流水按设计不参与判定
+  // （那正是本轮刻意不给「已对平」结论的历史区间），放在前面就验证不到链式结论了。
+  getQuotaTransactions: vi.fn(() =>
+    Promise.resolve({
+      items: [
+        {
+          id: 1,
+          txNo: 'QT001',
+          enterpriseId: 1,
+          changeType: 'INCREASE',
+          amount: 1000,
+          tradableBefore: 0,
+          tradableAfter: 1000,
+          createdAt: '2026-11-27T10:00:00',
+        },
+        {
+          id: 2,
+          txNo: 'QT002',
+          enterpriseId: 1,
+          changeType: 'INCREASE',
+          amount: 2000,
+          tradableBefore: 1000,
+          tradableAfter: 3000,
+          createdAt: '2026-11-28T10:00:00',
+        },
+      ],
+      total: 2,
+    })
+  ),
 }))
 
 vi.mock('../../api/carbonCoin', () => ({
@@ -59,7 +89,7 @@ vi.mock('vue-i18n', () => ({
 }))
 
 import EnterpriseInfo from '../enterprise/EnterpriseInfo.vue'
-import { getEnterpriseInfo, getQuotaInfo, updateContact } from '../../api/enterprise'
+import { getEnterpriseInfo, getQuotaInfo, getQuotaTransactions, updateContact } from '../../api/enterprise'
 import { getMyAccount } from '../../api/carbonCoin'
 import { ElMessage } from 'element-plus'
 
@@ -106,14 +136,6 @@ describe('EnterpriseInfo.vue', () => {
     vi.clearAllMocks()
   })
 
-  it('renders loading state', () => {
-    const wrapper = mount(EnterpriseInfo, { global: { stubs } })
-    expect(wrapper.exists()).toBe(true)
-    // 页面骨架已由 el-card 迁移为 pen 面板，断言落点随之改为面板容器
-    expect(wrapper.find('.pen-panel').exists()).toBe(true)
-    wrapper.unmount()
-  })
-
   it('displays enterprise info when loaded', async () => {
     const wrapper = mount(EnterpriseInfo, { global: { stubs } })
     await flushPromises()
@@ -151,6 +173,30 @@ describe('EnterpriseInfo.vue', () => {
     const wrapper = mount(EnterpriseInfo, { global: { stubs } })
     await flushPromises()
     expect(ElMessage.error).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('配额账本独立加载，并给出「首尾相接」的对账结论', async () => {
+    const wrapper = mount(EnterpriseInfo, { global: { stubs } })
+    await flushPromises()
+
+    // 与 fetchInfo 分开加载：分页取本企业流水
+    expect(getQuotaTransactions).toHaveBeenCalledWith(1, 10)
+    expect(wrapper.find('[data-testid="quota-ledger-panel"]').exists()).toBe(true)
+    // 两笔连续 + 末笔等于可交易配额 → 一致（本用例 vue-i18n 被 mock 成返回键名）
+    expect(wrapper.find('[data-testid="ledger-recon-status"]').text()).toBe('common.recon.statusMatched')
+    wrapper.unmount()
+  })
+
+  it('配额账本加载失败不影响主体档案与配额卡片', async () => {
+    vi.mocked(getQuotaTransactions).mockRejectedValueOnce(new Error('network error'))
+    const wrapper = mount(EnterpriseInfo, { global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="quota-ledger-panel"]').exists()).toBe(true)
+    // 档案与配额仍渲染（DataPanel 的错误占位只落在账本面板内）
+    expect(wrapper.findAll('.el-descriptions').length).toBeGreaterThanOrEqual(2)
+    expect(wrapper.text()).toContain('Test Corp')
     wrapper.unmount()
   })
 })

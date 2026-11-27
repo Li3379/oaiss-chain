@@ -48,7 +48,20 @@ public class CarbonCoinService {
     private final QuotaLedgerService quotaLedgerService;
 
     /**
-     * 交易类型
+     * 交易类型。
+     *
+     * <p><b>4 永久保留、禁止复用</b>：{@code V1__init_schema.sql} 的列注释与存量数据里
+     * 4 = 历史转账（功能已下线）。把新语义塞进 4 会让全部历史行在报表/界面里被重标，
+     * 并让下面的冻结量求和式横跨两段互斥语义。新类型一律从 8 起顺延。
+     *
+     * <p><b>为什么冻结类必须有独立类型</b>：{@code carbon_coin_transaction} 只有
+     * {@code balance_before/after}（可用余额），没有 frozen 前后列。冻结余额靠
+     * <pre>frozen = Σ(amount, tx_type=8) − Σ(9) − Σ(10) − Σ(11)</pre>
+     * 恢复，成立的前提正是「四类互斥 + amount 记实际发生量」。若冻结/扣划复用 2/3，
+     * 该式无从表达，冻结量永远无法与账户对账。
+     *
+     * <p><b>诚实边界</b>：上式只对「审计起点之后」成立——起点时点的 frozen 快照
+     * 无法从历史流水推得，本系统不重算、不伪造（前端标注「历史区间不可对账」）。
      */
     public static final int TX_TYPE_RECHARGE = 1;
     public static final int TX_TYPE_BUY_QUOTA = 2;
@@ -59,6 +72,14 @@ public class CarbonCoinService {
     public static final int TX_TYPE_CLAWBACK = 6;
     /** 碳币兑换配额：1 枚碳币换 1 吨排放权 */
     public static final int TX_TYPE_REDEEM_QUOTA = 7;
+    /** 挂单冻结：可用余额 → 冻结余额（可用真的减少，故 before ≠ after） */
+    public static final int TX_TYPE_FREEZE = 8;
+    /** 解冻：冻结 → 可用（撤单 / 拍卖差价退回），amount 记 clamp 后的实际量 */
+    public static final int TX_TYPE_UNFREEZE = 9;
+    /** 撮合成交扣划冻结：可用余额通常不动，故 before == after 是事实陈述 */
+    public static final int TX_TYPE_SETTLE_FROZEN = 10;
+    /** P2P 卖方冻结转出：币转给买方，卖方可用余额不变（before == after） */
+    public static final int TX_TYPE_TRANSFER_FROZEN_OUT = 11;
 
     /** 碳币精度：与 carbon_coin_account.balance 列一致 */
     private static final int COIN_SCALE = 2;
@@ -161,6 +182,22 @@ public class CarbonCoinService {
     @DistributedLock(key = "'carbon:coin:' + #userId", expireTime = 30)
     @Transactional
     public CarbonCoinAccountResponse freezeBalance(Long userId, BigDecimal amount) {
+        return freezeBalance(userId, amount, "挂单冻结碳币");
+    }
+
+    /**
+     * 冻结碳币（带流水备注）。
+     *
+     * <p>与两参版本共用同一实现；两参版本保留是为了既有调用点与测试的编译面不变。
+     *
+     * @param remark 流水备注，说明这次冻结的业务动因
+     */
+    @DistributedLock(key = "'carbon:coin:' + #userId", expireTime = 30)
+    @Transactional
+    public CarbonCoinAccountResponse freezeBalance(Long userId, BigDecimal amount, String remark) {
+        // 正数校验必须先行：缺了它，负数冻结会通过 validateBalance（那里只比 balance >= amount），
+        // 结果是「可用余额 +100、冻结 -100」——凭空造出一笔资产。
+        requirePositive(amount, "冻结");
         // 挂单入口：账户不存在时自动创建（余额 0）。
         //
         // 不能用 getAccountEntity——企业第一次挂单时通常还没有碳币账户
@@ -171,10 +208,17 @@ public class CarbonCoinService {
         validateAccountActive(account);
         validateBalance(account, amount);
 
-        account.setBalance(account.getBalance().subtract(amount));
-        BigDecimal currentFrozen = account.getFrozenBalance() != null ? account.getFrozenBalance() : BigDecimal.ZERO;
+        BigDecimal balanceBefore = nz(account.getBalance());
+        BigDecimal balanceAfter = balanceBefore.subtract(amount);
+        account.setBalance(balanceAfter);
+        BigDecimal currentFrozen = nz(account.getFrozenBalance());
         account.setFrozenBalance(currentFrozen.add(amount));
         accountRepository.save(account);
+
+        // 冻结**真的**动了可用余额，因此 before/after 必须不相等。
+        // 若照「D2/D3 的余额不变」口径去写，这里会造出一笔「冻结 300、余额不动」的新假账。
+        saveTransaction(userId, TX_TYPE_FREEZE, amount, balanceBefore, balanceAfter,
+                null, null, remark);
 
         log.info("碳币资金冻结: userId={}, amount={}, available={}, frozen={}",
                 userId, amount, account.getBalance(), account.getFrozenBalance());
@@ -187,19 +231,34 @@ public class CarbonCoinService {
     @DistributedLock(key = "'carbon:coin:' + #userId", expireTime = 30)
     @Transactional
     public CarbonCoinAccountResponse unfreezeBalance(Long userId, BigDecimal amount) {
+        requirePositive(amount, "解冻");
         // 与 freezeBalance 对称：撤单入口也用自动建账户，
         // 否则「挂单时自动建了账户、撤单时找不到」这种不对称会在边缘场景炸掉。
         CarbonCoinAccount account = getOrCreateAccountEntity(userId);
         validateAccountActive(account);
 
-        BigDecimal currentFrozen = account.getFrozenBalance() != null ? account.getFrozenBalance() : BigDecimal.ZERO;
+        BigDecimal currentFrozen = nz(account.getFrozenBalance());
         if (currentFrozen.compareTo(amount) < 0) {
             amount = currentFrozen; // 防止扣成负数
         }
 
+        // clamp 后为 0：没有可解冻的东西。0 元流水会污染冻结量求和式与笔数统计，
+        // 因此不写流水、不落库，直接返回当前状态。
+        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+            log.info("碳币解冻跳过: userId={} 无可解冻金额（frozen={}），不写流水", userId, currentFrozen);
+            return toResponse(account);
+        }
+
+        BigDecimal balanceBefore = nz(account.getBalance());
+        BigDecimal balanceAfter = balanceBefore.add(amount);
         account.setFrozenBalance(currentFrozen.subtract(amount));
-        account.setBalance(account.getBalance().add(amount));
+        account.setBalance(balanceAfter);
         accountRepository.save(account);
+
+        // amount 记的是**实际解冻量**（clamp 之后），不是请求量——记请求量会让流水
+        // amount 与账户变动不一致，等于亲手制造一条对不上的账。
+        saveTransaction(userId, TX_TYPE_UNFREEZE, amount, balanceBefore, balanceAfter,
+                null, null, "撤单解冻碳币");
 
         log.info("碳币资金解冻: userId={}, amount={}, available={}, frozen={}",
                 userId, amount, account.getBalance(), account.getFrozenBalance());
@@ -212,24 +271,37 @@ public class CarbonCoinService {
     @DistributedLock(key = "'carbon:coin:' + #userId", expireTime = 30)
     @Transactional
     public CarbonCoinAccountResponse deductFrozenBalance(Long userId, BigDecimal amount, BigDecimal quota, Long tradeId) {
+        requirePositive(amount, "冻结扣划");
         CarbonCoinAccount account = getAccountEntity(userId);
         validateAccountActive(account);
 
-        BigDecimal currentFrozen = account.getFrozenBalance() != null ? account.getFrozenBalance() : BigDecimal.ZERO;
+        BigDecimal balanceBefore = nz(account.getBalance());
+        BigDecimal currentFrozen = nz(account.getFrozenBalance());
         if (currentFrozen.compareTo(amount) < 0) {
-            // 如果冻结金额不足（极端边缘情况），则从冻结和可用补齐
-            account.setFrozenBalance(BigDecimal.ZERO);
+            // 冻结不足（冻结数据漂移的极端情况）：从冻结和可用补齐。
             BigDecimal shortfall = amount.subtract(currentFrozen);
-            account.setBalance(account.getBalance().subtract(shortfall));
+            if (balanceBefore.compareTo(shortfall) < 0) {
+                // 绝不写负余额：可用余额不够补差额时明确失败，让上游回滚整笔成交。
+                // 静默扣成负数会把「账已失衡」藏进一个看起来正常的账户里。
+                log.error("碳币冻结扣划失败，可用余额不足以补齐差额: userId={}, 需扣={}, 冻结={}, 可用={}, 差额={}",
+                        userId, amount, currentFrozen, balanceBefore, shortfall);
+                throw new BusinessException(4005, "碳币余额不足，无法完成冻结扣划");
+            }
+            account.setFrozenBalance(BigDecimal.ZERO);
+            account.setBalance(balanceBefore.subtract(shortfall));
         } else {
             account.setFrozenBalance(currentFrozen.subtract(amount));
         }
 
-        account.setTotalSpent(account.getTotalSpent().add(amount));
+        account.setTotalSpent(nz(account.getTotalSpent()).add(amount));
         accountRepository.save(account);
 
-        saveTransaction(userId, TX_TYPE_BUY_QUOTA, amount,
-                account.getBalance().add(amount), account.getBalance(), quota, tradeId, "撮合成交扣除冻结碳币");
+        // 旧实现把期初写成「当前余额 + amount」——那是编造出来的数字（余额根本没动）。
+        // 现在 before/after 一律取落库后账户上的真实可用余额：足额分支两者相等是事实，
+        // 不足分支 before − after = shortfall 也是事实。冻结侧由 txType + amount 承载。
+        BigDecimal balanceAfter = nz(account.getBalance());
+        saveTransaction(userId, TX_TYPE_SETTLE_FROZEN, amount, balanceBefore, balanceAfter,
+                quota, tradeId, "撮合成交扣除冻结碳币");
 
         log.info("碳币冻结扣划: userId={}, amount={}, quota={}, tradeId={}", userId, amount, quota, tradeId);
         return toResponse(account);
@@ -264,6 +336,18 @@ public class CarbonCoinService {
     private void validateBalance(CarbonCoinAccount account, BigDecimal amount) {
         if (account.getBalance().compareTo(amount) < 0) {
             throw new BusinessException(4005, "碳币余额不足");
+        }
+    }
+
+    /**
+     * 金额必须为正数。
+     *
+     * <p>{@link #validateBalance} 只比 {@code balance >= amount}，对负数恒成立；
+     * 若不在这里拦住，{@code freezeBalance(user, -100)} 会把可用余额加 100、冻结减 100。
+     */
+    private void requirePositive(BigDecimal amount, String action) {
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(4001, action + "数量必须为正数");
         }
     }
 
@@ -510,6 +594,7 @@ public class CarbonCoinService {
         }
 
         // 卖方：冻结减少（币已转出，不回到可用余额）
+        BigDecimal sellerBalanceBefore = nz(seller.getBalance());
         seller.setFrozenBalance(frozen.subtract(amount));
         accountRepository.save(seller);
 
@@ -518,9 +603,14 @@ public class CarbonCoinService {
         buyer.setBalance(buyerAfter);
         accountRepository.save(buyer);
 
-        saveTransaction(sellerUserId, TX_TYPE_SELL_QUOTA, amount,
-                nz(seller.getBalance()), nz(seller.getBalance()), null, tradeId,
+        // 卖方行用独立类型 11：旧实现借 3（出售配额）表达「冻结转出」，只能靠
+        // relatedQuota == null 这种隐式约定与真实出售区分，假流水因此长期藏得住。
+        // 卖方可用余额确实没动，所以 before == after 是事实陈述，冻结侧由类型 + amount 承载。
+        saveTransaction(sellerUserId, TX_TYPE_TRANSFER_FROZEN_OUT, amount,
+                sellerBalanceBefore, sellerBalanceBefore, null, tradeId,
                 String.format("P2P 转让碳币 %s 枚（冻结转出）", amount.toPlainString()));
+        // 买方行保留 2（购买配额）：其 before/after 本来就是真值，且不参与冻结量求和，
+        // 改动面压到最小。
         saveTransaction(buyerUserId, TX_TYPE_BUY_QUOTA, amount,
                 buyerBefore, buyerAfter, null, tradeId,
                 String.format("P2P 接收碳币 %s 枚", amount.toPlainString()));

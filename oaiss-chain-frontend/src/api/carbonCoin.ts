@@ -13,7 +13,7 @@ import type {
   CarbonCoinAccountResponse,
   CarbonCoinRechargeRequest,
   CarbonCoinTransactionPage,
-  PageRequest,
+  CarbonCoinTransactionQuery,
 } from '../types'
 
 /**
@@ -27,12 +27,14 @@ export function getMyAccount(): Promise<CarbonCoinAccountResponse> {
 }
 
 /**
- * 【业务功能】：分页查询碳币账户收支交易明细
+ * 【业务功能】：分页查询碳币账户收支交易明细（支持按交易类型筛选）
  * 【对应前端页面】：CarbonCoin.vue (/enterprise/carbon-coin/account)
- * 【界面触发操作】：查看“交易明细”表格，展示充值、扣减与交易结算记录
+ * 【界面触发操作】：查看“交易明细”表格，展示充值、扣减与交易结算记录；顶部按类型筛选
  * 【后端对应端点】：CarbonCoinController -> GET /carbon-coin/transactions
+ *
+ * <p>`txType` 由后端 Controller/Service 双分支原生支持，本函数只是把它透传出去。
  */
-export function getTransactions(params?: PageRequest): Promise<CarbonCoinTransactionPage> {
+export function getTransactions(params?: CarbonCoinTransactionQuery): Promise<CarbonCoinTransactionPage> {
   return request.get('/carbon-coin/transactions', { params })
 }
 
@@ -44,10 +46,20 @@ export function getTransactions(params?: PageRequest): Promise<CarbonCoinTransac
  * 【后端对应端点】：CarbonCoinController -> POST /carbon-coin/redeem-quota
  *
  * <p>这是碳币的唯一出口。碳币不支持提现，只能换回配额用于履约或挂单。
+ *
+ * @param options.suppressErrorMessage 为 true 时不弹全局拦截器提示，交由调用侧
+ *        按 `businessCode` 分流成更具体的说明（4005 余额不足要摊开可用/冻结/本次需）
  */
-export function redeemQuota(amount: number): Promise<CarbonCoinAccountResponse> {
+export function redeemQuota(
+  amount: number,
+  options?: { suppressErrorMessage?: boolean },
+): Promise<CarbonCoinAccountResponse> {
   if (!amount || amount <= 0) return Promise.reject(new Error('兑换数量必须大于0'))
-  return request.post(`/carbon-coin/redeem-quota?amount=${amount}`)
+  return request.post(
+    `/carbon-coin/redeem-quota?amount=${amount}`,
+    undefined,
+    options?.suppressErrorMessage ? { suppressErrorMessage: true } : undefined,
+  )
 }
 
 /**

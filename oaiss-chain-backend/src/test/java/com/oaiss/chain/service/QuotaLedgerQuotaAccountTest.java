@@ -167,4 +167,46 @@ class QuotaLedgerQuotaAccountTest {
         assertEquals(0, new BigDecimal("1300.0000").compareTo(account.getTradable()));
         assertEquals(0, new BigDecimal("1300.0000").compareTo(account.getTotal()));
     }
+
+    @Test
+    @DisplayName("划转守恒：卖方 total−X、买方 total+X，两侧之和不变（total = used + tradable + frozen）")
+    void transfer_conservesTotalAcrossBothSides() {
+        Long buyerEnterpriseId = 20L;
+        QuotaAccount sellerAccount = accountOf("1000.0000", "0", "700.0000", "300.0000");
+        QuotaAccount buyerAccount = QuotaAccount.builder()
+                .enterpriseId(buyerEnterpriseId)
+                .total(new BigDecimal("500.0000"))
+                .used(BigDecimal.ZERO)
+                .tradable(new BigDecimal("500.0000"))
+                .frozen(BigDecimal.ZERO)
+                .build();
+        buyerAccount.setId(2L);
+
+        givenAccount(sellerAccount);
+        Enterprise buyerEnterprise = new Enterprise();
+        buyerEnterprise.setId(buyerEnterpriseId);
+        when(enterpriseRepository.findById(buyerEnterpriseId)).thenReturn(Optional.of(buyerEnterprise));
+        when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(buyerEnterpriseId))
+                .thenReturn(Optional.of(buyerAccount));
+
+        BigDecimal sumBefore = sellerAccount.getTotal().add(buyerAccount.getTotal());
+
+        ledgerService.transfer(ENTERPRISE_ID, buyerEnterpriseId, new BigDecimal("300.0000"),
+                "P2P", 7L, "成交划转", 99L);
+
+        assertEquals(0, new BigDecimal("700.0000").compareTo(sellerAccount.getTotal()),
+                "卖方 total 应 1000 → 700");
+        assertEquals(0, new BigDecimal("800.0000").compareTo(buyerAccount.getTotal()),
+                "买方 total 应 500 → 800");
+        assertEquals(0, sumBefore.compareTo(sellerAccount.getTotal().add(buyerAccount.getTotal())),
+                "划转不得改变两侧 total 之和");
+
+        // 迁移后不变量：total = used + tradable + frozen（账户字段在真库里非空，这里按 0 补齐）
+        assertEquals(0, sellerAccount.getTotal().compareTo(
+                        sellerAccount.getUsed().add(sellerAccount.getTradable()).add(sellerAccount.getFrozen())),
+                "卖方 total 必须等于 used + tradable + frozen");
+        assertEquals(0, buyerAccount.getTotal().compareTo(
+                        buyerAccount.getUsed().add(buyerAccount.getTradable()).add(buyerAccount.getFrozen())),
+                "买方 total 必须等于 used + tradable + frozen");
+    }
 }

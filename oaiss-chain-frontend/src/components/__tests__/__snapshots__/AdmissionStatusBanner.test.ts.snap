@@ -1,0 +1,17 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`AdmissionStatusBanner > snapshot > matches DOM snapshot when admission is revoked 1`] = `
+"<div data-v-720bf28d="" class="el-alert admission-banner" data-type="error" data-testid="admission-banner"><span data-v-720bf28d="" class="admission-banner__title">准入证书已被吊销</span>
+  <p data-v-720bf28d="" class="admission-banner__body">您的准入证书已被平台吊销。在此期间，提交碳报告、发起 P2P / 拍卖挂单、成交结算与碳币充值都会被拒绝。已提交的报告与已成交的记录不受影响。</p>
+  <p data-v-720bf28d="" class="admission-banner__detail">证书编号: <code data-v-720bf28d="">EA-20260101-000001</code> · 吊销时间: 2026-10-31 09:31:31 · 吊销原因: 连续三期报告数据不合规</p>
+  <p data-v-720bf28d="" class="admission-banner__hint">如对处理结果有异议，请联系平台管理员。</p>
+</div>"
+`;
+
+exports[`AdmissionStatusBanner > snapshot > matches DOM snapshot when unissued 1`] = `
+"<div data-v-720bf28d="" class="el-alert admission-banner" data-type="error" data-testid="admission-banner"><span data-v-720bf28d="" class="admission-banner__title">尚未签发准入证书</span>
+  <p data-v-720bf28d="" class="admission-banner__body">平台要求企业持有有效的准入证书才能提交碳报告或参与碳交易。您当前还没有证书，请先联系平台管理员签发。</p>
+  <!--v-if-->
+  <p data-v-720bf28d="" class="admission-banner__hint">如对处理结果有异议，请联系平台管理员。</p>
+</div>"
+`;

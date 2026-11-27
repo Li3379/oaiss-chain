@@ -22,13 +22,16 @@ import { computed, ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Coin, DataAnalysis, TrendCharts, Wallet } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
-import { getEnterpriseInfo, getQuotaInfo, updateContact } from '../../api/enterprise'
+import { getEnterpriseInfo, getQuotaInfo, getQuotaTransactions, updateContact } from '../../api/enterprise'
 import { getMyAccount } from '../../api/carbonCoin'
-import type { EnterpriseQuotaResponse, EnterpriseResponse } from '../../types'
+import type { EnterpriseQuotaResponse, EnterpriseResponse, QuotaTransactionRow } from '../../types'
 import { formatDateTime, formatNumber } from '../../utils/format'
+import { LEDGER_EPSILON_QUOTA, ledgerBreakRowIds, reconcileLedger } from '../../utils/ledgerReconcile'
+import { QUOTA_LEDGER_AUDIT_FROM } from '../../config/ledger'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
+import LedgerReconPanel from '../../components/pen/LedgerReconPanel.vue'
 import PageHint from '../../components/PageHint.vue'
 import TermTip from '../../components/TermTip.vue'
 
@@ -129,6 +132,105 @@ const fetchInfo = async () => {
   }
 }
 
+// ==================== 配额账本（只读） ====================
+/**
+ * 独立于 fetchInfo 加载：失败只让账本面板落到 DataPanel 的 error 占位，
+ * 不影响企业档案、配额卡片与联系人主体。
+ *
+ * 【诚实的边界】FREEZE/UNFREEZE/TRANSFER 三种写入此前直接内联在 TradeService /
+ * DoubleAuctionService / TradeAuditService 里改 quota_account 的四列，卖方那一半
+ * **根本没有流水**。本轮已把这 8 个写点 / 16 次 setter 全部收口到 QuotaLedgerService，
+ * 但**历史区间不迁移、不重算**——那些行缺席就是缺席，重算等于伪造平账。
+ *
+ * 因此判定按审计起点切段：只有 cutover 之后的流水参与链式与期末校验，
+ * 更早的笔数由面板如实报出（「N 笔更早流水属历史区间，不可对账」）。
+ * 只有 cutover 之后的段首尾相接时，才允许出现「一致」。
+ */
+const quotaRows = ref<QuotaTransactionRow[]>([])
+const quotaLoading = ref(false)
+const quotaLoadFailed = ref(false)
+const quotaPage = ref(1)
+const quotaPageSize = ref(10)
+const quotaTotal = ref(0)
+
+const loadQuotaTransactions = async () => {
+  try {
+    quotaLoading.value = true
+    quotaLoadFailed.value = false
+    const result = await getQuotaTransactions(quotaPage.value, quotaPageSize.value)
+    quotaRows.value = result?.items || []
+    quotaTotal.value = result?.total || 0
+  } catch {
+    quotaLoadFailed.value = true
+    quotaRows.value = []
+    quotaTotal.value = 0
+  } finally {
+    quotaLoading.value = false
+  }
+}
+
+const onQuotaSizeChange = (size: number) => {
+  quotaPageSize.value = size
+  quotaPage.value = 1
+  loadQuotaTransactions()
+}
+const onQuotaCurrentChange = (page: number) => {
+  quotaPage.value = page
+  loadQuotaTransactions()
+}
+
+/** 配额 epsilon 取列精度（4 位小数）的半分位，与碳币侧共用同一套判定 */
+const quotaRecon = computed(() => reconcileLedger(
+  quotaRows.value.map((row) => ({
+    id: row.id,
+    before: Number(row.tradableBefore),
+    after: Number(row.tradableAfter),
+    at: row.createdAt,
+    label: row.txNo,
+  })),
+  {
+    currentBalance: quotaInfo.value ? Number(quotaInfo.value.tradableQuota) : null,
+    isNewestPage: quotaPage.value === 1,
+    hasOlderRows: quotaTotal.value > quotaPage.value * quotaPageSize.value,
+    // 与碳币侧同一套切段：cutover 之前的内联写点没有完整流水，不参与判定
+    auditFrom: QUOTA_LEDGER_AUDIT_FROM,
+    epsilon: LEDGER_EPSILON_QUOTA,
+  },
+))
+
+const quotaLabelOf = computed<Record<number, string>>(() => {
+  const map: Record<number, string> = {}
+  for (const row of quotaRows.value) {
+    map[row.id] = `${row.txNo} ${formatDateTime(row.createdAt)}`
+  }
+  return map
+})
+
+const quotaBreakRowIds = computed(() => ledgerBreakRowIds(quotaRecon.value))
+const quotaRowClass = ({ row }: { row: QuotaTransactionRow }) => (
+  quotaBreakRowIds.value.has(row.id) ? 'ledger-break-row' : ''
+)
+
+const CHANGE_TYPE_LABEL: Record<string, string> = {
+  INCREASE: 'enterpriseInfo.changeIncrease',
+  FREEZE: 'enterpriseInfo.changeFreeze',
+  UNFREEZE: 'enterpriseInfo.changeUnfreeze',
+  TRANSFER: 'enterpriseInfo.changeTransfer',
+  ROLLBACK: 'enterpriseInfo.changeRollback',
+}
+const CHANGE_TYPE_TAG: Record<string, string> = {
+  INCREASE: 'success',
+  FREEZE: 'warning',
+  UNFREEZE: 'info',
+  TRANSFER: 'danger',
+  ROLLBACK: 'warning',
+}
+const changeTypeLabel = (type: string) => t(CHANGE_TYPE_LABEL[type] || 'enterpriseInfo.changeUnknown')
+const changeTypeTag = (type: string) => CHANGE_TYPE_TAG[type] || 'info'
+
+/** 关联成交：只认结构化 relatedTradeId，不猜备注 */
+const tradePath = (id: number) => `/enterprise/trading/orders/${id}`
+
 const openContactDialog = () => {
   contactDialogVisible.value = true
 }
@@ -155,7 +257,11 @@ const submitContact = async () => {
   }
 }
 
-onMounted(() => fetchInfo())
+onMounted(() => {
+  fetchInfo()
+  // 配额账本独立加载：失败不影响主体档案与配额卡片
+  loadQuotaTransactions()
+})
 </script>
 
 <template>
@@ -207,6 +313,74 @@ onMounted(() => fetchInfo())
       </div>
     </DataPanel>
 
+    <!-- 配额账本：只读、逐笔前后可交易余额。历史区间只报笔数，cutover 之后才允许「一致」 -->
+    <DataPanel
+      :title="t('enterpriseInfo.quotaLedgerTitle')"
+      :meta="t('enterpriseInfo.quotaLedgerMeta', { count: quotaTotal })"
+      :error="quotaLoadFailed"
+      :error-title="t('enterpriseInfo.quotaLedgerLoadFailed')"
+      data-testid="quota-ledger-panel"
+      @retry="loadQuotaTransactions"
+    >
+      <p class="ledger-hint">{{ t('enterpriseInfo.quotaLedgerHint') }}</p>
+
+      <LedgerReconPanel
+        :recon="quotaRecon"
+        unit="tCO2e"
+        :break-cause="t('enterpriseInfo.breakCause')"
+        :label-of="quotaLabelOf"
+        :fraction-digits="4"
+      />
+
+      <el-table
+        :data="quotaRows"
+        v-loading="quotaLoading"
+        :empty-text="t('enterpriseInfo.quotaLedgerEmpty')"
+        :row-class-name="quotaRowClass"
+      >
+        <el-table-column prop="createdAt" :label="t('enterpriseInfo.ledgerColTime')" min-width="170">
+          <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+        </el-table-column>
+        <el-table-column prop="changeType" :label="t('enterpriseInfo.ledgerColChangeType')" min-width="130">
+          <template #default="{ row }">
+            <el-tag :type="changeTypeTag(row.changeType)">{{ changeTypeLabel(row.changeType) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="amount" :label="t('enterpriseInfo.ledgerColAmount')" min-width="130">
+          <template #default="{ row }">{{ formatNumber(row.amount, '-', 4) }}</template>
+        </el-table-column>
+        <!-- 配额是 4 位小数：金额一律 formatNumber(v, '-', 4)，不用碳币的 2 位口径 -->
+        <el-table-column prop="tradableBefore" :label="t('enterpriseInfo.ledgerColBefore')" min-width="140">
+          <template #default="{ row }">{{ formatNumber(row.tradableBefore, '-', 4) }}</template>
+        </el-table-column>
+        <el-table-column prop="tradableAfter" :label="t('enterpriseInfo.ledgerColAfter')" min-width="140">
+          <template #default="{ row }">{{ formatNumber(row.tradableAfter, '-', 4) }}</template>
+        </el-table-column>
+        <el-table-column prop="relatedTradeId" :label="t('enterpriseInfo.ledgerColTrade')" min-width="120">
+          <template #default="{ row }">
+            <router-link v-if="row.relatedTradeId" class="ledger-link" :to="tradePath(row.relatedTradeId)">
+              #{{ row.relatedTradeId }}
+            </router-link>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="remark" :label="t('enterpriseInfo.ledgerColRemark')" min-width="200" show-overflow-tooltip />
+      </el-table>
+
+      <template #footer>
+        <el-pagination
+          v-model:current-page="quotaPage"
+          v-model:page-size="quotaPageSize"
+          background
+          :page-sizes="[10, 20, 50]"
+          layout="total, sizes, prev, pager, next, jumper"
+          :total="quotaTotal"
+          @size-change="onQuotaSizeChange"
+          @current-change="onQuotaCurrentChange"
+        />
+      </template>
+    </DataPanel>
+
     <el-dialog v-model="contactDialogVisible" :title="t('enterpriseInfo.editContactTitle')" width="500px" destroy-on-close>
       <el-form label-width="100px">
         <el-form-item :label="t('enterpriseInfo.contactPerson')">
@@ -233,5 +407,27 @@ onMounted(() => fetchInfo())
 
 .panel-pad {
   padding: var(--space-4) var(--space-4) var(--space-5);
+}
+
+.ledger-hint {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) 0;
+  font-size: var(--fs-caption);
+  line-height: 1.6;
+  color: var(--pen-faint);
+}
+
+.ledger-link {
+  color: var(--pen-chart);
+  text-decoration: none;
+}
+
+.ledger-link:hover {
+  text-decoration: underline;
+}
+
+/* 对账断点命中的两行（较新一笔 + 配对的较旧一笔）同底色，与碳币页同一视觉语言 */
+:deep(.el-table__row.ledger-break-row > td.el-table__cell) {
+  background-color: var(--pen-warning-soft) !important;
 }
 </style>

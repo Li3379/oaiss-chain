@@ -4,14 +4,17 @@ import com.oaiss.chain.dto.ApiResponse;
 import com.oaiss.chain.dto.ContactUpdateRequest;
 import com.oaiss.chain.dto.EnterpriseInfoResponse;
 import com.oaiss.chain.entity.EnterpriseQualification;
+import com.oaiss.chain.entity.QuotaTransaction;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.constant.ErrorCode;
+import com.oaiss.chain.repository.QuotaTransactionRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.EnterpriseQualificationService;
 import com.oaiss.chain.dto.EnterpriseSearchResponse;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.EnterpriseService;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -48,6 +51,12 @@ public class EnterpriseController {
 
     private final EnterpriseService enterpriseService;
     private final EnterpriseQualificationService enterpriseQualificationService;
+    /**
+     * 配额流水只读查询。仅作「接线」：复用既有派生查询
+     * {@link QuotaTransactionRepository#findByEnterpriseIdAndDeletedFalseOrderByCreatedAtDesc}，
+     * 不新增查询方法、不改签名，也不经 Service（无业务规则可写，只做分页取数）。
+     */
+    private final QuotaTransactionRepository quotaTransactionRepository;
 
     /**
      * 【业务功能】：企业用户查看自身的市场准入证书列表与生效资质
@@ -116,6 +125,52 @@ public class EnterpriseController {
             @AuthenticationPrincipal JwtUserDetails currentUser) {
         Map<String, Object> quotaInfo = enterpriseService.getQuotaInfo(currentUser.getUserId());
         return ApiResponse.success(quotaInfo);
+    }
+
+    /**
+     * 【业务功能】：分页查询本企业配额变动流水（只读，逐笔含变动前后可交易余额）
+     * 【对应前端页面】：views/enterprise/EnterpriseInfo.vue (/enterprise/info)「配额账本」面板
+     * 【对应前端API】：api/enterprise.ts -> getQuotaTransactions()
+     * 【可见UI操作】：企业信息页逐笔查看「可交易额度为什么是这个数」，并定位断点
+     *
+     * 【为什么放在 Controller 而不是 Service】：没有业务规则可写——只有「按企业取一页
+     * 倒序流水」。加一层只做转发的 Service 会把已有逻辑拆成两处调用方，违反最小改动。
+     *
+     * 【只读保证】：① 只调用派生查询，无 save/delete/@Modifying；
+     * ② SimpleJpaRepository 类级 @Transactional(readOnly = true)，脏检查不回写；
+     * ③ 方法体零 set*，实体在事务外即被序列化。
+     *
+     * 【租户隔离】：enterpriseId 只从 JWT 取，端点不接受任何 enterpriseId 入参——
+     * 结构上无法读他企业账本（与 CarbonCoinController 允许管理员传 userId 的写法刻意不同）。
+     *
+     * 【已知取舍】：返回实体 Page，与 CarbonCoinController#getTransactions 同构；
+     * 代价是 operatorId/allocationKey 一并外露（无姓名数字 ID 与幂等键，不含联系方式）。
+     * 日后若要收紧，换只读投影即可，本轮不为一行 DTO 引入新类型面。
+     */
+    @AuditLog(module = "企业管理", action = "GETQUOTATRANSACTIONS", description = "企业管理 查询配额流水")
+    @GetMapping("/quota/transactions")
+    @PreAuthorize("hasRole('ENTERPRISE')")
+    @Operation(summary = "查询本企业配额流水", description = "只读：逐笔返回配额变动的前后可交易余额，供企业自助对账")
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "查询成功"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "当前用户未关联企业"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "非企业用户")
+    })
+    @SecurityRequirement(name = "Bearer Authentication")
+    public ApiResponse<Page<QuotaTransaction>> getQuotaTransactions(
+            @Parameter(description = "页码（从1开始）", example = "1") @RequestParam(defaultValue = "1") Integer page,
+            @Parameter(description = "每页大小", example = "20") @RequestParam(defaultValue = "20") Integer size,
+            @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser) {
+        Long enterpriseId = currentUser.getEnterpriseId();
+        if (enterpriseId == null) {
+            throw BusinessException.of(ErrorCode.PARAM_ERROR, "error.user.notEnterprise");
+        }
+        int safePage = Math.max(page, 1);
+        // 上界 100：与碳币流水端点的分页习惯一致，防止一次拉全表
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        return ApiResponse.success(quotaTransactionRepository
+                .findByEnterpriseIdAndDeletedFalseOrderByCreatedAtDesc(
+                        enterpriseId, PageRequest.of(safePage - 1, safeSize)));
     }
 
     /**

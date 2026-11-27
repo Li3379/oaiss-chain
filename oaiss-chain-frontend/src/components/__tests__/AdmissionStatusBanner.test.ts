@@ -64,7 +64,8 @@ function cert(overrides: Record<string, unknown> = {}) {
 
 describe('AdmissionStatusBanner', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.mocked(getMyEnterpriseAdmission).mockReset()
+    vi.mocked(getMyEnterpriseAdmission).mockResolvedValue([])
     // composable 是模块级单例（admissions/loaded 是 ref），
     // 用例之间必须显式清空，否则上一个用例的状态会串到下一个。
     // 注意不能用 vi.resetModules()——那会让组件与测试引用到**不同**的
@@ -148,5 +149,33 @@ describe('AdmissionStatusBanner', () => {
 
     expect(wrapper.find('.el-alert').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  describe('snapshot', () => {
+    it('matches DOM snapshot when admission is revoked', async () => {
+      vi.mocked(getMyEnterpriseAdmission).mockResolvedValueOnce([
+        cert({
+          status: 2,
+          revokedAt: '2026-10-31T09:31:31',
+          revokeReason: '连续三期报告数据不合规',
+        }),
+      ] as never)
+
+      const wrapper = mountBanner()
+      await flushPromises()
+
+      expect(wrapper.html()).toMatchSnapshot()
+      wrapper.unmount()
+    })
+
+    it('matches DOM snapshot when unissued', async () => {
+      vi.mocked(getMyEnterpriseAdmission).mockResolvedValueOnce([] as never)
+
+      const wrapper = mountBanner()
+      await flushPromises()
+
+      expect(wrapper.html()).toMatchSnapshot()
+      wrapper.unmount()
+    })
   })
 })

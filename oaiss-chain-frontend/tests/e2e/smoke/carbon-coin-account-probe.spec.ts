@@ -22,13 +22,18 @@ test('probe carbon coin account summary uses real backend fields', async ({ page
   await page.waitForTimeout(1000)
 
   const summaryLabels = await page.locator('.account-info .info-label').allTextContents()
+  // 统计条标签：可用 / 冻结中 / 账户余额 / 累计发放 / 累计回收 / 累计消费
+  const statLabels = await page.locator('.pen-stat__label').allTextContents()
   const statusCard = page.locator('[data-testid="carbon-coin-status-card"]')
   await expect(statusCard).toBeVisible()
 
   const statusText = ((await statusCard.textContent()) || '').trim()
-  const hasFrozenAmountLabel = summaryLabels.some((label) => label.includes('冻结金额') || label.includes('Frozen Amount'))
+  // 该断言原为「冻结金额标签不存在」（修复前旧状态）。后端 frozenBalance 早已回填、
+  // 本轮把它接进统计条，因此改为正向断言「冻结中」可见——同一事实，新的意图。
+  const hasFrozenLabel = statLabels.some((label) => label.includes('冻结中') || label.includes('Frozen'))
 
-  expect(hasFrozenAmountLabel).toBe(false)
+  expect(hasFrozenLabel).toBe(true)
+  expect(statLabels.length).toBeGreaterThanOrEqual(6)
   expect(statusText.length).toBeGreaterThan(0)
 
   await page.screenshot({
@@ -38,6 +43,7 @@ test('probe carbon coin account summary uses real backend fields', async ({ page
 
   writeJson('carbon-coin-account-probe-fixed-2026-05-24.json', {
     summaryLabels,
+    statLabels,
     statusText,
   })
 })
