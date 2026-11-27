@@ -11,6 +11,7 @@ import com.oaiss.chain.entity.AuctionOrder;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.MatchingResult;
 import com.oaiss.chain.entity.OperationLog;
+import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.entity.User;
 import com.oaiss.chain.enums.AuctionOrderStatusEnum;
@@ -21,6 +22,7 @@ import com.oaiss.chain.exception.TradeException;
 import com.oaiss.chain.repository.AuctionOrderRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.MatchingResultRepository;
+import com.oaiss.chain.repository.QuotaAccountRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
@@ -81,11 +83,18 @@ public class DoubleAuctionService {
     private final AuditLogWriter auditLogWriter;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
     private final QuotaLedgerService quotaLedgerService;
+    private final QuotaAccountRepository quotaAccountRepository;
     private final TradeRiskAssessor tradeRiskAssessor;
     private final TradeAuditService tradeAuditService;
     private final PriceLimitService priceLimitService;
     /** 准入证书门禁：未签发 / 已吊销 / 已过期都不得挂单与结算 */
     private final CertificateGateService certificateGateService;
+
+    // 注意：此处曾存在一个手写「向后兼容构造器」，它与 @RequiredArgsConstructor 生成的
+    // 构造器并存且两者均未标 @Autowired，Spring 无法判定注入哪个，回退寻找无参构造并抛
+    // "No default constructor found"，导致后端连续 4 次启动崩溃（2026-11-25）。
+    // 该构造器还把新增依赖 quotaAccountRepository 硬编码传 null（运行期 NPE 隐患）。
+    // 现统一由 @RequiredArgsConstructor 生成唯一构造器；历史集成测试改为显式传入全部依赖。
 
     private static final List<Integer> ACTIVE_ORDER_STATUSES = Arrays.asList(
             AuctionOrderStatusEnum.PENDING.getCode(),
@@ -196,12 +205,18 @@ public class DoubleAuctionService {
             throw new TradeException(ErrorCode.PARAM_ERROR, "存在未完成的买入挂单，同一主体禁止同时买卖以防自成交/洗售交易");
         }
 
-        // 卖单冻结碳币（2026-11-03：配额退出资产层后，可交易标的是碳币）
-        //
-        // 原来这里校验并冻结 carbonTradable（配额）。配额现在只算不发，
-        // 企业账上不再有配额余额，故改为冻结碳币——与 P2P 保持同一模型。
-        // freezeBalance 内部会校验可用余额，不足时抛 4005。
-        carbonCoinService.freezeBalance(currentUser.getUserId(), request.getQuantity());
+        // 卖单冻结碳配额：校验并扣减可交易配额，计入冻结配额
+        // 前置读只做拒绝（TradeException 是与前端约定的错误码/文案），写由账本完成——
+        // 配额四列的唯一合法写入口是 QuotaLedgerService。
+        QuotaAccount quotaAccount = quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(enterprise.getId())
+                .orElseThrow(() -> TradeException.insufficientQuota(BigDecimal.ZERO, request.getQuantity()));
+        if (quotaAccount.getTradable() == null || quotaAccount.getTradable().compareTo(request.getQuantity()) < 0) {
+            throw TradeException.insufficientQuota(
+                    quotaAccount.getTradable() != null ? quotaAccount.getTradable() : BigDecimal.ZERO,
+                    request.getQuantity());
+        }
+        quotaLedgerService.freeze(enterprise.getId(), request.getQuantity(), "AUCTION",
+                currentUser.getUserId(), "卖单挂单冻结配额", null);
 
         AuctionOrder order = AuctionOrder.builder()
                 .orderNo(generateOrderNo("S"))
@@ -407,9 +422,14 @@ public class DoubleAuctionService {
                     trade = transactionRepository.save(trade);
                 }
 
+                // 撮合记录状态：待审分支保持 PENDING_SETTLEMENT(0)，只有免审分支才在同一事务内
+                // 随真实扣款推进为 SETTLED(1)。改前无条件置 SETTLED，让「待审」在账面上
+                // 看起来已结算——这正是待审期间冻结对不上单据的根源。
                 match.setTransactionId(trade.getId());
-                match.setStatus(MatchingStatusEnum.SETTLED.getCode());
-                match.setSettledAt(LocalDateTime.now());
+                if (!riskDecision.requiresAudit()) {
+                    match.setStatus(MatchingStatusEnum.SETTLED.getCode());
+                    match.setSettledAt(LocalDateTime.now());
+                }
                 matchingResultRepository.save(match);
 
                 buyOrder.setMatchedQuantity(buyOrder.getMatchedQuantity().add(matchQty));
@@ -440,7 +460,7 @@ public class DoubleAuctionService {
                     continue;
                 }
 
-                updateEnterpriseQuota(buyOrder.getUserId(), sellOrder.getUserId(), matchQty);
+                updateEnterpriseQuota(buyOrder.getUserId(), sellOrder.getUserId(), matchQty, trade.getId());
 
                 // 碳币货款两讫结算 (DVP): 买方扣除已冻结的碳币资金，卖方增加可用碳币资金
                 carbonCoinService.deductFrozenBalance(buyOrder.getUserId(), totalAmount, matchQty, trade.getId());
@@ -832,8 +852,13 @@ public class DoubleAuctionService {
                 BigDecimal unfreezeCash = unmatchedQty.multiply(order.getPrice()).setScale(2, RoundingMode.HALF_UP);
                 carbonCoinService.unfreezeBalance(currentUser.getUserId(), unfreezeCash);
             } else if (order.getDirection() == 2) {
-                // 卖单：解冻剩余未成交的碳币（2026-11-03：挂单冻的是碳币）
-                carbonCoinService.unfreezeBalance(currentUser.getUserId(), unmatchedQty);
+                // 卖单：解冻碳配额（写由账本完成，账本内部按当前冻结量 clamp）
+                Enterprise enterprise = enterpriseRepository.findByUserId(currentUser.getUserId())
+                        .orElseThrow(() -> TradeException.insufficientQuota(BigDecimal.ZERO, unmatchedQty));
+                quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(enterprise.getId())
+                        .orElseThrow(() -> TradeException.insufficientQuota(BigDecimal.ZERO, unmatchedQty));
+                quotaLedgerService.unfreeze(enterprise.getId(), unmatchedQty, "AUCTION",
+                        currentUser.getUserId(), "撤单解冻剩余配额", null);
             }
         }
 
@@ -901,20 +926,25 @@ public class DoubleAuctionService {
     }
 
     /**
-     * 撮合成交时转让碳币。
+     * 撮合成交时转让配额。
      *
-     * <p><b>2026-11-03 变更</b>：原实现是「卖方配额冻结转出、买方配额入账」，
-     * 现在配额退出资产层，改由碳币承接——卖方挂单时冻结的碳币直接转给买方。
-     *
-     * <p>与 P2P 的 {@code TradeService.confirmTrade} 保持同一语义：
-     * 一进一出，卖方不再收到任何对价（碳币换碳币，无计价关系）。
+     * <p>卖方 {@code frozen−, total−} 与买方 {@code tradable+, total+} 由同一次
+     * {@link QuotaLedgerService#transfer} 完成——一次调用两行流水，卖方行先写。
+     * 之前的「卖方内联改、买方走账本」两段式会让卖方那一半永远没有流水。
      *
      * @param buyerUserId  买方
      * @param sellerUserId 卖方
-     * @param quantity     撮合数量（碳币枚数）
+     * @param quantity     撮合数量（配额吨数）
+     * @param tradeId      交易ID
      */
-    private void updateEnterpriseQuota(Long buyerUserId, Long sellerUserId, BigDecimal quantity) {
-        carbonCoinService.transferFrozen(sellerUserId, buyerUserId, quantity, null);
+    private void updateEnterpriseQuota(Long buyerUserId, Long sellerUserId, BigDecimal quantity, Long tradeId) {
+        Enterprise sellerEnterprise = enterpriseRepository.findByUserId(sellerUserId)
+                .orElseThrow(() -> TradeException.insufficientQuota(BigDecimal.ZERO, quantity));
+        Enterprise buyerEnterprise = enterpriseRepository.findByUserId(buyerUserId)
+                .orElseThrow(() -> TradeException.insufficientQuota(BigDecimal.ZERO, quantity));
+
+        quotaLedgerService.transfer(sellerEnterprise.getId(), buyerEnterprise.getId(), quantity,
+                "AUCTION", buyerUserId, "双向拍卖撮合成交配额划转", tradeId);
     }
 
     /**

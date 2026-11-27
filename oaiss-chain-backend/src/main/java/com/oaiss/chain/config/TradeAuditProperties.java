@@ -39,6 +39,9 @@ public class TradeAuditProperties {
     /** 价格偏离检查开关 */
     private boolean priceDeviationCheckEnabled = true;
 
+    /** 官方基准指导价（碳币/吨），冷启动或无历史均价时风控基准兜底，默认 50.00 */
+    private BigDecimal defaultBenchmarkPrice = new BigDecimal("50.00");
+
     /** 成交价偏离近 30 日均价超过该百分比（严格大于）即转人工 */
     private BigDecimal priceDeviationPercent = new BigDecimal("20");
 

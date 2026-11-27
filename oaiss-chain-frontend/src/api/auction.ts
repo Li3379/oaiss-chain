@@ -10,6 +10,7 @@
 import request from './request'
 import type {
   AuctionOrderPage,
+  AuctionOrderQuery,
   AuctionOrderRequest,
   AuctionOrderResponse,
   MatchingResultPage,
@@ -51,8 +52,11 @@ export function getAuctionOrders(params?: PageRequest): Promise<AuctionOrderPage
  * 【对应前端页面】：TradingMarket.vue (我的挂单Tab), OrdersManage.vue
  * 【界面触发操作】：查看本人当前进行中与已出清的历史拍卖报单
  * 【后端对应端点】：DoubleAuctionController -> GET /auction/my-orders
+ *
+ * <p>`direction` / `status` 是后端既有的可选查询参数（DoubleAuctionController.java:200-205）；
+ * 这里只把类型接上，端点、参数名与后端实现均未改动。
  */
-export function getMyOrders(params?: PageRequest): Promise<AuctionOrderPage> {
+export function getMyOrders(params?: AuctionOrderQuery): Promise<AuctionOrderPage> {
   return request.get('/auction/my-orders', { params })
 }
 
@@ -155,6 +159,6 @@ export function getProcurementAdvice(payload: {
   current_market_price?: number
   enterprise_name?: string
 }): Promise<ProcurementAdviceResponse> {
-  // 同 askPolicyQa：后端 block 30s，全局超时 15s 会让真实 LLM 的生成被前端先行掐断。
-  return request.post('/copilot/procurement-advice', payload, { timeout: 45000 })
+  // 接真实外部计费 LLM 采购顾问推演放宽到 60s
+  return request.post('/copilot/procurement-advice', payload, { timeout: 60000 })
 }

@@ -21,6 +21,10 @@ vi.mock('../../api/credit', () => ({
   deductPoints: vi.fn(() => Promise.resolve()),
 }))
 
+vi.mock('../../api/reviewer', () => ({
+  getMyReviewerQualification: vi.fn(() => Promise.resolve([{ id: 1, reviewerId: 1, status: 1, certificateNo: 'QUAL-001' }])),
+}))
+
 vi.mock('element-plus', async (importOriginal) => {
   const actual = (await importOriginal() as any)
   return {
@@ -36,12 +40,15 @@ vi.mock('element-plus', async (importOriginal) => {
 import ProjectReview from '../auditor/ProjectReview.vue'
 import { getPendingVerification, getProjects, reviewProject } from '../../api/carbonNeutral'
 import { deductPoints } from '../../api/credit'
+import { getMyReviewerQualification } from '../../api/reviewer'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const stubs = {
   'el-card': { template: '<div class="el-card"><slot /></div>' },
   'el-breadcrumb': { template: '<div class="el-breadcrumb"><slot /></div>' },
   'el-breadcrumb-item': { template: '<span class="el-breadcrumb-item"><slot /></span>' },
+  'el-alert': { template: '<div class="el-alert">{{ title }}<slot /></div>', props: ['title', 'type', 'showIcon', 'closable'] },
+  'el-tooltip': { template: '<div class="el-tooltip"><slot /></div>', props: ['content', 'disabled'] },
   'el-table': {
     template: '<table><slot /><slot :row="data[0] || {}" :$index="0" /><slot name="append" /></table>',
     props: ['data', 'border', 'emptyText'],
@@ -69,8 +76,8 @@ const stubs = {
     emits: ['update:modelValue'],
   },
   'el-button': {
-    template: '<button :disabled="loading" @click="$emit(\'click\')"><slot /></button>',
-    props: ['type', 'size', 'loading', 'link', 'plain'],
+    template: '<button :disabled="loading || disabled" @click="$emit(\'click\')"><slot /></button>',
+    props: ['type', 'size', 'loading', 'link', 'plain', 'disabled'],
     emits: ['click'],
   },
   'el-tabs': {
@@ -289,6 +296,48 @@ describe('ProjectReview.vue', () => {
     await flushPromises()
 
     expect(ElMessage.error).toHaveBeenCalledWith('projectReview.loadFailed')
+    wrapper.unmount()
+  })
+
+  it('renders qualification warning banner and disables actions when reviewer is not qualified', async () => {
+    vi.mocked(getMyReviewerQualification).mockResolvedValueOnce([])
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const alert = wrapper.find('.el-alert')
+    expect(alert.exists()).toBe(true)
+    expect(alert.text()).toContain('projectReview.qualificationRevokedTooltip')
+
+    const vm = wrapper.vm as unknown as {
+      isQualified: boolean
+      approveProject: (row: typeof baseProject) => Promise<void>
+      rejectProject: (row: typeof baseProject) => Promise<void>
+    }
+    expect(vm.isQualified).toBe(false)
+
+    await vm.approveProject(baseProject)
+    expect(ElMessage.warning).toHaveBeenCalledWith('projectReview.qualificationRevokedTooltip')
+    expect(reviewProject).not.toHaveBeenCalled()
+
+    await vm.rejectProject(baseProject)
+    expect(ElMessage.warning).toHaveBeenCalledWith('projectReview.qualificationRevokedTooltip')
+    wrapper.unmount()
+  })
+
+  it('hides qualification warning banner and enables review when reviewer qualification is active', async () => {
+    vi.mocked(getMyReviewerQualification).mockResolvedValueOnce([
+      { id: 10, reviewerId: 1, status: 1, certificateNo: 'QUAL-VALID' } as any,
+    ])
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const alert = wrapper.find('.el-alert')
+    expect(alert.exists()).toBe(false)
+
+    const vm = wrapper.vm as unknown as { isQualified: boolean }
+    expect(vm.isQualified).toBe(true)
     wrapper.unmount()
   })
 })

@@ -81,6 +81,11 @@ public interface AuctionOrderRepository extends JpaRepository<AuctionOrder, Long
     boolean existsByUserIdAndDirectionAndStatusInAndDeletedFalse(Long userId, Integer direction, List<Integer> statuses);
 
     /**
+     * 查询指定时间之后创建的有效挂单（按价格升序），供风控取当日挂单中位数参考
+     */
+    List<AuctionOrder> findByCreatedAtAfterAndDeletedFalseOrderByPriceAsc(java.time.LocalDateTime after);
+
+    /**
      * 统计指定方向处于给定状态的挂单数（撮合控制台盘口规模展示）
      */
     long countByDirectionAndStatusInAndDeletedFalse(Integer direction, List<Integer> statuses);

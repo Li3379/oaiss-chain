@@ -3,11 +3,14 @@ package com.oaiss.chain.service;
 import com.oaiss.chain.dto.TradeRequest;
 import com.oaiss.chain.dto.TradeResponse;
 import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.enums.TradeStatusEnum;
 import com.oaiss.chain.enums.TradeTypeEnum;
 import com.oaiss.chain.exception.TradeException;
+import com.oaiss.chain.repository.AuctionOrderRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.repository.QuotaAccountRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,6 +83,15 @@ class TradeServiceTest {
     @Mock
     private SearchService searchService;
 
+    @Mock
+    private QuotaAccountRepository quotaAccountRepository;
+
+    @Mock
+    private QuotaLedgerService quotaLedgerService;
+
+    @Mock
+    private AuctionOrderRepository auctionOrderRepository;
+
     @InjectMocks
     private TradeService tradeService;
 
@@ -132,6 +144,8 @@ class TradeServiceTest {
         // 命中风控的用例在各自方法里覆写为 requiresAudit=true。
         lenient().when(tradeRiskAssessor.assess(any(), any(), any(), any(), anyBoolean()))
                 .thenReturn(new TradeRiskAssessor.Decision(false, java.util.List.of()));
+        lenient().when(tradeRiskAssessor.assess(any(), any(), any(), any(), anyBoolean(), anyBoolean()))
+                .thenReturn(new TradeRiskAssessor.Decision(false, java.util.List.of()));
         lenient().when(tradeRiskAssessor.getProperties())
                 .thenReturn(new com.oaiss.chain.config.TradeAuditProperties());
 
@@ -139,6 +153,82 @@ class TradeServiceTest {
         // 校验失败即抛出的用例走不到 toResponse，严格桩会误报；不预置则走到 toResponse 的用例会 NPE。
         lenient().when(searchService.resolveParticipantNames(any(), anyBoolean()))
                 .thenReturn(java.util.Map.of());
+
+        QuotaAccount sellerAccount = QuotaAccount.builder()
+                .enterpriseId(1L)
+                .tradable(new BigDecimal("1000.00"))
+                .frozen(BigDecimal.ZERO)
+                .total(new BigDecimal("1000.00"))
+                .used(BigDecimal.ZERO)
+                .build();
+        lenient().when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(1L))
+                .thenReturn(Optional.of(sellerAccount));
+
+        QuotaAccount buyerAccount = QuotaAccount.builder()
+                .enterpriseId(2L)
+                .tradable(new BigDecimal("500.00"))
+                .frozen(BigDecimal.ZERO)
+                .total(new BigDecimal("500.00"))
+                .used(BigDecimal.ZERO)
+                .build();
+        lenient().when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(2L))
+                .thenReturn(Optional.of(buyerAccount));
+
+        // ── 账本替身（shim）───────────────────────────────────────────────────────────
+        // 配额写入已迁到 QuotaLedgerService（四列的唯一合法写入口）。为了让「最终余额」
+        // 这一类既有断言继续有意义，这里让 mock 的 freeze/unfreeze/transfer 真的改动账户
+        // 并落库——于是断言同时覆盖两层：「确实走了账本」＋「最终状态正确」。
+        // 账本自身的行为由 QuotaLedgerServiceTest 独立锁定，这里只保证调用契约与状态可见。
+        lenient().when(quotaAccountRepository.save(any(QuotaAccount.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        lenient().doAnswer(inv -> {
+            QuotaAccount acc = accountFor(inv.getArgument(0, Long.class));
+            BigDecimal amount = inv.getArgument(1, BigDecimal.class);
+            acc.setTradable(nz(acc.getTradable()).subtract(amount));
+            acc.setFrozen(nz(acc.getFrozen()).add(amount));
+            quotaAccountRepository.save(acc);
+            return null;
+        }).when(quotaLedgerService).freeze(any(), any(), any(), any(), any(), any());
+
+        lenient().doAnswer(inv -> {
+            QuotaAccount acc = accountFor(inv.getArgument(0, Long.class));
+            BigDecimal amount = inv.getArgument(1, BigDecimal.class).min(nz(acc.getFrozen()));
+            acc.setFrozen(nz(acc.getFrozen()).subtract(amount));
+            acc.setTradable(nz(acc.getTradable()).add(amount));
+            quotaAccountRepository.save(acc);
+            return null;
+        }).when(quotaLedgerService).unfreeze(any(), any(), any(), any(), any(), any());
+
+        lenient().doAnswer(inv -> {
+            BigDecimal amount = inv.getArgument(2, BigDecimal.class);
+            QuotaAccount sellerAcc = accountFor(inv.getArgument(0, Long.class));
+            sellerAcc.setFrozen(nz(sellerAcc.getFrozen()).subtract(amount));
+            sellerAcc.setTotal(nz(sellerAcc.getTotal()).subtract(amount));
+            quotaAccountRepository.save(sellerAcc);
+
+            QuotaAccount buyerAcc = accountFor(inv.getArgument(1, Long.class));
+            buyerAcc.setTradable(nz(buyerAcc.getTradable()).add(amount));
+            buyerAcc.setTotal(nz(buyerAcc.getTotal()).add(amount));
+            quotaAccountRepository.save(buyerAcc);
+            return null;
+        }).when(quotaLedgerService).transfer(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    /** shim 用：按企业 ID 取配额账户（stub 未覆盖时给零余额账户，避免 NPE） */
+    private QuotaAccount accountFor(Long enterpriseId) {
+        return quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId)
+                .orElseGet(() -> QuotaAccount.builder()
+                        .enterpriseId(enterpriseId)
+                        .tradable(BigDecimal.ZERO)
+                        .frozen(BigDecimal.ZERO)
+                        .total(BigDecimal.ZERO)
+                        .used(BigDecimal.ZERO)
+                        .build());
+    }
+
+    private static BigDecimal nz(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
     }
 
     @Test
@@ -170,22 +260,21 @@ class TradeServiceTest {
     }
 
     @Test
-    @DisplayName("创建P2P交易失败-碳币不足（2026-11-03 起挂单冻的是碳币，不是配额）")
+    @DisplayName("创建P2P交易失败-配额不足")
     void testCreateP2PTradeFailInsufficientQuota() {
-        // Given
-        tradeRequest.setQuantity(new BigDecimal("1000.00"));
+        // Given: 请求 5000 吨，可用只有 1000 吨
+        tradeRequest.setQuantity(new BigDecimal("5000.00"));
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(sellerEnterprise));
-        // 碳币不足在 CarbonCoinService.freezeBalance 内抛出，这里模拟
-        org.mockito.Mockito.doThrow(new com.oaiss.chain.exception.BusinessException(4005, "碳币余额不足"))
-                .when(carbonCoinService).freezeBalance(org.mockito.ArgumentMatchers.anyLong(),
-                        org.mockito.ArgumentMatchers.any());
 
         // When & Then
-        assertThrows(RuntimeException.class, () -> tradeService.createP2PTrade(currentUser, tradeRequest));
+        assertThrows(TradeException.class, () -> tradeService.createP2PTrade(currentUser, tradeRequest));
         verify(transactionRepository, never()).save(any());
+        // 新增（不替换）：拒绝时不得有任何配额变动落账
+        verify(quotaLedgerService, never()).freeze(any(), any(), any(), any(), any(), any());
+        verify(quotaAccountRepository, never()).save(any());
     }
 
-        @Test
+    @Test
     @DisplayName("确认交易成功")
     void testConfirmTradeSuccess() {
         // Given
@@ -200,11 +289,69 @@ class TradeServiceTest {
         // Then
         assertNotNull(response);
         verify(transactionRepository, times(2)).save(any(Transaction.class)); // PROCESSING + COMPLETED
-        // 2026-11-03：P2P 改为转让碳币（卖方冻结 → 买方余额），不再用 buyQuota/sellQuota
-        verify(carbonCoinService, times(1)).transferFrozen(eq(1L), eq(2L), any(), eq(1L));
-        verify(carbonCoinService, never()).buyQuota(anyLong(), any(), any(), anyLong());
-        verify(carbonCoinService, never()).sellQuota(anyLong(), any(), any(), anyLong());
+        // P2P 成交交割契约：买方扣碳币，卖方收碳币，配额两侧由同一次账本 transfer 划转
+        verify(carbonCoinService, times(1)).buyQuota(eq(2L), any(), any(), eq(1L));
+        verify(carbonCoinService, times(1)).sellQuota(eq(1L), any(), any(), eq(1L));
+        // 入口从 increase（只写买方一半）改为 transfer（卖方 TRANSFER + 买方 INCREASE 两行）。
+        // 断言的对象变了，意图没变：成交必须原子地完成配额所有权转移。
+        verify(quotaLedgerService, times(1)).transfer(eq(1L), eq(2L), eq(new BigDecimal("100.00")),
+                eq("P2P"), eq(2L), anyString(), eq(1L));
+        verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(), anyLong(), anyString(), anyLong());
         verify(eventPublisher, times(1)).publishEvent(any(com.oaiss.chain.event.TradeCompletedEvent.class));
+    }
+
+    @Test
+    @DisplayName("TASK-PHASE5-02: 卖方企业账户碳币为0但持有合法富余配额时可成功挂单，QuotaAccount冻结配额相应增加")
+    void testCreateP2PTradeSuccessWithZeroCoinAndSufficientQuota() {
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(sellerEnterprise));
+        when(transactionRepository.save(any(Transaction.class))).thenReturn(testTransaction);
+
+        TradeResponse response = tradeService.createP2PTrade(currentUser, tradeRequest);
+
+        assertNotNull(response);
+        verify(quotaAccountRepository).save(argThat(account ->
+                account.getFrozen().compareTo(new BigDecimal("100.00")) == 0 &&
+                account.getTradable().compareTo(new BigDecimal("900.00")) == 0));
+        // 状态之外还要证明「确实走了账本」——否则内联 set 复活时本条仍会绿
+        verify(quotaLedgerService).freeze(eq(1L), eq(new BigDecimal("100.00")), eq("P2P"),
+                eq(1L), anyString(), isNull());
+        // 不冻结卖方碳币
+        verify(carbonCoinService, never()).freezeBalance(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("TASK-PHASE5-02: 撤单时即时原路解冻卖方配额")
+    void testCancelTradeUnfreezesSellerQuota() {
+        when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
+        when(transactionRepository.save(any(Transaction.class))).thenReturn(testTransaction);
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(sellerEnterprise));
+
+        tradeService.cancelTrade(1L, currentUser);
+
+        verify(quotaAccountRepository).save(any(QuotaAccount.class));
+        verify(quotaLedgerService).unfreeze(eq(1L), eq(new BigDecimal("100.00")), eq("P2P"),
+                eq(1L), anyString(), isNull());
+    }
+
+    @Test
+    @DisplayName("TASK-PHASE5-03: assessP2pRisk取数阶段均价为null时回退至官方基准指导价")
+    void testConfirmTradeFallbackBenchmarkPriceWhenAveragePriceNull() {
+        when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(sellerEnterprise));
+        when(enterpriseRepository.findByUserId(2L)).thenReturn(Optional.of(buyerEnterprise));
+        when(transactionRepository.save(any(Transaction.class))).thenReturn(testTransaction);
+
+        // 历史成交均价为 null，挂单亦为空
+        when(transactionRepository.findAverageUnitPriceSince(any())).thenReturn(null);
+        when(auctionOrderRepository.findByCreatedAtAfterAndDeletedFalseOrderByPriceAsc(any())).thenReturn(java.util.List.of());
+        com.oaiss.chain.config.TradeAuditProperties props = new com.oaiss.chain.config.TradeAuditProperties();
+        when(tradeRiskAssessor.getProperties()).thenReturn(props);
+        when(tradeRiskAssessor.assess(any(), eq(new BigDecimal("50.00")), any(), any(), eq(false), eq(true)))
+                .thenReturn(new TradeRiskAssessor.Decision(false, java.util.List.of()));
+
+        TradeResponse response = tradeService.confirmTrade(1L, 1L);
+        assertNotNull(response);
+        verify(tradeRiskAssessor).assess(any(), eq(new BigDecimal("50.00")), any(), any(), eq(false), eq(true));
     }
 
     @Test
@@ -998,7 +1145,7 @@ class TradeServiceTest {
         when(transactionRepository.save(any(Transaction.class))).thenAnswer(inv -> inv.getArgument(0));
 
         // 命中风控（例如大额/偏离均价/低信誉）
-        when(tradeRiskAssessor.assess(any(), any(), any(), any(), anyBoolean()))
+        when(tradeRiskAssessor.assess(any(), any(), any(), any(), anyBoolean(), anyBoolean()))
                 .thenReturn(new TradeRiskAssessor.Decision(
                         true, java.util.List.of(TradeRiskAssessor.REASON_LARGE_AMOUNT)));
 
@@ -1032,8 +1179,9 @@ class TradeServiceTest {
 
         assertEquals(TradeStatusEnum.COMPLETED.getCode(), response.getStatus());
         verify(tradeAuditService, never()).createPendingAudit(any(), any());
-        // 2026-11-03：P2P 改为转让碳币，配额侧不再变动
-        verify(carbonCoinService).transferFrozen(eq(1L), eq(2L), any(), eq(1L));
+        // P2P 成交交割契约：买方扣碳币，卖方收碳币，配额台账增加
+        verify(carbonCoinService).buyQuota(eq(2L), any(), any(), eq(1L));
+        verify(carbonCoinService).sellQuota(eq(1L), any(), any(), eq(1L));
     }
 
     @Test

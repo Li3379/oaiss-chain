@@ -113,6 +113,29 @@ class TradeRiskAssessorTest {
     }
 
     @Test
+    @DisplayName("TASK-PHASE5-03: 均价为空回退基准指导价，偏离超 20% 生成 PRICE_DEVIATION(BENCHMARK_FALLBACK)")
+    void benchmarkFallback_exceedsDeviation_requiresAudit() {
+        // 基准指导价 50，成交价 65 -> 偏离 30% > 20%
+        TradeRiskAssessor.Decision decision = assessor.assess(
+                trade("100", "65"), properties.getDefaultBenchmarkPrice(), 80, 85, false, true);
+
+        assertTrue(decision.requiresAudit(), "偏离官方基准指导价超 20% 必须挂起审核");
+        assertTrue(decision.reasons().contains("PRICE_DEVIATION(BENCHMARK_FALLBACK)"),
+                "应标记 PRICE_DEVIATION(BENCHMARK_FALLBACK)，实际: " + decision.reasons());
+    }
+
+    @Test
+    @DisplayName("TASK-PHASE5-03: 均价为空回退基准指导价，偏离在 20% 以内正常免审放行")
+    void benchmarkFallback_withinDeviation_autoApproved() {
+        // 基准指导价 50，成交价 55 -> 偏离 10% <= 20%
+        TradeRiskAssessor.Decision decision = assessor.assess(
+                trade("100", "55"), properties.getDefaultBenchmarkPrice(), 80, 85, false, true);
+
+        assertFalse(decision.requiresAudit(), "偏离官方基准指导价在 20% 以内应正常放行");
+        assertTrue(decision.reasons().isEmpty());
+    }
+
+    @Test
     @DisplayName("任一方信誉低于阈值 → 转人工")
     void lowCredit_requiresAudit() {
         TradeRiskAssessor.Decision buyerLow = assessor.assess(

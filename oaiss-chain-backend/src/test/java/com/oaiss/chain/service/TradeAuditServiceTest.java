@@ -1,19 +1,33 @@
 package com.oaiss.chain.service;
 
+import com.oaiss.chain.constant.ErrorCode;
+import com.oaiss.chain.dto.CarbonCoinAccountResponse;
+import com.oaiss.chain.entity.AuctionOrder;
 import com.oaiss.chain.entity.Enterprise;
-import com.oaiss.chain.entity.Transaction;
+import com.oaiss.chain.entity.MatchingResult;
+import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.entity.TradeAudit;
+import com.oaiss.chain.entity.Transaction;
+import com.oaiss.chain.enums.AuctionOrderStatusEnum;
+import com.oaiss.chain.enums.MatchingStatusEnum;
 import com.oaiss.chain.enums.TradeStatusEnum;
+import com.oaiss.chain.enums.TradeTypeEnum;
 import com.oaiss.chain.exception.BusinessException;
+import com.oaiss.chain.repository.AuctionOrderRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.repository.MatchingResultRepository;
+import com.oaiss.chain.repository.QuotaAccountRepository;
 import com.oaiss.chain.repository.TradeAuditRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -32,7 +46,8 @@ import static org.mockito.Mockito.*;
  * <ol>
  *   <li><b>只有待审可裁决</b>：已通过/已驳回的交易再次裁决必须失败（幂等保护的镜像：
  *       不幂等，而是明确拒绝重复裁决，避免二次结算）</li>
- *   <li><b>驳回必须全额回滚</b>：额度与碳币都回到成交前状态，分毫不差</li>
+ *   <li><b>驳回必须配对回滚</b>：P2P 原路解冻卖方配额；拍卖把本笔吨数退回盘口，
+ *       单未撤则抵押保持冻结、单已撤才按本笔匹配量释放——吨数与抵押必须同时成立</li>
  *   <li><b>驳回必须扣分并归因</b>：信誉事件要能指回这笔交易（relatedTradeId），
  *       否则「这笔交易害你扣了分」在系统里无法回答</li>
  *   <li><b>裁决必须留痕</b>：审核人、时间、意见、命中的风险理由全部落库</li>
@@ -47,18 +62,22 @@ class TradeAuditServiceTest {
     private TradeAuditRepository tradeAuditRepository;
     private EnterpriseRepository enterpriseRepository;
     private QuotaLedgerService quotaLedgerService;
+    private QuotaAccountRepository quotaAccountRepository;
     private CreditScoreService creditScoreService;
     private CarbonCoinService carbonCoinService;
     private NotificationService notificationService;
-    private org.springframework.context.ApplicationEventPublisher eventPublisher;
-    private com.oaiss.chain.repository.MatchingResultRepository matchingResultRepository;
-    private com.oaiss.chain.repository.AuctionOrderRepository auctionOrderRepository;
+    private ApplicationEventPublisher eventPublisher;
+    private MatchingResultRepository matchingResultRepository;
+    private AuctionOrderRepository auctionOrderRepository;
+    private CertificateGateService certificateGateService;
 
     private TradeAuditService auditService;
 
     private Transaction trade;
     private Enterprise buyer;
     private Enterprise seller;
+    private QuotaAccount sellerQuotaAccount;
+    private QuotaAccount buyerQuotaAccount;
 
     @BeforeEach
     void setUp() {
@@ -66,22 +85,24 @@ class TradeAuditServiceTest {
         tradeAuditRepository = mock(TradeAuditRepository.class);
         enterpriseRepository = mock(EnterpriseRepository.class);
         quotaLedgerService = mock(QuotaLedgerService.class);
+        quotaAccountRepository = mock(QuotaAccountRepository.class);
         creditScoreService = mock(CreditScoreService.class);
         carbonCoinService = mock(CarbonCoinService.class);
         notificationService = mock(NotificationService.class);
-        eventPublisher = mock(org.springframework.context.ApplicationEventPublisher.class);
-        matchingResultRepository = mock(com.oaiss.chain.repository.MatchingResultRepository.class);
-        auctionOrderRepository = mock(com.oaiss.chain.repository.AuctionOrderRepository.class);
+        eventPublisher = mock(ApplicationEventPublisher.class);
+        matchingResultRepository = mock(MatchingResultRepository.class);
+        auctionOrderRepository = mock(AuctionOrderRepository.class);
+        certificateGateService = mock(CertificateGateService.class);
 
         auditService = new TradeAuditService(transactionRepository, tradeAuditRepository,
-                enterpriseRepository, quotaLedgerService, creditScoreService,
+                enterpriseRepository, quotaLedgerService, quotaAccountRepository, creditScoreService,
                 carbonCoinService, notificationService, eventPublisher,
-                matchingResultRepository, auctionOrderRepository);
+                matchingResultRepository, auctionOrderRepository, certificateGateService);
 
         // 拍卖买方锁定额反查：查不到撮合记录时返回 empty，走「只扣成交额」降级分支。
         // 各用例可在需要时覆写这两个 stub 来验证差价退还。
         when(matchingResultRepository.findFirstByTransactionIdAndDeletedFalse(anyLong()))
-                .thenReturn(java.util.Optional.empty());
+                .thenReturn(Optional.empty());
 
         buyer = new Enterprise();
         buyer.setId(20L);
@@ -94,14 +115,41 @@ class TradeAuditServiceTest {
         trade = new Transaction();
         trade.setId(100L);
         trade.setTradeNo("T100");
-        trade.setTradeType(1);
+        trade.setTradeType(TradeTypeEnum.P2P.getCode());
         trade.setSellerId(1L);
         trade.setBuyerId(2L);
         trade.setQuantity(new BigDecimal("200"));
-        trade.setUnitPrice(new BigDecimal("60"));
-        trade.setTotalAmount(new BigDecimal("12000"));
+        trade.setUnitPrice(new BigDecimal("50"));
+        trade.setTotalAmount(new BigDecimal("10000"));
         trade.setStatus(TradeStatusEnum.PROCESSING.getCode());
         trade.setAuditStatus(TradeAudit.AUDIT_PENDING);
+
+        sellerQuotaAccount = QuotaAccount.builder()
+                .enterpriseId(10L)
+                .total(new BigDecimal("1000.0000"))
+                .tradable(new BigDecimal("800.0000"))
+                .frozen(new BigDecimal("200.0000"))
+                .used(BigDecimal.ZERO)
+                .build();
+        // 主键必须显式设置：BaseEntity 上的 Lombok @Data 生成的 equals 只比较基类字段，
+        // 两个 id 为 null 的账户彼此相等——那会让 verify(save(sellerQuotaAccount))
+        // 把买方的保存也算进来（实测 2 次）。真实账户必有主键，这里如实补上。
+        sellerQuotaAccount.setId(10L);
+
+        buyerQuotaAccount = QuotaAccount.builder()
+                .enterpriseId(20L)
+                .total(new BigDecimal("500.0000"))
+                .tradable(new BigDecimal("500.0000"))
+                .frozen(BigDecimal.ZERO)
+                .used(BigDecimal.ZERO)
+                .build();
+        buyerQuotaAccount.setId(20L);
+
+        when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(10L))
+                .thenAnswer(i -> Optional.of(sellerQuotaAccount));
+        when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(20L))
+                .thenAnswer(i -> Optional.of(buyerQuotaAccount));
+        when(quotaAccountRepository.save(any(QuotaAccount.class))).thenAnswer(i -> i.getArgument(0));
 
         when(transactionRepository.findById(100L)).thenReturn(Optional.of(trade));
         when(transactionRepository.save(any(Transaction.class))).thenAnswer(i -> i.getArgument(0));
@@ -111,26 +159,83 @@ class TradeAuditServiceTest {
         // 交易里存的是 userId，额度账本按 enterpriseId 记账，实现需换算
         when(enterpriseRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(seller));
         when(enterpriseRepository.findByUserIdAndDeletedFalse(2L)).thenReturn(Optional.of(buyer));
+
+        // ── 账本替身（shim）───────────────────────────────────────────────────────────
+        // 交割与解冻的写已迁到 QuotaLedgerService（配额四列的唯一合法写入口）。
+        // 这里让 mock 的 transfer/unfreeze 真的改动「同一个」QuotaAccount 实例并落库，
+        // 因此本类原有的 frozen/tradable/total 与 save 断言字面保留、语义不变：
+        // 既证明走了账本，也证明最终状态。账本自身行为由 QuotaLedgerServiceTest 锁定。
+        lenient().doAnswer(inv -> {
+            BigDecimal amount = inv.getArgument(2, BigDecimal.class);
+            QuotaAccount sellerAcc = quotaAccountRepository
+                    .findByEnterpriseIdAndDeletedFalse(inv.getArgument(0, Long.class)).orElseThrow();
+            sellerAcc.setFrozen(nz(sellerAcc.getFrozen()).subtract(amount));
+            sellerAcc.setTotal(nz(sellerAcc.getTotal()).subtract(amount));
+            quotaAccountRepository.save(sellerAcc);
+
+            QuotaAccount buyerAcc = quotaAccountRepository
+                    .findByEnterpriseIdAndDeletedFalse(inv.getArgument(1, Long.class)).orElseThrow();
+            buyerAcc.setTradable(nz(buyerAcc.getTradable()).add(amount));
+            buyerAcc.setTotal(nz(buyerAcc.getTotal()).add(amount));
+            quotaAccountRepository.save(buyerAcc);
+            return null;
+        }).when(quotaLedgerService).transfer(anyLong(), anyLong(), any(), any(), any(), any(), any());
+
+        lenient().doAnswer(inv -> {
+            QuotaAccount sellerAcc = quotaAccountRepository
+                    .findByEnterpriseIdAndDeletedFalse(inv.getArgument(0, Long.class)).orElseThrow();
+            BigDecimal amount = inv.getArgument(1, BigDecimal.class).min(nz(sellerAcc.getFrozen()));
+            sellerAcc.setFrozen(nz(sellerAcc.getFrozen()).subtract(amount));
+            sellerAcc.setTradable(nz(sellerAcc.getTradable()).add(amount));
+            quotaAccountRepository.save(sellerAcc);
+            return null;
+        }).when(quotaLedgerService).unfreeze(anyLong(), any(), any(), any(), any(), any());
+    }
+
+    private static BigDecimal nz(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
     }
 
     @Test
-    @DisplayName("审核通过：此时才真正结算——额度转移 + 碳币划转 + 上链事件")
-    void approve_settlesAssets_andPublishesOnChainEvent() {
+    @DisplayName("P2P 交易审核通过：买方扣币、卖方收款、卖方扣配额、买方增配额 (原子 DVP)")
+    void approve_p2pTrade_atomicallySettlesDvp() {
+        trade.setTradeType(TradeTypeEnum.P2P.getCode());
+        trade.setQuantity(new BigDecimal("200"));
+        trade.setUnitPrice(new BigDecimal("50"));
+        trade.setTotalAmount(new BigDecimal("10000"));
+
+        when(transactionRepository.findById(100L)).thenReturn(Optional.of(trade));
+
         auditService.approve(100L, 7L, "核对无误");
 
         assertEquals(TradeStatusEnum.COMPLETED.getCode(), trade.getStatus(), "交易应置已完成");
         assertEquals(TradeAudit.AUDIT_APPROVED, trade.getAuditStatus(), "审核态应置通过");
         assertEquals("核对无误", trade.getAuditRemark());
 
-        // 2026-11-03：配额退出资产层，结算改为「碳币转让」一步。
-        // 卖方挂单冻结的 N 枚直接给买方，卖方不再收到对价（碳币换碳币无计价）。
-        verify(carbonCoinService).transferFrozen(eq(1L), eq(2L), eq(new BigDecimal("200")), eq(100L));
-        // Phase 18（D-18-01）删除了 settleSell 等六个零调用方法；Phase 21（Window #16）
-        // 又删除了配额发放冲正 —— 至此账本只剩 increase 一个写入口。
-        // 原「冲正方法从未被调用」的断言随之移除：一个不存在的方法没有
-        // 「未被调用」这回事，保留下来只会变成编译错误。
+        // 1. 买方扣除可用碳币（记录 BUY_QUOTA 流水凭证，累加 totalSpent）
+        verify(carbonCoinService).buyQuota(eq(2L), eq(new BigDecimal("10000")), eq(new BigDecimal("200")), eq(100L));
+        // 2. 卖方全额入账碳币货款（记录 SELL_QUOTA 流水凭证）
+        verify(carbonCoinService).sellQuota(eq(1L), eq(new BigDecimal("10000")), eq(new BigDecimal("200")), eq(100L));
+
+        // 3. 卖方配额账户扣减冻结与总额
+        assertEquals(0, sellerQuotaAccount.getFrozen().compareTo(BigDecimal.ZERO));
+        assertEquals(800, sellerQuotaAccount.getTotal().intValue());
+        verify(quotaAccountRepository).save(sellerQuotaAccount);
+
+        // 4. 买方配额通过法定账本入账——入口由 increase 换成 transfer（卖方 TRANSFER +
+        //    买方 INCREASE 同一次调用两行），断言意图不变：交割必须原子且两侧都留痕。
+        verify(quotaLedgerService).transfer(eq(10L), eq(20L), eq(new BigDecimal("200")),
+                eq("P2P"), eq(2L), contains("P2P成交配额划转"), eq(100L));
         verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(), anyLong(), anyString(), anyLong());
-        verify(carbonCoinService, never()).sellQuota(anyLong(), any(), any(), anyLong());
+        // 买方一侧的最终状态（账本替身落库后可见）：500 → 700
+        assertEquals(0, buyerQuotaAccount.getTradable().compareTo(new BigDecimal("700.0000")),
+                "买方 tradable 应 500 → 700");
+        assertEquals(0, buyerQuotaAccount.getTotal().compareTo(new BigDecimal("700.0000")),
+                "买方 total 应 500 → 700");
+
+        // 5. 负向防护断言
+        verify(carbonCoinService, never()).transferFrozen(any(), any(), any(), any());
+        verify(carbonCoinService, never()).deductFrozenBalance(any(), any(), any(), any());
 
         ArgumentCaptor<TradeAudit> auditCaptor = ArgumentCaptor.forClass(TradeAudit.class);
         verify(tradeAuditRepository).save(auditCaptor.capture());
@@ -140,32 +245,44 @@ class TradeAuditServiceTest {
         assertNotNull(record.getAuditedAt());
         assertEquals(100L, record.getTradeId());
 
-        // 通过后才允许上链：事件必须在审核通过路径里发布
-        verify(eventPublisher).publishEvent(any(com.oaiss.chain.event.TradeCompletedEvent.class));
+        // 验证上链事件
+        ArgumentCaptor<com.oaiss.chain.event.TradeCompletedEvent> eventCaptor =
+                ArgumentCaptor.forClass(com.oaiss.chain.event.TradeCompletedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        assertTrue(eventCaptor.getValue().getTradeData().contains("\"tradeType\":\"P2P\""));
     }
 
     @Test
-    @DisplayName("审核驳回：待审期资产本就冻结，故只需解冻——不做已发生的转移，避免无中生有")
-    void reject_unfreezesFrozenAssets_andDeductsCreditAttributedToTrade() {
+    @DisplayName("P2P 交易驳回：原路纯解冻卖方配额，绝不触碰卖方碳币，信誉扣分归因到交易")
+    void reject_p2pTrade_unfreezesSellerQuota_withoutTouchingSellerCarbonCoin() {
+        trade.setTradeType(TradeTypeEnum.P2P.getCode());
+        trade.setQuantity(new BigDecimal("200"));
+
+        when(transactionRepository.findById(100L)).thenReturn(Optional.of(trade));
+
         auditService.reject(100L, 7L, "成交价异常，疑似对敲", TradeAudit.REASON_PRICE_DEVIATION);
 
         assertEquals(TradeStatusEnum.CANCELLED.getCode(), trade.getStatus(), "驳回后交易应置已取消");
         assertEquals(TradeAudit.AUDIT_REJECTED, trade.getAuditStatus());
 
-        // 方案 A：待审期额度保持挂单时的冻结态，驳回是解冻而非回滚。
-        // 关键点：绝不能调用配额入账——它假定转移已经发生，
-        // 在冻结语义下调用会造成"无中生有"（卖方可交易凭空增加、买方凭空多一份额度）。
-        verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(), anyLong(), anyString(), anyLong());
+        // 1. 卖方配额账户原路解冻：frozen 变为 0，tradable 恢复为 1000，total 保持 1000 不变
+        assertEquals(0, sellerQuotaAccount.getFrozen().compareTo(BigDecimal.ZERO));
+        assertEquals(0, sellerQuotaAccount.getTradable().compareTo(new BigDecimal("1000.0000")));
+        assertEquals(0, sellerQuotaAccount.getTotal().compareTo(new BigDecimal("1000.0000")));
+        verify(quotaAccountRepository).save(sellerQuotaAccount);
 
-        // 2026-11-03：挂单冻结的是**卖方碳币**，驳回时解冻的是卖方。
-        // 原实现对 buyerId 解冻——但买方从未冻结过，那会让买方凭空多出一笔币。
-        verify(carbonCoinService).unfreezeBalance(eq(1L), eq(new BigDecimal("200")));
+        // 2. 卖方与买方碳币零交互防护
+        verify(carbonCoinService, never()).unfreezeBalance(eq(1L), any());
         verify(carbonCoinService, never()).unfreezeBalance(eq(2L), any());
-        // 配额账本 unfreeze 已于 Phase 18 删除（死方法）；驳回路径的解冻走碳币账户，
-        // 对配额账户零交互——上面两条 never() 已覆盖该语义，此处不再重复断言。
 
-        // 信誉扣分必须能指回这笔交易，且买卖双方各扣一次
-        // （异常成交中双方都参与价格形成，只罚一方会留下靠对手方低信誉规避的口子）
+        // 3. 配额入账未触发（入口由 increase 换成 transfer：驳回是纯解冻，绝不清算）
+        verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(), anyLong(), anyString(), anyLong());
+        verify(quotaLedgerService, never()).transfer(anyLong(), anyLong(), any(), any(), any(), any(), any());
+        // 解冻必须真的走了账本（UNFREEZE + source=AUDIT，operatorId 记裁定人）
+        verify(quotaLedgerService).unfreeze(eq(10L), eq(new BigDecimal("200")), eq("AUDIT"),
+                eq(7L), anyString(), eq(100L));
+
+        // 4. 信誉扣分归因到交易（双方违规责任）
         verify(creditScoreService).deductPointsForTrade(
                 eq(10L), eq(6), anyString(), eq(7L), eq(100L));   // seller enterpriseId=10
         verify(creditScoreService).deductPointsForTrade(
@@ -183,8 +300,6 @@ class TradeAuditServiceTest {
         assertTrue(ex.getMessage().contains("审核") || ex.getMessage().contains("裁决"),
                 "错误信息应说明该交易已裁决，实际: " + ex.getMessage());
 
-        // 不得产生任何回滚与扣分——这是防重复结算的核心。
-        // 配额侧只断言存活的 increase；发放冲正方法已于 Phase 21 删除。
         verify(creditScoreService, never()).deductPointsForTrade(anyLong(), anyInt(), anyString(), anyLong(), anyLong());
     }
 
@@ -228,92 +343,464 @@ class TradeAuditServiceTest {
         assertTrue(pending.getRiskReasons().contains("PRICE_DEVIATION"));
     }
 
-    // ==================== BUG-06 回归：拍卖待审路径的买方结算 ====================
-    //
-    // Regression: BUG-06 — the pending-audit path left the bidder's locked
-    // carbon coins frozen forever on a completed order.
-    // Found by /qa on 2026-11-18
-    // Report: .planning/phases/18-entity-adaptation/18-UAT-FULL-REGRESSION.md
-    //
-    // 拍卖买单在挂单时按「数量 × 挂单价」全额冻结买方（DoubleAuctionService.doPlaceBuy）。
-    // 免审路径会 deductFrozenBalance + 退差价；待审路径原先把结算推迟到 approve()，
-    // 却只做了卖方的 transferFrozen —— 买方那笔钱就此永久锁死。
-    //
-    // 这两条用例钉住的正是「免审路径与待审路径必须对称」这一不变量：
-    // 一旦有人再把买方结算从 approve() 里删掉，它们会立刻红。
-
     @Test
-    @DisplayName("BUG-06：拍卖待审通过时，买方冻结必须被扣划并退还挂单价差")
-    void approve_auctionTrade_settlesBuyerFrozenAndRefundsPriceDifference() {
+    @DisplayName("BUG-06 回归增强：双向拍卖审核通过，买方扣冻结与退差价、卖方入账货款并完成配额交割 (对齐自动撮合结算)")
+    void approve_auctionTrade_mirrorsAutoSettle() {
         // 挂 200 吨 @60 锁 12000；成交价 55 => 应付 11000，应退 1000
-        trade.setTradeType(com.oaiss.chain.enums.TradeTypeEnum.AUCTION.getCode());
+        trade.setTradeType(TradeTypeEnum.AUCTION.getCode());
+        trade.setQuantity(new BigDecimal("200"));
+        trade.setUnitPrice(new BigDecimal("55"));
         trade.setTotalAmount(new BigDecimal("11000"));
 
-        com.oaiss.chain.entity.MatchingResult match = new com.oaiss.chain.entity.MatchingResult();
+        MatchingResult match = new MatchingResult();
         match.setBuyOrderId(555L);
-        com.oaiss.chain.entity.AuctionOrder buyOrder = new com.oaiss.chain.entity.AuctionOrder();
+        match.setSellOrderId(556L);
+        // fixture 补齐（测试写错了，不是代码回归）：旧实现只读 frozenAmount、不读卖单价，
+        // 新实现按「本笔匹配吨数 × 挂单价」退差价，且要求 match 与 trade 分毫一致。
+        match.setMatchedQuantity(new BigDecimal("200"));
+        match.setTotalAmount(new BigDecimal("11000"));
+        match.setStatus(MatchingStatusEnum.PENDING_SETTLEMENT.getCode());
+
+        AuctionOrder buyOrder = new AuctionOrder();
         buyOrder.setId(555L);
+        buyOrder.setQuantity(new BigDecimal("200"));
+        buyOrder.setMatchedQuantity(new BigDecimal("200"));
+        buyOrder.setPrice(new BigDecimal("60"));
+        buyOrder.setStatus(AuctionOrderStatusEnum.FULLY_MATCHED.getCode());
         buyOrder.setFrozenAmount(new BigDecimal("12000"));
 
-        when(transactionRepository.findById(100L)).thenReturn(java.util.Optional.of(trade));
-        when(matchingResultRepository.findFirstByTransactionIdAndDeletedFalse(100L))
-                .thenReturn(java.util.Optional.of(match));
-        when(auctionOrderRepository.findByIdAndDeletedFalse(555L))
-                .thenReturn(java.util.Optional.of(buyOrder));
+        AuctionOrder sellOrder = new AuctionOrder();
+        sellOrder.setId(556L);
+        sellOrder.setQuantity(new BigDecimal("200"));
+        sellOrder.setMatchedQuantity(new BigDecimal("200"));
+        sellOrder.setPrice(new BigDecimal("50"));
+        sellOrder.setStatus(AuctionOrderStatusEnum.FULLY_MATCHED.getCode());
+
+        when(transactionRepository.findById(100L)).thenReturn(Optional.of(trade));
+        stubSettlement(match, buyOrder, sellOrder);
 
         auditService.approve(100L, 7L, "通过");
 
-        // 1) 从买方冻结里扣掉实际成交额（不是挂单锁定额）
+        // 1. 从买方冻结里扣掉实际成交额（不是挂单锁定额）
         verify(carbonCoinService).deductFrozenBalance(
                 eq(2L), eq(new BigDecimal("11000")), eq(new BigDecimal("200")), eq(100L));
-        // 2) 退还挂单价与成交价的差额
-        verify(carbonCoinService).unfreezeBalance(2L, new BigDecimal("1000"));
-        // 3) 卖方那份冻结照旧转出
-        verify(carbonCoinService).transferFrozen(1L, 2L, new BigDecimal("200"), 100L);
+        // 2. 退还挂单价与成交价的差额 (200×60 − 11000 = 1000)，金额值不变；
+        //    匹配改用 compareTo：锁定额按金额精度 setScale(2) 折算，BigDecimal.equals 会比较 scale
+        verify(carbonCoinService).unfreezeBalance(eq(2L),
+                argThat(amount -> amount.compareTo(new BigDecimal("1000")) == 0));
+        // 3. 卖方入账货款碳币 (11000)
+        verify(carbonCoinService).sellQuota(eq(1L), eq(new BigDecimal("11000")), eq(new BigDecimal("200")), eq(100L));
+        // 4. 卖方扣减配额、买方增配额
+        assertEquals(0, sellerQuotaAccount.getFrozen().compareTo(BigDecimal.ZERO));
+        assertEquals(800, sellerQuotaAccount.getTotal().intValue());
+        verify(quotaAccountRepository).save(sellerQuotaAccount);
+        verify(quotaLedgerService).transfer(eq(10L), eq(20L), eq(new BigDecimal("200")),
+                eq("AUCTION"), eq(2L), contains("双向拍卖撮合成交配额划转"), eq(100L));
+        verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(), anyLong(), anyString(), anyLong());
+        // 5. 负向防护断言
+        verify(carbonCoinService, never()).transferFrozen(any(), any(), any(), any());
+        // 6. 撮合记录随结算推进为已结算（同一事务）
+        assertEquals(MatchingStatusEnum.SETTLED.getCode(), match.getStatus());
+        assertNotNull(match.getSettledAt());
+        // 7. approve 不修改 matchedQuantity（成交是真的）
+        assertEquals(0, buyOrder.getMatchedQuantity().compareTo(new BigDecimal("200")));
     }
 
     @Test
-    @DisplayName("BUG-06：拍卖待审驳回时，买方挂单锁定额必须全额退回")
-    void reject_auctionTrade_releasesBuyerFullLock() {
-        trade.setTradeType(com.oaiss.chain.enums.TradeTypeEnum.AUCTION.getCode());
+    @DisplayName("BUG-06 回归增强：拍卖交易驳回，吨数回到盘口、抵押保持冻结、撮合置失败")
+    void reject_auctionTrade_releasesBuyerFullLock_andUnfreezesSellerQuota() {
+        // 该用例原名断言「全额解冻买方 + 解冻卖方配额」，那正是 D4/D6 的缺陷口径：
+        // 单子未撤却释放抵押，会让盘口出现没有抵押的吨数。现改为「未撤单 ⇒ 抵押零释放」。
+        trade.setTradeType(TradeTypeEnum.AUCTION.getCode());
+        trade.setQuantity(new BigDecimal("200"));
+        trade.setUnitPrice(new BigDecimal("50"));
+        trade.setTotalAmount(new BigDecimal("10000"));
 
-        com.oaiss.chain.entity.MatchingResult match = new com.oaiss.chain.entity.MatchingResult();
+        MatchingResult match = new MatchingResult();
         match.setBuyOrderId(556L);
-        com.oaiss.chain.entity.AuctionOrder buyOrder = new com.oaiss.chain.entity.AuctionOrder();
+        match.setSellOrderId(557L);
+        match.setMatchedQuantity(new BigDecimal("200"));
+        match.setTotalAmount(new BigDecimal("10000"));
+        match.setStatus(MatchingStatusEnum.SETTLED.getCode());
+
+        AuctionOrder buyOrder = new AuctionOrder();
         buyOrder.setId(556L);
-        buyOrder.setFrozenAmount(new BigDecimal("12000"));
+        buyOrder.setQuantity(new BigDecimal("200"));
+        buyOrder.setMatchedQuantity(new BigDecimal("200"));
+        buyOrder.setPrice(new BigDecimal("50"));
+        buyOrder.setStatus(AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        buyOrder.setFrozenAmount(new BigDecimal("10000"));
 
-        when(transactionRepository.findById(100L)).thenReturn(java.util.Optional.of(trade));
-        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L))
-                .thenReturn(java.util.Optional.of(seller));
-        when(enterpriseRepository.findByUserIdAndDeletedFalse(2L))
-                .thenReturn(java.util.Optional.of(buyer));
-        when(matchingResultRepository.findFirstByTransactionIdAndDeletedFalse(100L))
-                .thenReturn(java.util.Optional.of(match));
-        when(auctionOrderRepository.findByIdAndDeletedFalse(556L))
-                .thenReturn(java.util.Optional.of(buyOrder));
+        AuctionOrder sellOrder = new AuctionOrder();
+        sellOrder.setId(557L);
+        sellOrder.setQuantity(new BigDecimal("200"));
+        sellOrder.setMatchedQuantity(new BigDecimal("200"));
+        sellOrder.setPrice(new BigDecimal("50"));
+        sellOrder.setStatus(AuctionOrderStatusEnum.FULLY_MATCHED.getCode());
 
-        auditService.reject(100L, 7L, "驳回", "TEST");
+        when(transactionRepository.findById(100L)).thenReturn(Optional.of(trade));
+        stubSettlement(match, buyOrder, sellOrder);
 
-        // 卖方冻结解冻 + 买方全额锁定退回，两者都必须发生
-        verify(carbonCoinService).unfreezeBalance(1L, new BigDecimal("200"));
-        verify(carbonCoinService).unfreezeBalance(2L, new BigDecimal("12000"));
-        // 驳回路径绝不能扣买方的钱——成交从未发生
-        verify(carbonCoinService, never())
-                .deductFrozenBalance(eq(2L), any(), any(), any());
+        auditService.reject(100L, 7L, "驳回", "TEST", "SELLER");
+
+        // 1. 买单未撤：本笔抵押继续冻结，绝不解冻（旧断言期望的 12000 全额退回即缺陷）
+        verify(carbonCoinService, never()).unfreezeBalance(eq(2L), any());
+        // 2. 卖单未撤：配额保持冻结（frozen=200 / tradable=800）
+        assertEquals(0, sellerQuotaAccount.getFrozen().compareTo(new BigDecimal("200.0000")));
+        assertEquals(0, sellerQuotaAccount.getTradable().compareTo(new BigDecimal("800.0000")));
+        verify(quotaLedgerService, never()).unfreeze(anyLong(), any(), anyString(), anyLong(), anyString(), any());
+        // 3. 卖方碳币绝不解冻
+        verify(carbonCoinService, never()).unfreezeBalance(eq(1L), any());
+        // 4. 驳回绝不扣除买方资金
+        verify(carbonCoinService, never()).deductFrozenBalance(eq(2L), any(), any(), any());
+        // 5. 仅卖方扣除信誉分
+        verify(creditScoreService).deductPointsForTrade(eq(10L), anyInt(), anyString(), anyLong(), anyLong());
+        verify(creditScoreService, never()).deductPointsForTrade(eq(20L), anyInt(), anyString(), anyLong(), anyLong());
+        // 6. 吨数回退：两单都回到零匹配、待匹配
+        assertEquals(0, buyOrder.getMatchedQuantity().compareTo(BigDecimal.ZERO));
+        assertEquals(AuctionOrderStatusEnum.PENDING.getCode(), buyOrder.getStatus());
+        assertEquals(0, sellOrder.getMatchedQuantity().compareTo(BigDecimal.ZERO));
+        assertEquals(AuctionOrderStatusEnum.PENDING.getCode(), sellOrder.getStatus());
+        // 7. 撮合置失败并清空结算时间
+        assertEquals(MatchingStatusEnum.FAILED.getCode(), match.getStatus());
+        assertNull(match.getSettledAt());
     }
 
     @Test
-    @DisplayName("P2P 交易通过时不触碰买方冻结（P2P 只冻结卖方）")
-    void approve_p2pTrade_doesNotTouchBuyerFrozen() {
-        trade.setTradeType(com.oaiss.chain.enums.TradeTypeEnum.P2P.getCode());
+    @DisplayName("防御性边界：卖方冻结配额异常不足时阻断审核通过并回滚")
+    void approve_sellerInsufficientFrozenQuota_throwsParamError() {
+        trade.setTradeType(TradeTypeEnum.P2P.getCode());
+        trade.setQuantity(new BigDecimal("200"));
+        // 卖方冻结仅 50 < 200
+        sellerQuotaAccount.setFrozen(new BigDecimal("50.0000"));
 
-        when(transactionRepository.findById(100L)).thenReturn(java.util.Optional.of(trade));
+        when(transactionRepository.findById(100L)).thenReturn(Optional.of(trade));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> auditService.approve(100L, 7L, "通过"));
+
+        assertEquals(ErrorCode.PARAM_ERROR, ex.getCode());
+        assertTrue(ex.getMessage().contains("卖方冻结配额不足以完成交割"));
+        verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(), anyLong(), anyString(), anyLong());
+        verify(quotaLedgerService, never()).transfer(anyLong(), anyLong(), any(), any(), any(), any(), any());
+        verify(transactionRepository, never()).save(any(Transaction.class));
+    }
+
+    @Test
+    @DisplayName("TASK-PHASE5-01: 资质证书失效/未认证人员调用 approve 时，被 QUALIFICATION_REQUIRED 门禁拦截")
+    void approve_unqualifiedReviewer_throwsQualificationRequired() {
+        doThrow(BusinessException.of(com.oaiss.chain.constant.ErrorCode.QUALIFICATION_REQUIRED, "error.qualification.required"))
+                .when(certificateGateService).assertReviewerQualifiedByUserId(7L);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> auditService.approve(100L, 7L, "核对无误"));
+
+        assertEquals(com.oaiss.chain.constant.ErrorCode.QUALIFICATION_REQUIRED, ex.getCode());
+        verify(carbonCoinService, never()).buyQuota(anyLong(), any(), any(), anyLong());
+        verify(carbonCoinService, never()).sellQuota(anyLong(), any(), any(), anyLong());
+        verify(quotaAccountRepository, never()).save(any());
+        verify(transactionRepository, never()).save(any(Transaction.class));
+    }
+
+    @Test
+    @DisplayName("TASK-PHASE5-01: 资质证书失效/未认证人员调用 reject 时，被 QUALIFICATION_REQUIRED 门禁拦截")
+    void reject_unqualifiedReviewer_throwsQualificationRequired() {
+        doThrow(BusinessException.of(com.oaiss.chain.constant.ErrorCode.QUALIFICATION_REQUIRED, "error.qualification.required"))
+                .when(certificateGateService).assertReviewerQualifiedByUserId(7L);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> auditService.reject(100L, 7L, "价格异常", TradeAudit.REASON_PRICE_DEVIATION));
+
+        assertEquals(com.oaiss.chain.constant.ErrorCode.QUALIFICATION_REQUIRED, ex.getCode());
+        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+        verify(quotaAccountRepository, never()).save(any());
+        verify(creditScoreService, never()).deductPointsForTrade(anyLong(), anyInt(), anyString(), anyLong(), anyLong());
+    }
+
+    @Test
+    @DisplayName("TASK-PHASE5-05: 驳回判定买方违规，仅买方被扣减信誉分")
+    void reject_buyerResponsibleParty_onlyDeductsBuyerCredit() {
+        auditService.reject(100L, 7L, "买方违规出价", TradeAudit.REASON_PRICE_DEVIATION, "BUYER");
+
+        assertEquals(TradeStatusEnum.CANCELLED.getCode(), trade.getStatus());
+        verify(creditScoreService, never()).deductPointsForTrade(eq(10L), anyInt(), anyString(), anyLong(), anyLong());
+        verify(creditScoreService).deductPointsForTrade(eq(20L), anyInt(), contains("买方"), eq(7L), eq(100L));
+    }
+
+    @Test
+    @DisplayName("TASK-PHASE5-05: 驳回判定卖方违规，仅卖方被扣减信誉分")
+    void reject_sellerResponsibleParty_onlyDeductsSellerCredit() {
+        auditService.reject(100L, 7L, "卖方虚假挂单", TradeAudit.REASON_OTHER, "SELLER");
+
+        assertEquals(TradeStatusEnum.CANCELLED.getCode(), trade.getStatus());
+        verify(creditScoreService).deductPointsForTrade(eq(10L), anyInt(), contains("卖方"), eq(7L), eq(100L));
+        verify(creditScoreService, never()).deductPointsForTrade(eq(20L), anyInt(), anyString(), anyLong(), anyLong());
+    }
+
+    // ==================== 驳回回退吨数（D1/D5/D6）与 fail-closed（D7）====================
+
+    @Test
+    @DisplayName("驳回部分成交：matchedQuantity 只回退本笔，单据回到部分匹配且 settlementPrice 保留")
+    void reject_partialMatch_rollsBackToPartiallyMatched() {
+        // 单 300 吨，已匹配 200（前一笔通过 100 + 本笔 100），本笔驳回后应剩 100
+        prepareAuctionTrade("100", "5000");
+        MatchingResult match = newMatch(556L, 557L, "100", "5000",
+                MatchingStatusEnum.SETTLED.getCode());
+        AuctionOrder buyOrder = newOrder(556L, 2L, "300", "50", "200",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        buyOrder.setSettlementPrice(new BigDecimal("50"));
+        AuctionOrder sellOrder = newOrder(557L, 1L, "300", "50", "200",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        stubSettlement(match, buyOrder, sellOrder);
+
+        auditService.reject(100L, 7L, "驳回", "TEST", "BOTH");
+
+        assertEquals(0, buyOrder.getMatchedQuantity().compareTo(new BigDecimal("100")));
+        assertEquals(AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode(), buyOrder.getStatus());
+        assertEquals(0, buyOrder.getSettlementPrice().compareTo(new BigDecimal("50")),
+                "仍有成交时 settlementPrice 应保留");
+        assertEquals(0, sellOrder.getMatchedQuantity().compareTo(new BigDecimal("100")));
+    }
+
+    @Test
+    @DisplayName("驳回最后一笔成交：完全匹配退回到待匹配，matchedAt/settlementPrice 清空且重新可撤")
+    void reject_lastMatch_rollsBackToPending() {
+        prepareAuctionTrade("100", "5000");
+        MatchingResult match = newMatch(556L, 557L, "100", "5000",
+                MatchingStatusEnum.SETTLED.getCode());
+        AuctionOrder buyOrder = newOrder(556L, 2L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        buyOrder.setMatchedAt(LocalDateTime.now().minusDays(1));
+        buyOrder.setSettlementPrice(new BigDecimal("50"));
+        AuctionOrder sellOrder = newOrder(557L, 1L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        stubSettlement(match, buyOrder, sellOrder);
+
+        auditService.reject(100L, 7L, "驳回", "TEST", "BOTH");
+
+        assertEquals(0, buyOrder.getMatchedQuantity().compareTo(BigDecimal.ZERO));
+        assertEquals(AuctionOrderStatusEnum.PENDING.getCode(), buyOrder.getStatus());
+        assertNull(buyOrder.getMatchedAt());
+        assertNull(buyOrder.getSettlementPrice(), "零成交单不得继续显示成交价");
+        assertTrue(AuctionOrderStatusEnum.fromCode(buyOrder.getStatus()).isCancellable(),
+                "回退后单子必须重新可撤（D5 闭环）");
+        assertEquals(AuctionOrderStatusEnum.PENDING.getCode(), sellOrder.getStatus());
+    }
+
+    @Test
+    @DisplayName("驳回未撤单：吨数回到盘口，买方碳币与卖方配额抵押零释放")
+    void reject_openOrder_keepsCollateralFrozen() {
+        prepareAuctionTrade("100", "5000");
+        MatchingResult match = newMatch(556L, 557L, "100", "5000",
+                MatchingStatusEnum.SETTLED.getCode());
+        AuctionOrder buyOrder = newOrder(556L, 2L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        AuctionOrder sellOrder = newOrder(557L, 1L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        stubSettlement(match, buyOrder, sellOrder);
+
+        auditService.reject(100L, 7L, "驳回", "TEST", "BOTH");
+
+        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+        verify(quotaLedgerService, never()).unfreeze(anyLong(), any(), anyString(), anyLong(), anyString(), any());
+        assertEquals(0, sellerQuotaAccount.getFrozen().compareTo(new BigDecimal("200.0000")),
+                "卖单未撤，冻结配额必须保持");
+    }
+
+    @Test
+    @DisplayName("驳回已撤买单：只释放本笔匹配量×挂单价的抵押，不释放整单锁定额")
+    void reject_cancelledBuyOrder_releasesOnlyThisMatch() {
+        prepareAuctionTrade("100", "100");
+        MatchingResult match = newMatch(556L, 557L, "100", "100",
+                MatchingStatusEnum.SETTLED.getCode());
+        AuctionOrder buyOrder = newOrder(556L, 2L, "300", "1.00", "100",
+                AuctionOrderStatusEnum.CANCELLED.getCode());
+        buyOrder.setMatchedAt(LocalDateTime.now().minusDays(1));
+        AuctionOrder sellOrder = newOrder(557L, 1L, "300", "1.00", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        when(carbonCoinService.getOrCreateAccount(2L)).thenReturn(
+                CarbonCoinAccountResponse.builder().frozenBalance(new BigDecimal("300")).build());
+        stubSettlement(match, buyOrder, sellOrder);
+
+        auditService.reject(100L, 7L, "驳回", "TEST", "BOTH");
+
+        // 本笔抵押 = 100 吨 × 1.00 = 100.00；整单锁定额 300 不得释放
+        verify(carbonCoinService).unfreezeBalance(eq(2L), eq(new BigDecimal("100.00")));
+        verify(carbonCoinService, never()).unfreezeBalance(eq(2L), eq(new BigDecimal("300")));
+        // 已撤单：吨数回退但不恢复盘口状态
+        assertEquals(0, buyOrder.getMatchedQuantity().compareTo(BigDecimal.ZERO));
+        assertEquals(AuctionOrderStatusEnum.CANCELLED.getCode(), buyOrder.getStatus());
+    }
+
+    @Test
+    @DisplayName("驳回把撮合记录置失败并清空 settledAt")
+    void reject_setsMatchFailedAndClearsSettledAt() {
+        prepareAuctionTrade("100", "5000");
+        MatchingResult match = newMatch(556L, 557L, "100", "5000",
+                MatchingStatusEnum.SETTLED.getCode());
+        match.setSettledAt(LocalDateTime.now().minusHours(1));
+        AuctionOrder buyOrder = newOrder(556L, 2L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        AuctionOrder sellOrder = newOrder(557L, 1L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        stubSettlement(match, buyOrder, sellOrder);
+
+        auditService.reject(100L, 7L, "驳回", "TEST", "BOTH");
+
+        assertEquals(MatchingStatusEnum.FAILED.getCode(), match.getStatus());
+        assertNull(match.getSettledAt());
+    }
+
+    @Test
+    @DisplayName("驳回缺少撮合记录：fail-closed，整笔回滚且零写入")
+    void reject_missingMatchingResult_failsClosed() {
+        prepareAuctionTrade("100", "5000");
+        when(matchingResultRepository.findFirstByTransactionIdAndDeletedFalse(100L))
+                .thenReturn(Optional.empty());
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> auditService.reject(100L, 7L, "驳回", "TEST", "BOTH"));
+
+        assertEquals(ErrorCode.PARAM_ERROR, ex.getCode());
+        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+        verify(quotaLedgerService, never()).unfreeze(anyLong(), any(), anyString(), anyLong(), anyString(), any());
+        verify(auctionOrderRepository, never()).save(any(AuctionOrder.class));
+        verify(matchingResultRepository, never()).save(any(MatchingResult.class));
+    }
+
+    @Test
+    @DisplayName("驳回时挂单已匹配量小于本笔撮合量：fail-closed，不产生负剩余量")
+    void reject_matchedQuantityLessThanMatch_failsClosed() {
+        prepareAuctionTrade("100", "5000");
+        MatchingResult match = newMatch(556L, 557L, "100", "5000",
+                MatchingStatusEnum.SETTLED.getCode());
+        AuctionOrder buyOrder = newOrder(556L, 2L, "300", "50", "50",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        AuctionOrder sellOrder = newOrder(557L, 1L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        stubSettlement(match, buyOrder, sellOrder);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> auditService.reject(100L, 7L, "驳回", "TEST", "BOTH"));
+
+        assertEquals(ErrorCode.PARAM_ERROR, ex.getCode());
+        // 两单都校验通过才写入：一单不足时零写入
+        verify(auctionOrderRepository, never()).save(any(AuctionOrder.class));
+        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("重复驳回：第二次被拒，回退与解冻各只发生一次")
+    void reject_duplicate_secondCall_rejected() {
+        prepareAuctionTrade("100", "5000");
+        MatchingResult match = newMatch(556L, 557L, "100", "5000",
+                MatchingStatusEnum.SETTLED.getCode());
+        AuctionOrder buyOrder = newOrder(556L, 2L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        AuctionOrder sellOrder = newOrder(557L, 1L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        stubSettlement(match, buyOrder, sellOrder);
+
+        auditService.reject(100L, 7L, "驳回", "TEST", "BOTH");
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> auditService.reject(100L, 7L, "再次驳回", "TEST", "BOTH"));
+
+        assertEquals(ErrorCode.PARAM_ERROR, ex.getCode());
+        verify(auctionOrderRepository, times(1)).save(buyOrder);
+        verify(auctionOrderRepository, times(1)).save(sellOrder);
+        verify(matchingResultRepository, times(1)).save(match);
+        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+    }
+
+    // ==================== approve 金额口径（D3）====================
+
+    @Test
+    @DisplayName("拍卖通过：只退本笔「匹配吨数×挂单价 − 成交额」的差价，不退整单锁定额")
+    void approve_refundsOnlyThisMatchPriceDiff() {
+        // 挂 300 吨 @60（整单锁 18000），本笔成交 100 吨 @55 = 5500
+        prepareAuctionTrade("100", "5500");
+        MatchingResult match = newMatch(556L, 557L, "100", "5500",
+                MatchingStatusEnum.PENDING_SETTLEMENT.getCode());
+        AuctionOrder buyOrder = newOrder(556L, 2L, "300", "60", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        AuctionOrder sellOrder = newOrder(557L, 1L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        stubSettlement(match, buyOrder, sellOrder);
 
         auditService.approve(100L, 7L, "通过");
 
-        verify(carbonCoinService).transferFrozen(1L, 2L, new BigDecimal("200"), 100L);
-        verify(carbonCoinService, never()).deductFrozenBalance(anyLong(), any(), any(), any());
-        verify(carbonCoinService, never()).unfreezeBalance(anyLong(), any());
+        verify(carbonCoinService).deductFrozenBalance(
+                eq(2L), eq(new BigDecimal("5500")), eq(new BigDecimal("100")), eq(100L));
+        // 本笔锁定价 100×60=6000，成交 5500，退 500（compareTo 匹配，容纳金额精度 scale）
+        verify(carbonCoinService).unfreezeBalance(eq(2L),
+                argThat(amount -> amount.compareTo(new BigDecimal("500")) == 0));
+        // 旧口径会退 18000−5500=12500，把另外 200 吨的抵押退光
+        verify(carbonCoinService, never()).unfreezeBalance(eq(2L), eq(new BigDecimal("12500")));
+        // approve 不修改 matchedQuantity（成交是真的）
+        assertEquals(0, buyOrder.getMatchedQuantity().compareTo(new BigDecimal("100")));
     }
+
+    @Test
+    @DisplayName("拍卖通过：撮合记录置已结算且 matchedQuantity 不变")
+    void approve_setsMatchSettled() {
+        prepareAuctionTrade("100", "5500");
+        MatchingResult match = newMatch(556L, 557L, "100", "5500",
+                MatchingStatusEnum.PENDING_SETTLEMENT.getCode());
+        AuctionOrder buyOrder = newOrder(556L, 2L, "300", "60", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        AuctionOrder sellOrder = newOrder(557L, 1L, "300", "50", "100",
+                AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
+        stubSettlement(match, buyOrder, sellOrder);
+
+        auditService.approve(100L, 7L, "通过");
+
+        assertEquals(MatchingStatusEnum.SETTLED.getCode(), match.getStatus());
+        assertNotNull(match.getSettledAt());
+        assertEquals(0, buyOrder.getMatchedQuantity().compareTo(new BigDecimal("100")));
+    }
+
+    // ==================== 测试夹具 ====================
+
+    /** 把交易改成拍卖成交，并让 loadTrade 返回它 */
+    private void prepareAuctionTrade(String quantity, String totalAmount) {
+        trade.setTradeType(TradeTypeEnum.AUCTION.getCode());
+        trade.setQuantity(new BigDecimal(quantity));
+        trade.setTotalAmount(new BigDecimal(totalAmount));
+        trade.setUnitPrice(new BigDecimal(totalAmount)
+                .divide(new BigDecimal(quantity), 2, RoundingMode.HALF_UP));
+        when(transactionRepository.findById(100L)).thenReturn(Optional.of(trade));
+    }
+
+    private MatchingResult newMatch(long buyOrderId, long sellOrderId,
+                                    String matchedQuantity, String totalAmount, int status) {
+        MatchingResult match = new MatchingResult();
+        match.setBuyOrderId(buyOrderId);
+        match.setSellOrderId(sellOrderId);
+        match.setMatchedQuantity(new BigDecimal(matchedQuantity));
+        match.setTotalAmount(new BigDecimal(totalAmount));
+        match.setStatus(status);
+        return match;
+    }
+
+    private AuctionOrder newOrder(long id, long userId, String quantity,
+                                  String price, String matchedQuantity, int status) {
+        AuctionOrder order = new AuctionOrder();
+        order.setId(id);
+        order.setUserId(userId);
+        order.setQuantity(new BigDecimal(quantity));
+        order.setPrice(new BigDecimal(price));
+        order.setMatchedQuantity(new BigDecimal(matchedQuantity));
+        order.setStatus(status);
+        return order;
+    }
+
+    private void stubSettlement(MatchingResult match, AuctionOrder buyOrder, AuctionOrder sellOrder) {
+        when(matchingResultRepository.findFirstByTransactionIdAndDeletedFalse(100L))
+                .thenReturn(Optional.of(match));
+        when(auctionOrderRepository.findByIdAndDeletedFalse(buyOrder.getId()))
+                .thenReturn(Optional.of(buyOrder));
+        when(auctionOrderRepository.findByIdAndDeletedFalse(sellOrder.getId()))
+                .thenReturn(Optional.of(sellOrder));
+    }
+
 }

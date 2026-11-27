@@ -52,9 +52,14 @@ const dialogVisible = ref(false)
 const dialogMode = ref<'approve' | 'reject'>('approve')
 const activeRecord = ref<TradeAuditRecord | null>(null)
 const submitting = ref(false)
-const form = reactive<{ remark: string; reason: RejectReason }>({
+const form = reactive<{
+  remark: string
+  reason: RejectReason
+  responsibleParty: 'BUYER' | 'SELLER' | 'BOTH'
+}>({
   remark: '',
   reason: 'OTHER',
+  responsibleParty: 'BOTH',
 })
 
 const statusOptions = computed(() => [
@@ -110,6 +115,7 @@ const openDialog = (mode: 'approve' | 'reject', record: TradeAuditRecord) => {
   activeRecord.value = record
   form.remark = ''
   form.reason = 'OTHER'
+  form.responsibleParty = 'BOTH'
   dialogVisible.value = true
 }
 
@@ -141,7 +147,7 @@ const submit = async () => {
       await approveTrade(record.tradeId, remark)
       ElMessage.success(t('tradeAudit.approveSuccess'))
     } else {
-      await rejectTrade(record.tradeId, remark, form.reason)
+      await rejectTrade(record.tradeId, remark, form.reason, form.responsibleParty)
       ElMessage.success(t('tradeAudit.rejectSuccess'))
     }
     dialogVisible.value = false
@@ -270,6 +276,13 @@ onMounted(load)
               :value="opt.value"
             />
           </el-select>
+        </el-form-item>
+        <el-form-item v-if="dialogMode === 'reject'" label="违约责任主体" required>
+          <el-radio-group v-model="form.responsibleParty">
+            <el-radio value="BUYER">买方违约</el-radio>
+            <el-radio value="SELLER">卖方违约</el-radio>
+            <el-radio value="BOTH">双方责任</el-radio>
+          </el-radio-group>
         </el-form-item>
         <el-form-item :label="t('tradeAudit.colAuditRemark')" required>
           <el-input

@@ -62,6 +62,7 @@ class DoubleAuctionAuditIntegrationTest {
     @Mock private TradeAuditService tradeAuditService;
     @Mock private PriceLimitService priceLimitService;
     @Mock private CertificateGateService certificateGateService;
+    @Mock private com.oaiss.chain.repository.QuotaAccountRepository quotaAccountRepository;
 
     private DoubleAuctionService service;
 
@@ -73,7 +74,8 @@ class DoubleAuctionAuditIntegrationTest {
         service = new DoubleAuctionService(auctionOrderRepository, matchingResultRepository,
                 transactionRepository, enterpriseRepository, userRepository, notificationService,
                 carbonCoinService, creditScoreService, auditLogWriter, eventPublisher,
-                quotaLedgerService, tradeRiskAssessor, tradeAuditService, priceLimitService, certificateGateService);
+                quotaLedgerService, quotaAccountRepository, tradeRiskAssessor, tradeAuditService,
+                priceLimitService, certificateGateService);
 
         // 证书门禁：本测试聚焦审核分流，双方默认持有效证书
         org.mockito.Mockito.lenient().when(certificateGateService.isEnterpriseAdmitted(org.mockito.ArgumentMatchers.anyLong()))
@@ -117,6 +119,21 @@ class DoubleAuctionAuditIntegrationTest {
             return t;
         });
         lenient().when(auctionOrderRepository.save(any(AuctionOrder.class))).thenAnswer(i -> i.getArgument(0));
+
+        // 配额账户：结算时买卖双方都需要足额可交易配额，否则 updateEnterpriseQuota 会抛
+        // "碳配额不足"。此前构造器把 quotaAccountRepository 硬编码传 null，这条路径根本
+        // 走不到；补上真实依赖后必须显式打桩（2026-11-25）。
+        lenient().when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(anyLong()))
+                .thenAnswer(i -> Optional.of(com.oaiss.chain.entity.QuotaAccount.builder()
+                        .enterpriseId(i.getArgument(0))
+                        .total(new BigDecimal("10000.00"))
+                        .tradable(new BigDecimal("10000.00"))
+                        .frozen(BigDecimal.ZERO)
+                        .used(BigDecimal.ZERO)
+                        .build()));
+        lenient().when(quotaAccountRepository.save(any(com.oaiss.chain.entity.QuotaAccount.class)))
+                .thenAnswer(i -> i.getArgument(0));
+
         lenient().when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(buyerEnt));
         lenient().when(enterpriseRepository.findByUserId(2L)).thenReturn(Optional.of(sellerEnt));
         lenient().when(userRepository.findById(1L)).thenReturn(Optional.of(User.builder().realName("Buyer").build()));
@@ -140,6 +157,13 @@ class DoubleAuctionAuditIntegrationTest {
         verify(eventPublisher).publishEvent(any(com.oaiss.chain.event.TradeCompletedEvent.class));
         // 不生成审核工单
         verify(tradeAuditService, never()).createPendingAudit(anyLong(), any());
+
+        // 免审仍须当场 SETTLED：状态与钱、额度在同一事务内一起落定
+        ArgumentCaptor<MatchingResult> matchCaptor = ArgumentCaptor.forClass(MatchingResult.class);
+        verify(matchingResultRepository, atLeastOnce()).save(matchCaptor.capture());
+        MatchingResult saved = lastSavedMatch(matchCaptor);
+        assertEquals(com.oaiss.chain.enums.MatchingStatusEnum.SETTLED.getCode(), saved.getStatus());
+        assertNotNull(saved.getSettledAt());
     }
 
     @Test
@@ -161,6 +185,20 @@ class DoubleAuctionAuditIntegrationTest {
         ArgumentCaptor<java.util.List<String>> reasonsCaptor = ArgumentCaptor.forClass(java.util.List.class);
         verify(tradeAuditService).createPendingAudit(anyLong(), reasonsCaptor.capture());
         assertTrue(reasonsCaptor.getValue().stream().anyMatch(r -> r.startsWith("LARGE_AMOUNT")));
+
+        // 待审期撮合必须停在 PENDING_SETTLEMENT(0)，绝不标 SETTLED——
+        // 否则账面上「看起来已结算」，而钱其实还在冻结里。
+        ArgumentCaptor<MatchingResult> matchCaptor = ArgumentCaptor.forClass(MatchingResult.class);
+        verify(matchingResultRepository, atLeastOnce()).save(matchCaptor.capture());
+        MatchingResult saved = lastSavedMatch(matchCaptor);
+        assertEquals(com.oaiss.chain.enums.MatchingStatusEnum.PENDING_SETTLEMENT.getCode(), saved.getStatus());
+        assertNull(saved.getSettledAt());
+    }
+
+    /** 撮合记录会被保存多次（建单一次、回填 transactionId 一次），取最后一次的最终形态 */
+    private MatchingResult lastSavedMatch(ArgumentCaptor<MatchingResult> captor) {
+        java.util.List<MatchingResult> values = captor.getAllValues();
+        return values.get(values.size() - 1);
     }
 
     @Test

@@ -55,6 +55,8 @@ function mountPage() {
         'el-dialog': { template: '<div><slot /><slot name="footer" /></div>' },
         'el-form': { template: '<form><slot /></form>' },
         'el-form-item': { template: '<div><slot /></div>' },
+        'el-radio-group': { template: '<div><slot /></div>' },
+        'el-radio': { template: '<label><slot /></label>' },
         'el-tag': { template: '<span class="el-tag"><slot /></span>' },
         'el-empty': { template: '<div class="empty" />' },
       },

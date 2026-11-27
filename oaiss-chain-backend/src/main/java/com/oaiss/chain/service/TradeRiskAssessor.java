@@ -81,6 +81,25 @@ public class TradeRiskAssessor {
                            Integer buyerCreditScore,
                            Integer sellerCreditScore,
                            boolean washTradingSuspect) {
+        return assess(trade, referencePrice, buyerCreditScore, sellerCreditScore, washTradingSuspect, false);
+    }
+
+    /**
+     * 评估一笔成交（含基准指导价兜底标记，TASK-PHASE5-03）。
+     *
+     * @param trade              成交记录（取 quantity 与 unitPrice）
+     * @param referencePrice     近 N 日均价或基准兜底价；null 表示无历史参考，跳过价格偏离检查
+     * @param buyerCreditScore   买方信誉分；null 表示无信誉记录，按最低分处理
+     * @param sellerCreditScore  卖方信誉分
+     * @param washTradingSuspect 该笔撮合此前是否触发过自成交/洗售拦截
+     * @param benchmarkFallback  是否触发了基准指导价多级回退
+     */
+    public Decision assess(Transaction trade,
+                           BigDecimal referencePrice,
+                           Integer buyerCreditScore,
+                           Integer sellerCreditScore,
+                           boolean washTradingSuspect,
+                           boolean benchmarkFallback) {
 
         // 总开关关闭：紧急降级，一律放行
         if (!properties.isEnabled()) {
@@ -111,8 +130,12 @@ public class TradeRiskAssessor {
 
             BigDecimal limit = properties.getPriceDeviationPercent();
             if (limit != null && deviation.compareTo(limit) > 0) {
-                reasons.add(REASON_PRICE_DEVIATION + "(" + deviation.toPlainString()
-                        + "%>" + limit.toPlainString() + "%)");
+                if (benchmarkFallback) {
+                    reasons.add(REASON_PRICE_DEVIATION + "(BENCHMARK_FALLBACK)");
+                } else {
+                    reasons.add(REASON_PRICE_DEVIATION + "(" + deviation.toPlainString()
+                            + "%>" + limit.toPlainString() + "%)");
+                }
             }
         }
 

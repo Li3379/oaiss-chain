@@ -43,12 +43,17 @@ public class TradeAuditController {
     /**
      * 裁决请求体。
      *
-     * @param remark 审核意见（必填，裁决必须可解释、可追责）
-     * @param reason 驳回主理由（可选，缺省 OTHER；通过时忽略）
+     * @param remark           审核意见（必填，裁决必须可解释、可追责）
+     * @param reason           驳回主理由（可选，缺省 OTHER；通过时忽略）
+     * @param responsibleParty 违约责任主体（BUYER / SELLER / BOTH，可选）
      */
-    public record AuditDecisionRequest(String remark, String reason) {
+    public record AuditDecisionRequest(String remark, String reason, String responsibleParty) {
         public AuditDecisionRequest(String remark) {
-            this(remark, null);
+            this(remark, null, null);
+        }
+
+        public AuditDecisionRequest(String remark, String reason) {
+            this(remark, reason, null);
         }
     }
 
@@ -113,7 +118,9 @@ public class TradeAuditController {
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser) {
         String reason = request.reason() == null || request.reason().isBlank()
                 ? TradeAudit.REASON_OTHER : request.reason();
-        tradeAuditService.reject(tradeId, currentUser.getUserId(), request.remark(), reason);
+        String responsibleParty = request.responsibleParty() == null || request.responsibleParty().isBlank()
+                ? "BOTH" : request.responsibleParty().trim();
+        tradeAuditService.reject(tradeId, currentUser.getUserId(), request.remark(), reason, responsibleParty);
         return ApiResponse.success(null);
     }
 }

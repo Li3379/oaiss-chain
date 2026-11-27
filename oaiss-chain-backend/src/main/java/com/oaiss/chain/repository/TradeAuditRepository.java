@@ -43,8 +43,23 @@ public interface TradeAuditRepository extends JpaRepository<TradeAudit, Long> {
      * 供监管线索聚合使用（连续驳回 N 次进入监管视线）
      */
     @org.springframework.data.jpa.repository.Query(
-            "SELECT COUNT(a) FROM TradeAudit a WHERE a.deleted = false "
-                    + "AND a.auditStatus = :auditStatus AND a.createdAt >= :since")
-    long countRejectedSince(@org.springframework.data.repository.query.Param("auditStatus") Integer auditStatus,
+            "SELECT COUNT(DISTINCT a) FROM TradeAudit a, Transaction t, Enterprise e WHERE a.deleted = false "
+                    + "AND t.deleted = false AND e.deleted = false "
+                    + "AND a.tradeId = t.id AND a.auditStatus = :auditStatus AND a.createdAt >= :since "
+                    + "AND e.id = :enterpriseId AND (t.sellerId = e.userId OR t.buyerId = e.userId)")
+    long countRejectedSince(@org.springframework.data.repository.query.Param("enterpriseId") Long enterpriseId,
+                            @org.springframework.data.repository.query.Param("auditStatus") Integer auditStatus,
                             @org.springframework.data.repository.query.Param("since") java.time.LocalDateTime since);
+
+    /**
+     * 洗售交易/自成交拦截计数：某企业在窗口期内命中的洗售审核记录数
+     */
+    @org.springframework.data.jpa.repository.Query(
+            "SELECT COUNT(DISTINCT a) FROM TradeAudit a, Transaction t, Enterprise e WHERE a.deleted = false "
+                    + "AND t.deleted = false AND e.deleted = false "
+                    + "AND a.tradeId = t.id AND a.createdAt >= :since "
+                    + "AND (a.decisionReason = 'WASH_TRADING' OR a.riskReasons LIKE '%WASH_TRADING%') "
+                    + "AND e.id = :enterpriseId AND (t.sellerId = e.userId OR t.buyerId = e.userId)")
+    long countWashTradingSince(@org.springframework.data.repository.query.Param("enterpriseId") Long enterpriseId,
+                               @org.springframework.data.repository.query.Param("since") java.time.LocalDateTime since);
 }

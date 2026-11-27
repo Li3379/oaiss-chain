@@ -30,7 +30,7 @@ vi.mock('../../api/carbon', () => ({
 vi.mock('../../api/reviewer', () => ({
   getPendingReports: vi.fn(() => Promise.resolve({ items: [], total: 0, page: 0, size: 10, totalPages: 0 })),
   getReviewHistory: vi.fn(() => Promise.resolve({ items: [], total: 0, page: 0, size: 10, totalPages: 0 })),
-  getMyReviewerQualification: vi.fn(() => Promise.resolve([])),
+  getMyReviewerQualification: vi.fn(() => Promise.resolve([{ id: 1, reviewerId: 1, status: 1, certificateNo: 'QUAL-001' }])),
   getReviewerInfo: vi.fn(() => Promise.resolve(null)),
   getStatistics: vi.fn(() => Promise.resolve(null)),
 }))
@@ -194,12 +194,6 @@ describe('AuditList.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     setActivePinia(createPinia())
-  })
-
-  it('renders successfully', () => {
-    const wrapper = mountComponent()
-    expect(wrapper.exists()).toBe(true)
-    wrapper.unmount()
   })
 
   it('loads pending reports and reviewer summary data on mount', async () => {

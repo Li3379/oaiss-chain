@@ -9,6 +9,7 @@ import com.oaiss.chain.dto.MatchingResultResponse;
 import com.oaiss.chain.entity.AuctionOrder;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.MatchingResult;
+import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.entity.User;
 import com.oaiss.chain.enums.AuctionOrderStatusEnum;
@@ -16,6 +17,7 @@ import com.oaiss.chain.exception.TradeException;
 import com.oaiss.chain.repository.AuctionOrderRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.MatchingResultRepository;
+import com.oaiss.chain.repository.QuotaAccountRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.repository.UserRepository;
 import com.oaiss.chain.security.JwtUserDetails;
@@ -48,6 +50,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -94,6 +97,9 @@ class DoubleAuctionServiceTest {
     // 使原断言口径不变；审核分支由 DoubleAuctionAuditIntegrationTest 单独覆盖。
     @Mock
     private QuotaLedgerService quotaLedgerService;
+
+    @Mock
+    private QuotaAccountRepository quotaAccountRepository;
 
     @Mock
     private TradeRiskAssessor tradeRiskAssessor;
@@ -145,6 +151,65 @@ class DoubleAuctionServiceTest {
         // 保持原断言口径不变（审核分支由 DoubleAuctionAuditIntegrationTest 覆盖）
         lenient().when(tradeRiskAssessor.assess(any(Transaction.class), any(), any(), any(), anyBoolean()))
                 .thenReturn(new TradeRiskAssessor.Decision(false, java.util.List.of()));
+
+        lenient().when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(anyLong()))
+                .thenAnswer(inv -> {
+                    Long eid = inv.getArgument(0);
+                    return Optional.of(QuotaAccount.builder()
+                            .enterpriseId(eid)
+                            .total(new BigDecimal("10000.00"))
+                            .tradable(new BigDecimal("10000.00"))
+                            .frozen(new BigDecimal("1000.00"))
+                            .used(BigDecimal.ZERO)
+                            .build());
+                });
+        lenient().when(quotaAccountRepository.save(any(QuotaAccount.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        // ── 账本替身（shim）───────────────────────────────────────────────────────────
+        // 配额写入已迁到 QuotaLedgerService（四列的唯一合法写入口）。这里让 mock 的
+        // freeze/unfreeze/transfer 真的改动账户并落库，既有「save 被调用 / 状态正确」
+        // 断言因此保留原意：既证明走了账本，也证明落库的最终状态。
+        // 账本自身行为由 QuotaLedgerServiceTest 锁定。
+        lenient().doAnswer(inv -> {
+            QuotaAccount acc = quotaAccountRepository
+                    .findByEnterpriseIdAndDeletedFalse(inv.getArgument(0, Long.class)).orElseThrow();
+            BigDecimal amount = inv.getArgument(1, BigDecimal.class);
+            acc.setTradable(nz(acc.getTradable()).subtract(amount));
+            acc.setFrozen(nz(acc.getFrozen()).add(amount));
+            quotaAccountRepository.save(acc);
+            return null;
+        }).when(quotaLedgerService).freeze(any(), any(), any(), any(), any(), any());
+
+        lenient().doAnswer(inv -> {
+            QuotaAccount acc = quotaAccountRepository
+                    .findByEnterpriseIdAndDeletedFalse(inv.getArgument(0, Long.class)).orElseThrow();
+            BigDecimal amount = inv.getArgument(1, BigDecimal.class).min(nz(acc.getFrozen()));
+            acc.setFrozen(nz(acc.getFrozen()).subtract(amount));
+            acc.setTradable(nz(acc.getTradable()).add(amount));
+            quotaAccountRepository.save(acc);
+            return null;
+        }).when(quotaLedgerService).unfreeze(any(), any(), any(), any(), any(), any());
+
+        lenient().doAnswer(inv -> {
+            BigDecimal amount = inv.getArgument(2, BigDecimal.class);
+            QuotaAccount sellerAcc = quotaAccountRepository
+                    .findByEnterpriseIdAndDeletedFalse(inv.getArgument(0, Long.class)).orElseThrow();
+            sellerAcc.setFrozen(nz(sellerAcc.getFrozen()).subtract(amount));
+            sellerAcc.setTotal(nz(sellerAcc.getTotal()).subtract(amount));
+            quotaAccountRepository.save(sellerAcc);
+
+            QuotaAccount buyerAcc = quotaAccountRepository
+                    .findByEnterpriseIdAndDeletedFalse(inv.getArgument(1, Long.class)).orElseThrow();
+            buyerAcc.setTradable(nz(buyerAcc.getTradable()).add(amount));
+            buyerAcc.setTotal(nz(buyerAcc.getTotal()).add(amount));
+            quotaAccountRepository.save(buyerAcc);
+            return null;
+        }).when(quotaLedgerService).transfer(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    private static BigDecimal nz(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
     }
 
     @Test
@@ -224,8 +289,10 @@ class DoubleAuctionServiceTest {
 
         assertNotNull(response);
         assertEquals(2, response.getDirection());
-        // 2026-11-03：挂单冻结的是碳币，配额四列不再变动
-        verify(carbonCoinService, times(1)).freezeBalance(eq(1L), any());
+        verify(quotaAccountRepository, times(1)).save(any(QuotaAccount.class));
+        // 卖单冻结必须走账本（freeze 写 FREEZE 流水），内联 set 复活时上面那条仍会绿
+        verify(quotaLedgerService).freeze(eq(1L), eq(new BigDecimal("100.00")), eq("AUCTION"),
+                eq(1L), anyString(), isNull());
         verify(enterpriseRepository, never()).save(testEnterprise);
         verify(auctionOrderRepository, times(1)).save(any(AuctionOrder.class));
     }
@@ -235,9 +302,12 @@ class DoubleAuctionServiceTest {
     void testPlaceSellOrderFailInsufficientQuota() {
         orderRequest.setQuantity(new BigDecimal("1000.00"));
         when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(testEnterprise));
-        // 2026-11-03：余额不足由 CarbonCoinService.freezeBalance 抛出（4005）
-        org.mockito.Mockito.doThrow(new com.oaiss.chain.exception.BusinessException(4005, "碳币余额不足"))
-                .when(carbonCoinService).freezeBalance(anyLong(), any());
+        when(quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(QuotaAccount.builder()
+                .enterpriseId(1L)
+                .tradable(new BigDecimal("100.00"))
+                .frozen(BigDecimal.ZERO)
+                .total(new BigDecimal("100.00"))
+                .build()));
 
         assertThrows(RuntimeException.class, () ->
                 doubleAuctionService.placeSellOrder(currentUser, orderRequest));
@@ -431,6 +501,12 @@ class DoubleAuctionServiceTest {
         // 断言碳币货款两讫结算 (DVP): 买方扣除已冻结资金，卖方增加资金
         verify(carbonCoinService, times(1)).deductFrozenBalance(eq(1L), any(), any(), any());
         verify(carbonCoinService, times(1)).sellQuota(eq(2L), any(), any(), any());
+        // 配额两侧由同一次账本 transfer 完成（卖方 TRANSFER + 买方 INCREASE 两行）。
+        // 入口由 increase 换成 transfer，意图不变：撮合成交必须原子转移配额所有权。
+        verify(quotaLedgerService, times(1)).transfer(eq(2L), eq(1L), any(),
+                eq("AUCTION"), eq(1L), any(), any());
+        verify(quotaLedgerService, never()).increase(anyLong(), any(), anyString(), anyLong(), anyString(), anyLong());
+        verify(quotaAccountRepository, atLeastOnce()).save(any(QuotaAccount.class));
         // 断言区块链存证事件发布
         verify(eventPublisher, times(1)).publishEvent(any(com.oaiss.chain.event.TradeCompletedEvent.class));
         // FUNC-11: 撮合成交后 batch 通知买卖双方
@@ -1247,6 +1323,7 @@ class DoubleAuctionServiceTest {
                 .build();
         enterprise.setId(1L);
 
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(enterprise));
         when(auctionOrderRepository.findById(99L)).thenReturn(Optional.of(sellOrder));
         when(auctionOrderRepository.save(any(AuctionOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -1254,8 +1331,10 @@ class DoubleAuctionServiceTest {
 
         assertNotNull(response);
         assertEquals(AuctionOrderStatusEnum.CANCELLED.getCode(), response.getStatus());
-        // 2026-11-03：卖单挂的是碳币，撤单解冻碳币；配额四列不再变动
-        verify(carbonCoinService, times(1)).unfreezeBalance(eq(1L), any());
+        verify(quotaAccountRepository, times(1)).save(any(QuotaAccount.class));
+        // 撤单解冻必须走账本（UNFREEZE 流水）
+        verify(quotaLedgerService).unfreeze(eq(1L), eq(new BigDecimal("100.00")), eq("AUCTION"),
+                eq(1L), anyString(), isNull());
         verify(enterpriseRepository, never()).save(enterprise);
     }
 
@@ -1399,9 +1478,13 @@ class DoubleAuctionServiceTest {
 
         assertNotNull(response);
         assertEquals(2, response.getDirection());
-        // 旧单剩余 100 - 30 = 70 解冻；新单挂 70，冻结 70 —— 口径一致，不含已成交部分
-        verify(carbonCoinService).unfreezeBalance(eq(1L), eq(new BigDecimal("70.00")));
-        verify(carbonCoinService).freezeBalance(eq(1L), eq(new BigDecimal("70.00")));
+        // 旧单剩余 100 - 30 = 70 配额解冻；新单挂 70，配额冻结 70
+        verify(quotaAccountRepository, atLeastOnce()).save(any(QuotaAccount.class));
+        // 改单 = 撤旧 + 挂新，两次都必须落账本流水
+        verify(quotaLedgerService).unfreeze(eq(1L), eq(new BigDecimal("70.00")), eq("AUCTION"),
+                eq(1L), anyString(), isNull());
+        verify(quotaLedgerService).freeze(eq(1L), eq(new BigDecimal("70.00")), eq("AUCTION"),
+                eq(1L), anyString(), isNull());
         assertEquals(AuctionOrderStatusEnum.CANCELLED.getCode(), oldSell.getStatus());
     }
 

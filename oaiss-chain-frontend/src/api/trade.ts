@@ -14,12 +14,14 @@ import type { MyTradesQuery, PageRequest, TradePageResult, TradeRequest, TradeRe
 /**
  * 【业务功能】：发起点对点（P2P）定向碳配额协商转让委托
  * 【对应前端页面】：TradingP2P.vue (/enterprise/trading/p2p)
- * 【界面触发操作】：输入目标买方企业ID、转让配额数量与单价后，点击【发起定向转让】按钮
+ * 【界面触发操作】：选择交易对手企业、填写转让数量后，点击【创建】按钮
  * 【后端对应端点】：TradeController -> POST /trade/p2p
  */
 export function createP2PTrade(data: TradeRequest): Promise<TradeResponse> {
   if (!data?.quantity || data.quantity <= 0) return Promise.reject(new Error('碳配额数量必须大于0'))
-  if (!data?.unitPrice || data.unitPrice <= 0) return Promise.reject(new Error('价格必须大于0'))
+  // 2026-11-03 起 P2P 改为「碳币换碳币」，表单已移除单价、后端按 1 结算。
+  // 这里若继续校验 unitPrice，未传单价的表单会被前端直接拒绝——
+  // 表现为「填完表单点创建只弹一句『价格必须大于0』，永远创建不成功」。
   return request.post('/trade/p2p', data)
 }
 

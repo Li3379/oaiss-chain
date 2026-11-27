@@ -28,15 +28,6 @@ describe('auction api contract', () => {
     requestMocks.getMock.mockResolvedValue({})
   })
 
-  it('exports all 6 functions', () => {
-    expect(typeof submitBuyOrder).toBe('function')
-    expect(typeof submitSellOrder).toBe('function')
-    expect(typeof getAuctionOrders).toBe('function')
-    expect(typeof getMyOrders).toBe('function')
-    expect(typeof getMatchResults).toBe('function')
-    expect(typeof executeMatching).toBe('function')
-  })
-
   it('forwards buy/sell orders to correct endpoints', async () => {
     const orderData = { price: 50, quantity: 100, direction: 1 } as import('../../types').AuctionOrderRequest
     await submitBuyOrder(orderData)

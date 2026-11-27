@@ -66,18 +66,20 @@ export function approveTrade(tradeId: number, remark: string): Promise<void> {
 }
 
 /**
- * 【业务功能】：审核驳回——解冻额度与碳币、扣双方信誉分、交易置已取消
+ * 【业务功能】：审核驳回——解冻额度与碳币、扣减违规责任方信誉分、交易置已取消
  * 【对应后端端点】：POST /trade-audit/{tradeId}/reject
  */
 export function rejectTrade(
   tradeId: number,
   remark: string,
   reason: RejectReason = 'OTHER',
+  responsibleParty: 'BUYER' | 'SELLER' | 'BOTH' | string = 'BOTH',
 ): Promise<void> {
   if (!tradeId) return Promise.reject(new Error('交易ID不能为空'))
   if (!remark || !remark.trim()) return Promise.reject(new Error('审核意见不能为空'))
   return request.post(`/trade-audit/${tradeId}/reject`, {
     remark: remark.trim(),
     reason,
+    responsibleParty,
   })
 }

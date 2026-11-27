@@ -2,7 +2,9 @@ package com.oaiss.chain.service;
 
 import com.oaiss.chain.dto.TradeRequest;
 import com.oaiss.chain.dto.TradeResponse;
+import com.oaiss.chain.entity.AuctionOrder;
 import com.oaiss.chain.entity.Enterprise;
+import com.oaiss.chain.entity.QuotaAccount;
 import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.enums.TradeStatusEnum;
 import com.oaiss.chain.enums.TradeTypeEnum;
@@ -10,7 +12,9 @@ import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.annotation.DistributedLock;
 import com.oaiss.chain.exception.TradeException;
+import com.oaiss.chain.repository.AuctionOrderRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
+import com.oaiss.chain.repository.QuotaAccountRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.util.CommonUtils;
@@ -25,7 +29,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -65,6 +72,9 @@ public class TradeService {
      * {@code SearchService} 不依赖 {@code TradeService}，不构成循环依赖。</p>
      */
     private final SearchService searchService;
+    private final QuotaAccountRepository quotaAccountRepository;
+    private final QuotaLedgerService quotaLedgerService;
+    private final AuctionOrderRepository auctionOrderRepository;
 
     /**
      * 创建交易（P2P）
@@ -98,17 +108,26 @@ public class TradeService {
 
         // 信誉分风控闸门：被限制交易或账户冻结的发起方不得创建 P2P 交易
         assertTradeAllowed(sellerEnterprise.getId());
+        certificateGateService.assertEnterpriseAdmitted(sellerEnterprise.getId());
 
-        // P2P 语义（2026-11-03）：卖方转让的是**碳币**，不是配额。
-        //
-        // 配额已退出资产层（只算不发），碳币成为唯一可交易资产。
-        // P2P 因此退化为「碳币换碳币」——1 枚换 1 枚，无价格维度。
-        // 单价字段仍保留在 DTO 里（拍卖要用），但 P2P 路径按 1 处理并忽略入参。
         BigDecimal transferAmount = request.getQuantity();
-        BigDecimal unitPrice = BigDecimal.ONE;
+        BigDecimal unitPrice = request.getUnitPrice() != null && request.getUnitPrice().compareTo(BigDecimal.ZERO) > 0
+                ? request.getUnitPrice() : BigDecimal.ONE;
 
-        // 冻结卖方的碳币（不是配额），防止超额挂单与双花透支
-        carbonCoinService.freezeBalance(sellerId, transferAmount);
+        // P2P 挂单阶段：冻结卖方 QuotaAccount 配额指标而非碳币（对齐 PRO §4.4 REQ-TRADE-08 契约）
+        //
+        // 这里的读只做「前置拒绝」：让配额不足在交易行落库之前就以 TradeException 失败
+        // （错误码与文案是前端契约）。真正的写交给账本——配额四列的唯一合法写入口是
+        // QuotaLedgerService，内联 set 会让这次冻结在流水里没有任何痕迹。
+        QuotaAccount quotaAccount = quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(sellerEnterprise.getId())
+                .orElseThrow(() -> TradeException.insufficientQuota(BigDecimal.ZERO, transferAmount));
+        if (quotaAccount.getTradable() == null || quotaAccount.getTradable().compareTo(transferAmount) < 0) {
+            throw TradeException.insufficientQuota(
+                    quotaAccount.getTradable() != null ? quotaAccount.getTradable() : BigDecimal.ZERO,
+                    transferAmount);
+        }
+        quotaLedgerService.freeze(sellerEnterprise.getId(), transferAmount, "P2P", sellerId,
+                "P2P 挂单冻结配额", null);
 
         BigDecimal totalAmount = transferAmount.multiply(unitPrice);
 
@@ -208,20 +227,14 @@ public class TradeService {
         trade.setStatus(TradeStatusEnum.PROCESSING.getCode());
         transactionRepository.save(trade);
 
-        // P2P 成交结算（2026-11-03）：转让碳币，不动配额。
-        //
-        // 原实现是 DVP 双向：买方 buyQuota（扣碳币）+ 卖方 sellQuota（收碳币），
-        // 同时卖方 carbonFrozen 核减、买方 carbonTradable 增加——即「用币买配额」。
-        //
-        // 现在配额已退出资产层（只算不发），P2P 退化为「碳币换碳币」：
-        // 卖方挂单时已冻结 N 枚，成交时这 N 枚转给买方，卖方不再收到任何币。
-        // 因此这里只需一进一出，不能再用 buyQuota/sellQuota（那是双向计价语义）。
-        BigDecimal transferAmount = trade.getQuantity();
-        carbonCoinService.transferFrozen(trade.getSellerId(), trade.getBuyerId(),
-                transferAmount, trade.getId());
+        // P2P 成交交割契约（对齐 PRO §4.4 REQ-TRADE-08 与 DoubleAuctionService:952-968 原子交割规范）：
+        // 1. 扣除买方支付碳币转给卖方
+        BigDecimal totalAmount = trade.getTotalAmount();
+        carbonCoinService.buyQuota(trade.getBuyerId(), totalAmount, tradeQuantity, trade.getId());
+        carbonCoinService.sellQuota(trade.getSellerId(), totalAmount, tradeQuantity, trade.getId());
 
-        // 配额侧完全不动：carbonTradable / carbonFrozen / carbonUsed 均不修改。
-        // 但这三列的历史语义仍需保留在库中供审计，故不做清零。
+        // 2. 卖方扣冻结/总额、买方增可交易/总额——同一次账本 transfer 写两行流水
+        updateEnterpriseQuota(trade.getBuyerId(), trade.getSellerId(), tradeQuantity, trade.getId());
 
         trade.setStatus(TradeStatusEnum.COMPLETED.getCode());
         trade.setCompletedAt(LocalDateTime.now());
@@ -268,10 +281,18 @@ public class TradeService {
         trade.setStatus(TradeStatusEnum.CANCELLED.getCode());
         trade = transactionRepository.save(trade);
 
-        // 撤单解冻卖方的碳币（2026-11-03：挂单冻的是碳币，不是配额）
+        // 撤单阶段：即时原路解冻卖方 QuotaAccount 配额（对齐 PRO §4.4 REQ-TRADE-08）
+        // 写由账本完成；账本会把解冻量 clamp 到当前冻结量，因此不会出现「冻结扣成负数」。
         final BigDecimal cancelQty = trade.getQuantity();
         final Long sellerUserId = trade.getSellerId();
-        carbonCoinService.unfreezeBalance(sellerUserId, cancelQty);
+        Enterprise sellerEnterprise = enterpriseRepository.findByUserId(sellerUserId).orElse(null);
+        if (sellerEnterprise != null) {
+            quotaAccountRepository.findByEnterpriseIdAndDeletedFalse(sellerEnterprise.getId()).ifPresent(ignored -> {
+                quotaLedgerService.unfreeze(sellerEnterprise.getId(), cancelQty, "P2P",
+                        sellerUserId, "P2P 撤单解冻配额", null);
+                log.info("P2P 撤单解冻卖方配额: enterpriseId={}, qty={}", sellerEnterprise.getId(), cancelQty);
+            });
+        }
 
         // 通知对手方：订单已取消
         Long counterpartyId = currentUser.getUserId().equals(trade.getSellerId()) ? trade.getBuyerId() : trade.getSellerId();
@@ -427,20 +448,27 @@ public class TradeService {
     /**
      * P2P 成交的风控分流评估——与拍卖撮合 {@code DoubleAuctionService} 同一套规则。
      *
-     * <p><b>为什么取数失败不阻断成交</b>：参考价与信誉分来自历史数据，
-     * 冷启动时可能查不到。此时降级为「无参考价 / 无信誉」，
-     * 由 {@link TradeRiskAssessor} 的缺失值规则处理（无均价跳过价格检查、
-     * 无信誉按最低分）。若在这里抛异常，等于让「数据不足」变成「禁止交易」，
-     * 而拍卖侧的处理是继续撮合——两侧口径必须一致。</p>
+     * <p>TASK-PHASE5-03: 完善市场基准价格缺省时的风控多级兜底逻辑。
+     * 当近 30 日成交均价为 null 时依次回退至当日挂单中位数与官方基准指导价，
+     * 并在 TradeRiskAssessor 中记录 BENCHMARK_FALLBACK 标记，杜绝冷启动价格风控降级穿透。</p>
      */
     private TradeRiskAssessor.Decision assessP2pRisk(Transaction trade) {
         BigDecimal referencePrice = null;
+        boolean benchmarkFallback = false;
         Integer buyerCredit = null;
         Integer sellerCredit = null;
         try {
             referencePrice = transactionRepository.findAverageUnitPriceSince(
                     LocalDateTime.now().minusDays(
                             tradeRiskAssessor.getProperties().getPriceReferenceDays()));
+            if (referencePrice == null) {
+                // 冷启动均价为空时，依次回退至当日挂单中位数与官方基准指导价
+                referencePrice = resolveTodayMedianOrderPrice();
+                if (referencePrice == null) {
+                    referencePrice = tradeRiskAssessor.getProperties().getDefaultBenchmarkPrice();
+                }
+                benchmarkFallback = true;
+            }
             Map<Long, Integer> scores =
                     creditScoreService.getScoresByUserIds(
                             Set.of(trade.getSellerId(), trade.getBuyerId()));
@@ -453,9 +481,53 @@ public class TradeService {
             if (log.isWarnEnabled()) {
                 log.warn("[AUDIT] P2P 风险分流取数失败，降级评估: {}", e.getMessage());
             }
+            if (referencePrice == null) {
+                referencePrice = tradeRiskAssessor.getProperties().getDefaultBenchmarkPrice();
+                benchmarkFallback = true;
+            }
         }
         // P2P 没有撮合环节，不存在自成交/洗售嫌疑，该维度传 false。
-        return tradeRiskAssessor.assess(trade, referencePrice, buyerCredit, sellerCredit, false);
+        return tradeRiskAssessor.assess(trade, referencePrice, buyerCredit, sellerCredit, false, benchmarkFallback);
+    }
+
+    private BigDecimal resolveTodayMedianOrderPrice() {
+        if (auctionOrderRepository == null) {
+            return null;
+        }
+        try {
+            LocalDateTime startOfDay = LocalDateTime.now().with(LocalTime.MIN);
+            List<AuctionOrder> orders = auctionOrderRepository.findByCreatedAtAfterAndDeletedFalseOrderByPriceAsc(startOfDay);
+            if (orders == null || orders.isEmpty()) {
+                return null;
+            }
+            int size = orders.size();
+            if (size % 2 == 1) {
+                return orders.get(size / 2).getPrice();
+            } else {
+                BigDecimal p1 = orders.get(size / 2 - 1).getPrice();
+                BigDecimal p2 = orders.get(size / 2).getPrice();
+                return p1.add(p2).divide(BigDecimal.valueOf(2), 2, RoundingMode.HALF_UP);
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 更新买卖双方配额（对齐 DoubleAuctionService:952-968 原子交割规范）。
+     *
+     * <p>卖方 {@code frozen−, total−} 与买方 {@code tradable+, total+} 必须由<b>同一次</b>
+     * {@link QuotaLedgerService#transfer} 完成：先前「卖方内联改、买方走账本」的两段式
+     * 让卖方那一半永远没有流水，成交后账本加总与账户余额对不上。
+     */
+    private void updateEnterpriseQuota(Long buyerUserId, Long sellerUserId, BigDecimal quantity, Long tradeId) {
+        Enterprise sellerEnterprise = enterpriseRepository.findByUserId(sellerUserId)
+                .orElseThrow(() -> TradeException.insufficientQuota(BigDecimal.ZERO, quantity));
+        Enterprise buyerEnterprise = enterpriseRepository.findByUserId(buyerUserId)
+                .orElseThrow(() -> TradeException.insufficientQuota(BigDecimal.ZERO, quantity));
+
+        quotaLedgerService.transfer(sellerEnterprise.getId(), buyerEnterprise.getId(), quantity,
+                "P2P", buyerUserId, "P2P成交配额划转", tradeId);
     }
 
     private String normalizeFilterValue(String value) {

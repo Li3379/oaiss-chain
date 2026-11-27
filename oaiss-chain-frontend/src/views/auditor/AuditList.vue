@@ -96,6 +96,7 @@ const activeTab = ref<'pending' | 'all'>('pending')
 const statisticsData = ref<ReviewerStatisticsResponse | null>(null)
 const reviewerInfoData = ref<ReviewerInfoResponse | null>(null)
 const qualificationStatus = ref<ReviewerQualificationResponse | null>(null)
+const isQualified = computed(() => qualificationStatus.value?.status === 1)
 /**
  * 资质加载结果三态。
  *
@@ -946,14 +947,24 @@ onUnmounted(() => clearAiContext())
         </el-table-column>
         <el-table-column :label="t('auditList.colOperation')" width="110" fixed="right">
           <template #default="{ row }">
-            <el-button
-              v-if="canReviewRow(row)"
-              link
-              type="primary"
-              @click="openReviewDialog(row)"
-            >
-              {{ t('auditList.reviewAction') }}
-            </el-button>
+            <template v-if="canReviewRow(row)">
+              <el-tooltip
+                :disabled="isQualified"
+                content="当前执业资格证无效或已吊销，无法执行审核操作"
+                placement="top"
+              >
+                <span>
+                  <el-button
+                    link
+                    type="primary"
+                    :disabled="!isQualified"
+                    @click="openReviewDialog(row)"
+                  >
+                    {{ t('auditList.reviewAction') }}
+                  </el-button>
+                </span>
+              </el-tooltip>
+            </template>
             <span v-else class="empty-op">-</span>
           </template>
         </el-table-column>
@@ -1206,11 +1217,20 @@ onUnmounted(() => clearAiContext())
 
       <template #footer>
         <el-button @click="closeReviewDialog" :disabled="reviewSubmitting">{{ t('common.cancel') }}</el-button>
-        <el-button
-          type="primary"
-          :loading="reviewSubmitting"
-          @click="submitReview"
-        >{{ t('auditReview.submitDecision') }}</el-button>
+        <el-tooltip
+          :disabled="isQualified"
+          content="当前执业资格证无效或已吊销，无法执行审核操作"
+          placement="top"
+        >
+          <span>
+            <el-button
+              type="primary"
+              :loading="reviewSubmitting"
+              :disabled="!isQualified"
+              @click="submitReview"
+            >{{ t('auditReview.submitDecision') }}</el-button>
+          </span>
+        </el-tooltip>
       </template>
     </el-dialog>
 

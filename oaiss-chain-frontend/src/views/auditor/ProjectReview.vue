@@ -30,8 +30,9 @@ import {
   verifyProject,
   completeCertification,
 } from '../../api/carbonNeutral'
+import { getMyReviewerQualification } from '../../api/reviewer'
 import { deductPoints } from '../../api/credit'
-import type { CarbonNeutralProjectResponse, ProjectVerificationRequest } from '../../types'
+import type { CarbonNeutralProjectResponse, ProjectVerificationRequest, ReviewerQualificationResponse } from '../../types'
 import { formatDateTime } from '../../utils/format'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
@@ -110,6 +111,17 @@ const verifyErrorMessage = ref('')
 const deductDialogVisible = ref(false)
 const deductForm = ref({ enterpriseId: null as number | null, eventType: 1, description: '' })
 const deductLoading = ref(false)
+
+const qualifications = ref<ReviewerQualificationResponse[]>([])
+const isQualified = computed(() => qualifications.value.some((q) => q.status === 1))
+
+const fetchQualification = async () => {
+  try {
+    qualifications.value = await getMyReviewerQualification()
+  } catch {
+    qualifications.value = []
+  }
+}
 
 const getBackendErrorMessage = (error: unknown) => {
   const candidate = error as BackendErrorPayload | undefined
@@ -250,6 +262,10 @@ const onCertCurrentChange = (page: number) => {
 // ==================== 项目核证 ====================
 /** 打开核证弹窗：带入当前行 id 与已有监测数据，核证员只需补齐结论 */
 const openVerifyDialog = (row: ProjectReviewRow) => {
+  if (!isQualified.value) {
+    ElMessage.warning(t('projectReview.qualificationRevokedTooltip'))
+    return
+  }
   verifyForm.value = {
     projectId: row.id,
     verifiedReduction: Number(row.actualReduction) > 0 ? String(row.actualReduction) : '',
@@ -263,6 +279,10 @@ const openVerifyDialog = (row: ProjectReviewRow) => {
 
 /** 提交核证：核定减排量必填且大于 0；失败保留弹窗并回显后端原因（T-07-09 / T-07-10） */
 const onSubmitVerify = async () => {
+  if (!isQualified.value) {
+    ElMessage.warning(t('projectReview.qualificationRevokedTooltip'))
+    return
+  }
   const projectId = verifyForm.value.projectId
   const verifiedReduction = Number(verifyForm.value.verifiedReduction)
   if (!projectId) {
@@ -299,6 +319,10 @@ const onSubmitVerify = async () => {
 // ==================== 完成认证 ====================
 /** 完成认证：证书编号由后端生成并随响应返回，成功后刷新待认证队列 */
 const onCompleteCertification = async (row: ProjectReviewRow) => {
+  if (!isQualified.value) {
+    ElMessage.warning(t('projectReview.qualificationRevokedTooltip'))
+    return
+  }
   certActionId.value = row.id
   try {
     const result = await completeCertification(row.id)
@@ -313,6 +337,10 @@ const onCompleteCertification = async (row: ProjectReviewRow) => {
 
 // ==================== 立项审核 ====================
 const approveProject = async (row: ProjectReviewRow) => {
+  if (!isQualified.value) {
+    ElMessage.warning(t('projectReview.qualificationRevokedTooltip'))
+    return
+  }
   try {
     await ElMessageBox.confirm(
       t('projectReview.confirmApprove', { name: row.projectName }),
@@ -337,6 +365,10 @@ const approveProject = async (row: ProjectReviewRow) => {
 
 /** 驳回必须填写意见：后端把 reviewComment 原样回写给企业，并置为 6 已拒绝 */
 const rejectProject = async (row: ProjectReviewRow) => {
+  if (!isQualified.value) {
+    ElMessage.warning(t('projectReview.qualificationRevokedTooltip'))
+    return
+  }
   let comment: string
   try {
     const { value } = await ElMessageBox.prompt(
@@ -528,6 +560,7 @@ const overviewStats = computed(() => {
 })
 
 onMounted(() => {
+  fetchQualification()
   // 两条队列都预加载：Tab 标签与统计条需要在切页前就有真实数量
   fetchReviewQueue()
   fetchData()
@@ -541,6 +574,15 @@ onMounted(() => {
       :title="t('menu.projectReview')"
       :description="t('projectReview.pageDescription')"
       :crumbs="[t('projectReview.breadcrumbAudit'), t('projectReview.breadcrumbProject')]"
+    />
+
+    <el-alert
+      v-if="!isQualified"
+      type="warning"
+      show-icon
+      :closable="false"
+      :title="t('projectReview.qualificationRevokedTooltip')"
+      class="qualification-alert"
     />
 
     <PageHint :text="t('pageHints.projectReview')" />
@@ -575,18 +617,27 @@ onMounted(() => {
             <el-table-column :label="t('common.operation')" width="200" fixed="right">
               <template #default="{ row }">
                 <template v-if="canReview(row)">
-                  <el-button
-                    link
-                    type="success"
-                    :loading="reviewActionId === row.id"
-                    @click="approveProject(row)"
-                  >{{ t('projectReview.approve') }}</el-button>
-                  <el-button
-                    link
-                    type="danger"
-                    :disabled="reviewActionId === row.id"
-                    @click="rejectProject(row)"
-                  >{{ t('projectReview.reject') }}</el-button>
+                  <el-tooltip :content="t('projectReview.qualificationRevokedTooltip')" :disabled="isQualified" placement="top">
+                    <span>
+                      <el-button
+                        link
+                        type="success"
+                        :disabled="!isQualified || reviewActionId === row.id"
+                        :loading="reviewActionId === row.id"
+                        @click="approveProject(row)"
+                      >{{ t('projectReview.approve') }}</el-button>
+                    </span>
+                  </el-tooltip>
+                  <el-tooltip :content="t('projectReview.qualificationRevokedTooltip')" :disabled="isQualified" placement="top">
+                    <span>
+                      <el-button
+                        link
+                        type="danger"
+                        :disabled="!isQualified || reviewActionId === row.id"
+                        @click="rejectProject(row)"
+                      >{{ t('projectReview.reject') }}</el-button>
+                    </span>
+                  </el-tooltip>
                 </template>
                 <span v-else class="empty-op">-</span>
               </template>
@@ -636,7 +687,11 @@ onMounted(() => {
             </el-table-column>
             <el-table-column :label="t('common.operation')" width="160" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" @click="openVerifyDialog(row)">{{ t('projectReview.verify') }}</el-button>
+                <el-tooltip :content="t('projectReview.qualificationRevokedTooltip')" :disabled="isQualified" placement="top">
+                  <span>
+                    <el-button link type="primary" :disabled="!isQualified" @click="openVerifyDialog(row)">{{ t('projectReview.verify') }}</el-button>
+                  </span>
+                </el-tooltip>
               </template>
             </el-table-column>
           </el-table>
@@ -683,12 +738,17 @@ onMounted(() => {
             </el-table-column>
             <el-table-column :label="t('common.operation')" width="180" fixed="right">
               <template #default="{ row }">
-                <el-button
-                  link
-                  type="success"
-                  :loading="certActionId === row.id"
-                  @click="onCompleteCertification(row)"
-                >{{ t('projectReview.completeCertification') }}</el-button>
+                <el-tooltip :content="t('projectReview.qualificationRevokedTooltip')" :disabled="isQualified" placement="top">
+                  <span>
+                    <el-button
+                      link
+                      type="success"
+                      :disabled="!isQualified || certActionId === row.id"
+                      :loading="certActionId === row.id"
+                      @click="onCompleteCertification(row)"
+                    >{{ t('projectReview.completeCertification') }}</el-button>
+                  </span>
+                </el-tooltip>
               </template>
             </el-table-column>
           </el-table>
@@ -731,7 +791,11 @@ onMounted(() => {
       </el-form>
       <template #footer>
         <el-button @click="verifyDialogVisible = false">{{ t('common.cancel') }}</el-button>
-        <el-button type="primary" :loading="verifyLoading" @click="onSubmitVerify">{{ t('projectReview.verifySubmit') }}</el-button>
+        <el-tooltip :content="t('projectReview.qualificationRevokedTooltip')" :disabled="isQualified" placement="top">
+          <span>
+            <el-button type="primary" :disabled="!isQualified" :loading="verifyLoading" @click="onSubmitVerify">{{ t('projectReview.verifySubmit') }}</el-button>
+          </span>
+        </el-tooltip>
       </template>
     </el-dialog>
 
