@@ -253,6 +253,6 @@ export function getAiReportAnalysis(payload: {
   desulf_emission?: number
   emission_details?: unknown
 }): Promise<AiReportAnalysisResponse> {
-  // 同 askPolicyQa：后端 block 30s，全局超时 15s 会让真实 LLM 的生成被前端先行掐断。
-  return request.post('/copilot/report-analysis', payload, { timeout: 45000 })
+  // 接真实外部计费 LLM 深度诊断放宽到 60s
+  return request.post('/copilot/report-analysis', payload, { timeout: 60000 })
 }

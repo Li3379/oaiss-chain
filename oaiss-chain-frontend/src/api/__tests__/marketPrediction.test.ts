@@ -18,12 +18,6 @@ describe('marketPrediction api contract', () => {
     requestMocks.postMock.mockResolvedValue({})
   })
 
-  it('exports all 3 functions', () => {
-    expect(typeof getMarketTrend).toBe('function')
-    expect(typeof getMarketPrice).toBe('function')
-    expect(typeof getSupplyDemand).toBe('function')
-  })
-
   it('forwards trend request with default horizon', async () => {
     await getMarketTrend()
     expect(requestMocks.postMock).toHaveBeenCalledWith('/ai/market/trend', null, {

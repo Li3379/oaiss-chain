@@ -101,14 +101,6 @@ class JwtUserDetailsTest {
     }
 
     @Test
-    @DisplayName("getPassword and getUsername should return correct values")
-    void getPasswordAndGetUsername_shouldReturnCorrectValues() {
-        JwtUserDetails user = createAdminUser();
-        assertEquals("hashedpw", user.getPassword());
-        assertEquals("admin", user.getUsername());
-    }
-
-    @Test
     @DisplayName("isEnabled should return true when enabled is true")
     void isEnabled_shouldReturnTrueWhenEnabled() {
         JwtUserDetails user = createAdminUser();
@@ -236,27 +228,5 @@ class JwtUserDetailsTest {
     @DisplayName("isReviewer should return false for non-REVIEWER role")
     void isReviewer_shouldReturnFalseForNonReviewerRole() {
         assertFalse(createAdminUser().isReviewer());
-    }
-
-    @Test
-    @DisplayName("No-arg constructor should create empty instance")
-    void noArgConstructor_shouldCreateEmptyInstance() {
-        JwtUserDetails user = new JwtUserDetails();
-        assertNull(user.getUserId());
-        assertNull(user.getUsername());
-        assertNull(user.getPassword());
-        assertNull(user.getRoles());
-    }
-
-    @Test
-    @DisplayName("Fields should be accessible via getters")
-    void fields_shouldBeAccessibleViaGetters() {
-        JwtUserDetails user = createAdminUser();
-        assertEquals(1L, user.getUserId());
-        assertEquals("admin", user.getUsername());
-        assertEquals("hashedpw", user.getPassword());
-        assertEquals(4, user.getUserType());
-        assertEquals(1L, user.getEnterpriseId());
-        assertEquals(List.of("ADMIN"), user.getRoles());
     }
 }

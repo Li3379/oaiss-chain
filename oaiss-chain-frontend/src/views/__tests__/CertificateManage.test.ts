@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -318,6 +320,54 @@ describe('CertificateManage.vue', () => {
     await flushPromises()
     expect(restoreUser).not.toHaveBeenCalled()
     expect(ElMessage.error).toHaveBeenCalledWith('certificateManage.restrictedNoUser')
+    wrapper.unmount()
+  })
+})
+
+/* ==================== OBS-03 回归：签发下拉必须同时显示名称与 ID ====================
+ *
+ * 历史缺陷：`el-form-item` 标签写「企业 ID」，而 `el-option` 只绑定企业名称，
+ * 标签与内容语义对不上；同名企业也无法区分。修法是选项文本用
+ * `{name}（#{id}）` 形态，既不喧宾夺主又能精确指认。
+ */
+describe('certificateManage 签发弹窗：企业下拉的可见文本', () => {
+  it('选项文本同时包含企业名称与 ID（标签「企业 ID」与内容一致）', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      issueType: string
+      issueDialogVisible: boolean
+      enterpriseOptions: Array<{ enterpriseId: number; label: string }>
+      openIssueDialog: (type: string) => void
+    }
+
+    vm.openIssueDialog('admission')
+    await flushPromises()
+
+    // 直接注入选项数据：本文件未 mock getScoreRanking（不为此新增全局 mock），
+    // 这里要验的是「选项文本形态」，不是取数链路。
+    vm.enterpriseOptions = [{ enterpriseId: 8, label: '低碳制造股份有限公司' }]
+    await flushPromises()
+
+    // 桩把 el-option 渲染成 <option :value="value">{{ label }}</option>，
+    // label 现在走 i18n 插值，文本应形如「某公司（#8）」。
+    const optionTexts = Array.from(wrapper.findAll('option')).map(o => o.text())
+    // 本文件的 vue-i18n 桩是 `t: (key) => key`（不插值），所以这里断言的是
+    // 「选项文本由 enterpriseOptionLabel 这个 key 驱动」——即标签与内容同源。
+    // 若退回直接绑定 option.label，这里会变成公司名而非该 key，断言即红。
+    expect(optionTexts).toContain('certificateManage.enterpriseOptionLabel')
+
+    // 同时锁住 key 本身带两个插值参数：少了 {id} 就等于又回到「只显示名称」。
+    const zhSource = readFileSync(
+      join(process.cwd(), 'src/i18n/locales/zh-CN.ts'),
+      'utf-8',
+    )
+    const keyLine = zhSource.split(String.fromCharCode(10)).find(l => l.includes('enterpriseOptionLabel:'))
+    expect(keyLine).toBeDefined()
+    expect(keyLine).toContain('{name}')
+    expect(keyLine).toContain('{id}')
+
     wrapper.unmount()
   })
 })

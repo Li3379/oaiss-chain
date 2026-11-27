@@ -168,7 +168,7 @@ export function verifyProject(data: ProjectVerificationRequest): Promise<void> {
  * 【界面触发操作】：在“碳信用抵消”区块输入拟核销抵扣的碳信用额度并确认抵销
  * 【后端对应端点】：CarbonNeutralProjectController -> POST /carbon-neutral/{id}/use-credits
  */
-export function useCredits(projectId: number, data: { amount: number }): Promise<void> {
+export function useCredits(projectId: number, data: { amount: number; relatedReportId?: number }): Promise<void> {
   if (!projectId) return Promise.reject(new Error('项目ID不能为空'))
   return request.post(`/carbon-neutral/${projectId}/use-credits`, data)
 }

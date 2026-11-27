@@ -63,8 +63,10 @@ const props = withDefaults(
      * 也可为宿主页从 localStorage 读到的草稿（此时不含 id/reportNo）。
      */
     initial?: Partial<CarbonReportResponse> | null
+    /** 是否启用配额分配校验（年度/季度报告时要求正数发电量与机组类型） */
+    quotaAllocationEnabled?: boolean
   }>(),
-  { mode: 'create', reportId: null, initial: null },
+  { mode: 'create', reportId: null, initial: null, quotaAllocationEnabled: undefined },
 )
 
 const emit = defineEmits<{
@@ -772,6 +774,9 @@ const showLegacyRaw = computed(
   () => props.mode === 'edit' && isUnlabeledMethod(formModel.calculationMethod),
 )
 
+/** 是否启用配额分配校验（显式传入 props.quotaAllocationEnabled） */
+const isQuotaAllocationEnabled = computed(() => props.quotaAllocationEnabled === true)
+
 const onSubmitForm = async () => {
   if (submitting.value) return
   const valid = await formRef.value.validate().catch(() => false)
@@ -794,6 +799,30 @@ const onSubmitForm = async () => {
   if (illegalAnnual || illegalQuarterly) {
     ElMessage.error(t('carbonUpload.enterAccountingPeriod'))
     return
+  }
+  // 配额参数校验（REQ-PRO REQ-TRADE-01 / TASK-01）：
+  // 当 reportType 为年度或季度报告且启用了配额分配时，校验 outputQuantity 必须为大于0的正数且 unitType 必选；
+  // 若缺失则展开配额参数折叠层并弹出阻断提示，禁止向后端提交不完备的配额报告。
+  const isAnnualOrQuarterly = formModel.reportType === 1 || formModel.reportType === 2
+  if (isAnnualOrQuarterly && isQuotaAllocationEnabled.value) {
+    if (
+      formModel.outputQuantity === null ||
+      formModel.outputQuantity === undefined ||
+      formModel.outputQuantity <= 0
+    ) {
+      if (!activeGroups.value.includes(PARAM_LAYER.quotaOptional)) {
+        activeGroups.value = [...activeGroups.value, PARAM_LAYER.quotaOptional]
+      }
+      ElMessage.error(t('carbonUpload.outputQuantityPositiveRequired', '发电量必须为大于0的正数'))
+      return
+    }
+    if (!formModel.unitType || !formModel.unitType.trim()) {
+      if (!activeGroups.value.includes(PARAM_LAYER.quotaOptional)) {
+        activeGroups.value = [...activeGroups.value, PARAM_LAYER.quotaOptional]
+      }
+      ElMessage.error(t('carbonUpload.unitTypeRequired', '请选择机组类型'))
+      return
+    }
   }
   submitting.value = true
   try {
@@ -886,6 +915,7 @@ defineExpose({
   benchmarkNeedsUnitType,
   BENCHMARK_YEARS,
   unitTypeLabel,
+  isQuotaAllocationEnabled,
   fetchEnterpriseProfile,
   fetchBenchmarks,
   // 口径（系统写入 + 只读反解）

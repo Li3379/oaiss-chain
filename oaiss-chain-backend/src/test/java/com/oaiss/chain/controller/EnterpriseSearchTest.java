@@ -1,6 +1,7 @@
 package com.oaiss.chain.controller;
 
 import com.oaiss.chain.dto.EnterpriseSearchResponse;
+import com.oaiss.chain.repository.QuotaTransactionRepository;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.EnterpriseQualificationService;
@@ -54,6 +55,10 @@ class EnterpriseSearchTest {
 
     @MockBean
     private EnterpriseQualificationService enterpriseQualificationService;
+
+    /** 配额流水端点注入的 Repository；切片缺 bean 时整个上下文起不来，必须显式 mock。 */
+    @MockBean
+    private QuotaTransactionRepository quotaTransactionRepository;
 
     @MockBean
     private JwtTokenProvider jwtTokenProvider;

@@ -125,7 +125,8 @@ public class CreditScoreService {
     public CreditScoreResponse deductPoints(Long enterpriseId, Integer eventType,
                                               String description, Long triggeredBy,
                                               Long relatedReportId) {
-        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId)
+        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdForUpdate(enterpriseId)
+                .or(() -> creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
                 .orElseGet(() -> {
                     CreditScore cs = CreditScore.builder()
                             .enterpriseId(enterpriseId)
@@ -194,7 +195,8 @@ public class CreditScoreService {
     public CreditScoreResponse deductPointsForTrade(Long enterpriseId, Integer eventType,
                                                     String description, Long triggeredBy,
                                                     Long tradeId) {
-        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId)
+        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdForUpdate(enterpriseId)
+                .or(() -> creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
                 .orElseGet(() -> creditScoreRepository.save(CreditScore.builder()
                         .enterpriseId(enterpriseId)
                         .score(100)
@@ -278,7 +280,16 @@ public class CreditScoreService {
         if (eventType == null) {
             throw new IllegalArgumentException("事件类型不能为空");
         }
-        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId)
+
+        // 碳中和认证奖励：每企业仅发放一次（基于 CreditEventRepository 判定）
+        if (CreditEventTypeEnum.CARBON_NEUTRAL_CERTIFIED.equals(eventType)
+                && creditEventRepository.existsByEnterpriseIdAndEventTypeAndDeletedFalse(enterpriseId, eventType.getCode())) {
+            log.info("企业 {} 已获得过碳中和认证奖励，跳过重复加分", enterpriseId);
+            return getScore(enterpriseId);
+        }
+
+        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdForUpdate(enterpriseId)
+                .or(() -> creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
                 .orElseGet(() -> {
                     CreditScore cs = CreditScore.builder()
                             .enterpriseId(enterpriseId)
@@ -323,7 +334,8 @@ public class CreditScoreService {
      */
     @Transactional
     public CreditScoreResponse evaluateLevel(Long enterpriseId) {
-        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId)
+        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdForUpdate(enterpriseId)
+                .or(() -> creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId))
                 .orElseThrow(() -> new IllegalArgumentException("企业信誉分不存在: " + enterpriseId));
 
         checkThresholds(creditScore);
@@ -390,6 +402,35 @@ public class CreditScoreService {
     }
 
     /**
+     * 断言企业具有交易权限（硬拦截门禁）
+     * 校验企业信用等级与下市状态，若被限制交易、冻结或已下市，则抛出 CREDIT_TRADE_RESTRICTED (4012) 异常
+     *
+     * @param enterpriseId 企业ID
+     */
+    public void assertTradePermission(Long enterpriseId) {
+        if (!checkTradePermission(enterpriseId)) {
+            throw new BusinessException(ErrorCode.CREDIT_TRADE_RESTRICTED,
+                    "企业已被暂停市场交易资格或信用受限，请联系系统管理人员处理");
+        }
+    }
+
+    /**
+     * 查询企业是否被行政下市
+     *
+     * @param enterpriseId 企业ID
+     * @return true=已下市，false=未下市或无记录
+     */
+    @Transactional(readOnly = true)
+    public boolean isDelisted(Long enterpriseId) {
+        if (enterpriseId == null) {
+            return false;
+        }
+        return creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId)
+                .map(cs -> Boolean.TRUE.equals(cs.getDelisted()))
+                .orElse(false);
+    }
+
+    /**
      * 管理员下市处罚（R-03）：delisted 置位 + ADMIN_DELIST 留痕。
      * 语义=禁止碳交易直至恢复上市（raw 03 L1098），非禁登录；与信誉阈值自动启停解耦。
      *
@@ -400,7 +441,8 @@ public class CreditScoreService {
     public CreditScoreResponse delistEnterpriseByUser(Long userId, Long operatorId) {
         Enterprise enterprise = enterpriseRepository.findByUserIdAndDeletedFalse(userId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "目标用户无企业档案"));
-        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterprise.getId())
+        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdForUpdate(enterprise.getId())
+                .or(() -> creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterprise.getId()))
                 .orElseGet(() -> CreditScore.builder()
                         .enterpriseId(enterprise.getId())
                         .score(100)
@@ -425,7 +467,8 @@ public class CreditScoreService {
     public CreditScoreResponse restoreEnterpriseByUser(Long userId, Long operatorId) {
         Enterprise enterprise = enterpriseRepository.findByUserIdAndDeletedFalse(userId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "目标用户无企业档案"));
-        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterprise.getId())
+        CreditScore creditScore = creditScoreRepository.findByEnterpriseIdForUpdate(enterprise.getId())
+                .or(() -> creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterprise.getId()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "该企业无信誉分记录"));
         if (!Boolean.TRUE.equals(creditScore.getDelisted())) {
             throw new BusinessException(ErrorCode.DELIST_STATE_INVALID, ErrorMessage.DELIST_STATE_INVALID);

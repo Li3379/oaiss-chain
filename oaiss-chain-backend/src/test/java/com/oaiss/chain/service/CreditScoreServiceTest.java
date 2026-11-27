@@ -755,4 +755,162 @@ class CreditScoreServiceTest {
 
         assertFalse(allowed);
     }
+
+    // ==================== 信用分评级与阶梯阈值校验（涵盖 5 大等级区间与边界值） ====================
+
+    @Test
+    @DisplayName("评级阈值 - EXCELLENT(80-100)与GOOD(60-79)正常交易且不冻结")
+    void checkThresholds_ExcellentAndGood_Allowed() {
+        for (int score : List.of(100, 80, 79, 60)) {
+            testCreditScore.setScore(score);
+            when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+            when(creditScoreRepository.save(any(CreditScore.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            CreditScoreResponse resp = creditScoreService.evaluateLevel(1L);
+
+            assertFalse(resp.getTradeRestricted());
+            assertFalse(resp.getAccountFrozen());
+            assertTrue("EXCELLENT".equals(resp.getLevel()) || "GOOD".equals(resp.getLevel()));
+        }
+    }
+
+    @Test
+    @DisplayName("评级阈值 - WARNING(40-59)维持交易放行")
+    void checkThresholds_Warning_AllowedWithNotice() {
+        for (int score : List.of(59, 40)) {
+            testCreditScore.setScore(score);
+            when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+            when(creditScoreRepository.save(any(CreditScore.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            CreditScoreResponse resp = creditScoreService.evaluateLevel(1L);
+
+            assertFalse(resp.getTradeRestricted());
+            assertFalse(resp.getAccountFrozen());
+            assertEquals("WARNING", resp.getLevel());
+        }
+    }
+
+    @Test
+    @DisplayName("评级阈值 - DANGER(20-39)限制交易但不冻结账户")
+    void checkThresholds_Danger_TradeRestricted() {
+        for (int score : List.of(39, 20)) {
+            testCreditScore.setScore(score);
+            when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+            when(creditScoreRepository.save(any(CreditScore.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            CreditScoreResponse resp = creditScoreService.evaluateLevel(1L);
+
+            assertTrue(resp.getTradeRestricted());
+            assertFalse(resp.getAccountFrozen());
+            assertEquals("DANGER", resp.getLevel());
+        }
+    }
+
+    @Test
+    @DisplayName("评级阈值 - FROZEN(0-19)冻结账户并限制交易")
+    void checkThresholds_Frozen_AccountFrozen() {
+        for (int score : List.of(19, 0)) {
+            testCreditScore.setScore(score);
+            when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+            when(creditScoreRepository.save(any(CreditScore.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            CreditScoreResponse resp = creditScoreService.evaluateLevel(1L);
+
+            assertTrue(resp.getTradeRestricted());
+            assertTrue(resp.getAccountFrozen());
+            assertEquals("FROZEN", resp.getLevel());
+        }
+    }
+
+    @Test
+    @DisplayName("评级阈值 - 奖励回升状态恢复机制")
+    void checkThresholds_ScoreRecovery() {
+        // 从 15 分回升至 30 分：仅解冻，仍限制交易
+        testCreditScore.setScore(15);
+        testCreditScore.setAccountFrozen(true);
+        testCreditScore.setTradeRestricted(true);
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+        when(creditEventRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(creditScoreRepository.save(any(CreditScore.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        CreditScoreResponse resp1 = creditScoreService.addBonusPoints(1L, 15, "良好行为奖励", 1L);
+        assertEquals(30, resp1.getScore());
+        assertEquals("DANGER", resp1.getLevel());
+        assertFalse(resp1.getAccountFrozen(), "回升到20分以上应解除冻结");
+        assertTrue(resp1.getTradeRestricted(), "低于40分仍应限制交易");
+
+        // 再回升 20 分至 50 分：彻底解除所有限制
+        CreditScoreResponse resp2 = creditScoreService.addBonusPoints(1L, 20, "良好行为奖励", 1L);
+        assertEquals(50, resp2.getScore());
+        assertEquals("WARNING", resp2.getLevel());
+        assertFalse(resp2.getAccountFrozen());
+        assertFalse(resp2.getTradeRestricted(), "回升到40分以上应解除交易限制");
+    }
+
+    // ==================== 门禁断言 assertTradePermission / isDelisted ====================
+
+    @Test
+    @DisplayName("assertTradePermission - 正常企业无异常通过")
+    void assertTradePermission_NormalEnterprise_PassesSilently() {
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+        assertDoesNotThrow(() -> creditScoreService.assertTradePermission(1L));
+    }
+
+    @Test
+    @DisplayName("assertTradePermission - 处于受限(DANGER)、冻结(FROZEN)、下市(DELISTED)状态时抛出4012")
+    void assertTradePermission_RestrictedOrFrozenOrDelisted_Throws4012() {
+        // 1. 受限 DANGER
+        testCreditScore.setTradeRestricted(true);
+        testCreditScore.setAccountFrozen(false);
+        testCreditScore.setDelisted(false);
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+        BusinessException ex1 = assertThrows(BusinessException.class, () -> creditScoreService.assertTradePermission(1L));
+        assertEquals(ErrorCode.CREDIT_TRADE_RESTRICTED, ex1.getCode());
+
+        // 2. 冻结 FROZEN
+        testCreditScore.setTradeRestricted(true);
+        testCreditScore.setAccountFrozen(true);
+        testCreditScore.setDelisted(false);
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+        BusinessException ex2 = assertThrows(BusinessException.class, () -> creditScoreService.assertTradePermission(1L));
+        assertEquals(ErrorCode.CREDIT_TRADE_RESTRICTED, ex2.getCode());
+
+        // 3. 下市 DELISTED
+        testCreditScore.setTradeRestricted(false);
+        testCreditScore.setAccountFrozen(false);
+        testCreditScore.setDelisted(true);
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+        BusinessException ex3 = assertThrows(BusinessException.class, () -> creditScoreService.assertTradePermission(1L));
+        assertEquals(ErrorCode.CREDIT_TRADE_RESTRICTED, ex3.getCode());
+    }
+
+    @Test
+    @DisplayName("isDelisted - 查询企业下市状态")
+    void isDelisted_TrueAndFalse() {
+        testCreditScore.setDelisted(true);
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+        assertTrue(creditScoreService.isDelisted(1L));
+
+        testCreditScore.setDelisted(false);
+        assertFalse(creditScoreService.isDelisted(1L));
+
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(2L)).thenReturn(Optional.empty());
+        assertFalse(creditScoreService.isDelisted(2L));
+        assertFalse(creditScoreService.isDelisted(null));
+    }
+
+    @Test
+    @DisplayName("加分 - 碳中和认证单企业仅发放一次")
+    void addBonusPoints_CarbonNeutralCertified_OnlyAwardedOnce() {
+        when(creditScoreRepository.findByEnterpriseIdAndDeletedFalse(1L)).thenReturn(Optional.of(testCreditScore));
+        when(creditEventRepository.existsByEnterpriseIdAndEventTypeAndDeletedFalse(
+                1L, CreditEventTypeEnum.CARBON_NEUTRAL_CERTIFIED.getCode())).thenReturn(true);
+
+        CreditScoreResponse response = creditScoreService.addBonusPoints(
+                1L, 10, "碳中和认证", 2L, CreditEventTypeEnum.CARBON_NEUTRAL_CERTIFIED);
+
+        assertNotNull(response);
+        assertEquals(100, response.getScore());
+        verify(creditEventRepository, never()).save(any());
+    }
 }

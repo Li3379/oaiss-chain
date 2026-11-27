@@ -137,6 +137,11 @@ const loadConfigs = async () => {
 
 const onQuery = () => {
   page.value = 1
+  // 过滤本身是 computed 实时生效的，但「查询」按钮若只重置页码，
+  // 在没有输入过滤条件时就是个无反馈的空按钮（点击后页面与接口都不动）。
+  // 这里让它同时拉取一次最新配置：语义上是「按当前条件查询最新值」，
+  // 也保证按钮始终有真实的后端数据往返。
+  void loadConfigs()
 }
 
 const onSizeChange = (size: number) => {

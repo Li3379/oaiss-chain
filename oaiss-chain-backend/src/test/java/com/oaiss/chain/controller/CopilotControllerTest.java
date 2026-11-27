@@ -395,4 +395,55 @@ class CopilotControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(2004));
     }
+
+    @Test
+    @DisplayName("GET /copilot/status - 透传 ML 服务状态返回")
+    @SuppressWarnings("unchecked")
+    void status_returnsMlStatus() throws Exception {
+        WebClient.RequestHeadersUriSpec getUriSpec = mock(WebClient.RequestHeadersUriSpec.class);
+        WebClient.RequestHeadersSpec getHeadersSpec = mock(WebClient.RequestHeadersSpec.class);
+        WebClient.ResponseSpec getResponseSpec = mock(WebClient.ResponseSpec.class);
+
+        when(mlWebClient.get()).thenReturn(getUriSpec);
+        when(getUriSpec.uri("/copilot/status")).thenReturn(getHeadersSpec);
+        when(getHeadersSpec.retrieve()).thenReturn(getResponseSpec);
+        when(getResponseSpec.bodyToMono(Map.class)).thenReturn(Mono.just(Map.of(
+                "external_llm_configured", true,
+                "provider", "external_billing_llm",
+                "active_model", "qwen-plus"
+        )));
+
+        authenticateAs(enterpriseUser);
+
+        mockMvc.perform(get("/copilot/status")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.provider").value("external_billing_llm"))
+                .andExpect(jsonPath("$.data.active_model").value("qwen-plus"));
+    }
+
+    @Test
+    @DisplayName("GET /copilot/status - ML 服务不可达时返回优雅降级状态")
+    @SuppressWarnings("unchecked")
+    void status_whenMlUnreachable_returnsFallback() throws Exception {
+        WebClient.RequestHeadersUriSpec getUriSpec = mock(WebClient.RequestHeadersUriSpec.class);
+        WebClient.RequestHeadersSpec getHeadersSpec = mock(WebClient.RequestHeadersSpec.class);
+        WebClient.ResponseSpec getResponseSpec = mock(WebClient.ResponseSpec.class);
+
+        when(mlWebClient.get()).thenReturn(getUriSpec);
+        when(getUriSpec.uri("/copilot/status")).thenReturn(getHeadersSpec);
+        when(getHeadersSpec.retrieve()).thenReturn(getResponseSpec);
+        when(getResponseSpec.bodyToMono(Map.class)).thenReturn(Mono.error(new RuntimeException("Connection refused")));
+
+        authenticateAs(enterpriseUser);
+
+        mockMvc.perform(get("/copilot/status")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.llm_configured").value(false))
+                .andExpect(jsonPath("$.data.primary_backend").value("rule_engine"));
+    }
 }
+

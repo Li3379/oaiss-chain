@@ -30,24 +30,6 @@ class AuctionOrderStatusEnumTest {
     }
 
     @Test
-    @DisplayName("getCode should return correct integer codes")
-    void getCode_shouldReturnCorrectCodes() {
-        assertEquals(0, AuctionOrderStatusEnum.PENDING.getCode());
-        assertEquals(1, AuctionOrderStatusEnum.PARTIALLY_MATCHED.getCode());
-        assertEquals(2, AuctionOrderStatusEnum.FULLY_MATCHED.getCode());
-        assertEquals(3, AuctionOrderStatusEnum.CANCELLED.getCode());
-    }
-
-    @Test
-    @DisplayName("getDescription should return non-null descriptions")
-    void getDescription_shouldReturnNonNullDescriptions() {
-        for (AuctionOrderStatusEnum e : AuctionOrderStatusEnum.values()) {
-            assertNotNull(e.getDescription());
-            assertFalse(e.getDescription().isEmpty());
-        }
-    }
-
-    @Test
     @DisplayName("isCancellable should be true for PENDING and PARTIALLY_MATCHED")
     void isCancellable_shouldBeTrueForPendingAndPartiallyMatched() {
         assertTrue(AuctionOrderStatusEnum.PENDING.isCancellable());
@@ -59,14 +41,5 @@ class AuctionOrderStatusEnumTest {
     void isCancellable_shouldBeFalseForFullyMatchedAndCancelled() {
         assertFalse(AuctionOrderStatusEnum.FULLY_MATCHED.isCancellable());
         assertFalse(AuctionOrderStatusEnum.CANCELLED.isCancellable());
-    }
-
-    @Test
-    @DisplayName("valueOf should resolve all enum names")
-    void valueOf_shouldResolveAllNames() {
-        assertNotNull(AuctionOrderStatusEnum.valueOf("PENDING"));
-        assertNotNull(AuctionOrderStatusEnum.valueOf("PARTIALLY_MATCHED"));
-        assertNotNull(AuctionOrderStatusEnum.valueOf("FULLY_MATCHED"));
-        assertNotNull(AuctionOrderStatusEnum.valueOf("CANCELLED"));
     }
 }

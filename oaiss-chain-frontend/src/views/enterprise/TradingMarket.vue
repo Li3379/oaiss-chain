@@ -229,6 +229,14 @@ const estimatedTotal = computed(() => {
   return (q * p).toFixed(2)
 })
 
+const isSubmitDisabled = computed(() => {
+  if (formModel.direction === 2) {
+    const qty = Number.parseFloat(formModel.quantity || '0')
+    return Number.isFinite(qty) && qty > userQuota.value
+  }
+  return false
+})
+
 const tableData = ref<AuctionOrderResponse[]>([])
 
 /**
@@ -540,6 +548,11 @@ const onSave = async () => {
     const valid = await formRef.value?.validate().catch(() => false)
     if (!valid || formModel.direction === null) {
       ElMessage.warning(t('tradingMarket.incompleteForm'))
+      return
+    }
+
+    if (formModel.direction === 2 && Number.parseFloat(formModel.quantity || '0') > userQuota.value) {
+      ElMessage.error(t('tradingMarket.quotaInsufficientWarn'))
       return
     }
 
@@ -1123,7 +1136,7 @@ const marketStats = computed(() => [
 
       <template #footer>
         <el-button @click="onCancelDialog">{{ t('common.cancel') }}</el-button>
-        <el-button type="primary" :loading="submitting" @click="onSave">{{ t('tradingMarket.btnSubmit') }}</el-button>
+        <el-button type="primary" :loading="submitting" :disabled="isSubmitDisabled" @click="onSave">{{ t('tradingMarket.btnSubmit') }}</el-button>
       </template>
     </el-dialog>
 

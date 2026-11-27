@@ -151,12 +151,6 @@ describe('CompanyDashboard.vue', () => {
     pushMock.mockClear()
   })
 
-  it('renders the dashboard shell', () => {
-    const wrapper = mountComponent()
-    expect(wrapper.exists()).toBe(true)
-    wrapper.unmount()
-  })
-
   it('calls dashboard APIs on mount', async () => {
     const wrapper = mountComponent()
     await flushPromises()

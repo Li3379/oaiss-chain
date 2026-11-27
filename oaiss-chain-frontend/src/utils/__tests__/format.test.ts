@@ -1,10 +1,43 @@
 import { describe, it, expect } from 'vitest'
 import {
   formatAttachmentSize,
+  formatChainTime,
   formatDateTime,
   formatNumber,
   formatNumberWithUnit,
 } from '../format'
+
+describe('formatChainTime 链上 UTC 时间按本地时区展示', () => {
+  it('不再把 UTC 当成本地时间原样截断（8 小时错位的那个 bug）', () => {
+    const utc = '2026-11-27T09:47:49Z'
+    // 期望值由运行环境的本地时区推出，避免测试机时区不同就红
+    const local = new Date(utc)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const expected =
+      `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} ` +
+      `${pad(local.getHours())}:${pad(local.getMinutes())}:${pad(local.getSeconds())}`
+    expect(formatChainTime(utc)).toBe(expected)
+  })
+
+  it('带偏移量的时间同样按本地时区展示', () => {
+    const local = new Date('2026-11-27T17:47:49+08:00')
+    const pad = (n: number) => String(n).padStart(2, '0')
+    expect(formatChainTime('2026-11-27T17:47:49+08:00')).toBe(
+      `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} ` +
+        `${pad(local.getHours())}:${pad(local.getMinutes())}:${pad(local.getSeconds())}`,
+    )
+  })
+
+  it('无时区标记的链上时间按 UTC 解释', () => {
+    expect(formatChainTime('2026-11-27T09:47:49')).toBe(formatChainTime('2026-11-27T09:47:49Z'))
+  })
+
+  it('空值返回空串，不可解析时退回截断而不是空白', () => {
+    expect(formatChainTime(null)).toBe('')
+    expect(formatChainTime(undefined)).toBe('')
+    expect(formatChainTime('not-a-date')).toBe('not-a-date')
+  })
+})
 
 describe('formatNumber 数字千分位规范化', () => {
   it('千位以上加分隔符，避免长数字难读', () => {

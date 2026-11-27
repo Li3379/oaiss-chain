@@ -86,4 +86,51 @@ describe('P2P 交易对手选择器（Batch 4）', () => {
 
     expect(mockedRanking).not.toHaveBeenCalled()
   })
+
+  it('AC-Phase5-04a：输入 1~17 位字符时不发起请求且下拉选项为空', async () => {
+    const wrapper = mount(TradingP2P, {
+      global: { stubs: { 'el-table': true, 'el-table-column': true, 'el-pagination': true } },
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    await vm.buyerSearch('91110108MA01')
+    await flushPromises()
+
+    expect(mockedSearch).not.toHaveBeenCalled()
+    expect(vm.buyerOptions).toEqual([])
+  })
+
+  it('AC-Phase5-04b：键入完整 18 位有效代码时发起精确匹配并以脱敏企业名展示', async () => {
+    mockedSearch.mockResolvedValueOnce({
+      items: [
+        {
+          userId: 10,
+          enterpriseName: '北京未来碳中和科技发展集团',
+          creditCode: '91110108MA01ABCD12',
+        },
+      ],
+      total: 1,
+    } as any)
+
+    const wrapper = mount(TradingP2P, {
+      global: { stubs: { 'el-table': true, 'el-table-column': true, 'el-pagination': true } },
+    })
+    await flushPromises()
+
+    const vm = wrapper.vm as any
+    await vm.buyerSearch('91110108MA01ABCD12')
+    await flushPromises()
+
+    expect(mockedSearch).toHaveBeenCalledWith('91110108MA01ABCD12', 1, 20)
+    expect(vm.buyerOptions).toHaveLength(1)
+    expect(vm.buyerOptions[0].userId).toBe(10)
+    expect(vm.buyerOptions[0].label).toBe('北京***集团（ABCD12）')
+  })
+
+  it('AC-Phase5-04c：输入框配置 maxlength=18 与占位提示', () => {
+    const src = sfcSource()
+    expect(src).toContain('maxlength="18"')
+    expect(src).toContain("t('tradingP2P.buyerSelectPlaceholder')")
+  })
 })

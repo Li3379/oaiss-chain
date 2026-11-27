@@ -64,13 +64,10 @@ export interface PolicyQaResponse {
  * 导致 X-ML-Service-Secret 缺失 → ML 侧 401（历史缺陷）。
  */
 export function askPolicyQa(question: string, contextTopic?: string): Promise<PolicyQaResponse> {
-  // 超时必须长于后端：CopilotController 对 ML 调用 block(Duration.ofSeconds(30))，
-  // 而全局 REQUEST_TIMEOUT_MS 只有 15000。接真实 LLM（qwen-plus）后单次生成实测
-  // 16~18s，前端会先超时并显示「AI 服务暂不可用」——而后端日志显示请求其实成功返回。
-  // 这里放宽到 45s：仍小于后端 30s + 网络余量，但足以覆盖模型生成耗时。
+  // 接真实外部计费 LLM（如 deepseek-v3 / qwen-plus）深度推理与生成放宽到 60s
   return request.post(
     '/copilot/policy-qa',
     { question, context_topic: contextTopic },
-    { timeout: 45000 },
+    { timeout: 60000 },
   )
 }

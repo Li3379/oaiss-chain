@@ -116,6 +116,31 @@ public class OutboxService {
             return true;
 
         } catch (Exception e) {
+            // ===== 幂等识别：目标已上链就不要把它改回失败 =====
+            //
+            // 场景（实测 trade 6）：@Async 首次投递与 @Scheduled 补偿扫描**同时**处理
+            // 同一条 message。先到者提交成功并把哈希写进 transaction，但还没来得及把
+            // message 置 SENT；后到者撞链码 `trade %s already exists`，进入本 catch 分支，
+            // 把「另一个线程已经成功」的结果覆盖成 FAILED，重试 5 次后进 DEAD。
+            //
+            // 后果：链上存证是对的、transaction.blockchain_tx_hash 也是对的，
+            // 但 outbox 台账显示失败，运维会去「补救」一笔已经成功的交易，
+            // 而补救只会再次撞 already exists —— 永不解开的死结。
+            //
+            // **为什么不能靠异常文本判断**：Fabric Gateway 抛出的 EndorseException 只带
+            // `ABORTED: failed to endorse transaction, see attached details for more info`，
+            // 真正的 `already exists` 只出现在 peer 侧日志里，后端拿不到。
+            // 所以改为查**业务侧事实**：目标记录的哈希是否已落库。
+            // 已落库 = 这笔上链确实成功过，本消息的目的已达成。
+            if (isTargetAlreadyOnChain(message)) {
+                log.warn("[OUTBOX] Message {} target already has a chain hash (concurrent replay); "
+                        + "marking SENT instead of retry: {}", message.getId(), e.getMessage());
+                message.setStatus(STATUS_SENT);
+                message.setErrorMessage(null);
+                outboxMessageRepository.save(message);
+                return true;
+            }
+
             int retries = message.getRetryCount() + 1;
             message.setRetryCount(retries);
             message.setErrorMessage(e.getMessage());
@@ -160,6 +185,37 @@ public class OutboxService {
                 log.error("[OUTBOX-SCHEDULER] Error processing message id={}: {}", msg.getId(), e.getMessage());
             }
         }
+    }
+
+    /**
+     * 判断本消息的目标记录是否**已经拿到链上哈希**（即此前确实上链成功过）。
+     *
+     * <p>为什么用业务事实而不是异常文本：Fabric Gateway 的 {@code EndorseException}
+     * 只透出 {@code ABORTED: failed to endorse transaction, see attached details for more info}，
+     * 链码真正说的 `trade %s already exists` 只留在 peer 容器日志里，后端进程拿不到。
+     * 依赖异常措辞做幂等判断，等于依赖一个永远不会出现的字符串。</p>
+     *
+     * <p>「哈希已落库」是可信判据：只有成功提交并解析出 txHash 的分支才会写它
+     * （见 {@code processMessage} 的成功路径）。</p>
+     *
+     * @return true 表示目标已上链，本消息应视为达成目的
+     */
+    private boolean isTargetAlreadyOnChain(OutboxMessage message) {
+        try {
+            if (AGGREGATE_TRADE.equalsIgnoreCase(message.getAggregateType())) {
+                return transactionRepository.findById(message.getAggregateId())
+                        .map(t -> t.getBlockchainTxHash() != null && !t.getBlockchainTxHash().isBlank())
+                        .orElse(false);
+            }
+            if (AGGREGATE_REPORT.equalsIgnoreCase(message.getAggregateType())) {
+                return carbonReportRepository.findById(message.getAggregateId())
+                        .map(r -> r.getBlockchainTxHash() != null && !r.getBlockchainTxHash().isBlank())
+                        .orElse(false);
+            }
+        } catch (Exception ignored) {
+            // 查询本身失败时不做幂等判定：交给正常重试逻辑，不让一次读抖动改变结论
+        }
+        return false;
     }
 
     /**

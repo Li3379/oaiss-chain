@@ -135,7 +135,7 @@ services:
       # Copilot LLM 为可选能力：留空即走内置规则引擎（见 app/config.py）
       - LLM_API_BASE=${LLM_API_BASE:-https://api.deepseek.com/v1}
       - LLM_API_KEY=${LLM_API_KEY:-}
-      - LLM_MODEL=${LLM_MODEL:-deepseek-chat}
+      - LLM_MODEL=${LLM_MODEL:-deepseek-flash}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:7b}
     volumes:

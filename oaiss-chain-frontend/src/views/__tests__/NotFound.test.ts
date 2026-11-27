@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 
+const mockPush = vi.fn()
+const mockBack = vi.fn()
+
 vi.mock('vue-router', () => ({
-  useRouter: vi.fn(() => ({ push: vi.fn(), back: vi.fn() })),
+  useRouter: vi.fn(() => ({ push: mockPush, back: mockBack })),
 }))
 
 import NotFound from '../NotFound.vue'
@@ -27,18 +30,19 @@ describe('NotFound.vue', () => {
     vi.clearAllMocks()
   })
 
-  it('组件正确渲染', () => {
-    const wrapper = mountNotFound()
-    expect(wrapper.find('.not-found').exists()).toBe(true)
-    expect(wrapper.find('.content').exists()).toBe(true)
-    expect(wrapper.find('.actions').exists()).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('显示404提示信息', () => {
+  it('显示404状态并响应返回首页与返回上一页交互', async () => {
     const wrapper = mountNotFound()
     expect(wrapper.find('.code').text()).toBe('404')
-    expect(wrapper.find('.desc').text()).toBe('抱歉，您访问的页面不存在')
+
+    const buttons = wrapper.findAll('button')
+    expect(buttons).toHaveLength(2)
+
+    await buttons[0].trigger('click')
+    expect(mockPush).toHaveBeenCalledWith('/official-home')
+
+    await buttons[1].trigger('click')
+    expect(mockBack).toHaveBeenCalled()
+
     wrapper.unmount()
   })
 })

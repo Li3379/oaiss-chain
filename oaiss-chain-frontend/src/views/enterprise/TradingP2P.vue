@@ -23,7 +23,7 @@
 import { computed, reactive, ref, onMounted } from "vue"
 import { useI18n } from "vue-i18n"
 import { ElMessage, ElMessageBox } from "element-plus"
-import { CircleCheck, Clock, Histogram, PriceTag } from "@element-plus/icons-vue"
+import { CircleCheck, Clock, Coin, Histogram } from "@element-plus/icons-vue"
 import { getMyTrades, createP2PTrade, cancelTrade, confirmTrade } from "../../api/trade"
 import { useCertificateStatus } from '../../composables/useCertificateStatus'
 import { searchEnterprises, type EnterpriseSearchItem } from "../../api/enterprise"
@@ -148,6 +148,22 @@ const resetDialogForm = () => {
   dialogForm.remark = ""
 }
 
+/** 18位统一社会信用代码校验正则：GB 32100-2015（0-9与排除I, O, Z, S, V的英文字符） */
+const USCC_PATTERN = /^[0-9A-HJ-NP-RT-UW-Y]{18}$/i
+
+/** 企业名称脱敏展示：首尾保留部分字符，中间以星号掩盖 */
+function maskEnterpriseName(name: string): string {
+  if (!name) return ''
+  const trimmed = name.trim()
+  if (trimmed.length <= 2) {
+    return trimmed.length === 1 ? '*' : `${trimmed[0]}*`
+  }
+  if (trimmed.length <= 4) {
+    return `${trimmed[0]}**${trimmed.slice(-1)}`
+  }
+  return `${trimmed.slice(0, 2)}***${trimmed.slice(-2)}`
+}
+
 /** 交易对手下拉：信誉排名提供企业名单，逐个取详情映射出 userId（后端 P2P 以用户 ID 定位买方） */
 const buyerOptions = ref<Array<{ userId: number; label: string }>>([])
 const buyerOptionsLoading = ref(false)
@@ -157,17 +173,14 @@ let buyerSearchSeq = 0
 /**
  * 交易对手远程搜索。
  *
- * 替代原先「取信誉榜前 50 名 -> 逐个查企业详情」的 N+1 实现：
- * 那个实现在企业超过 50 家时静默截断，且把内部 userId 拼进了用户可见文案。
- *
- * 三条约束：
- *  - 不足 2 个字符不发请求（避免每敲一个键就打一次后端）
- *  - 下拉只展示「企业名（信用码后 6 位）」，不展示 userId
+ * 防商业刺探与精确匹配：
+ *  - 强制 18 位统一社会信用代码校验，未输满 18 位不发请求并清空下拉
+ *  - 下拉只展示「脱敏企业名（信用码后 6 位）」，不展示 userId
  *  - 内部仍以 userId 提交（后端 P2P 契约如此），只是不渲染给用户
  */
 async function buyerSearch(keyword: string): Promise<void> {
   const kw = (keyword || '').trim()
-  if (kw.length < 2) {
+  if (kw.length < 2 || kw.length !== 18 || !USCC_PATTERN.test(kw)) {
     buyerOptions.value = []
     return
   }
@@ -179,7 +192,7 @@ async function buyerSearch(keyword: string): Promise<void> {
     const items = result?.items ?? []
     buyerOptions.value = items.map((item: EnterpriseSearchItem) => ({
       userId: item.userId,
-      label: `${item.enterpriseName}（${(item.creditCode || '').slice(-6)}）`,
+      label: `${maskEnterpriseName(item.enterpriseName)}（${(item.creditCode || '').slice(-6)}）`,
     }))
   } catch {
     if (seq === buyerSearchSeq) buyerOptions.value = []
@@ -203,7 +216,7 @@ const openAddDialog = () => {
 const admissionBlockMessage = computed(() => {
   if (blockReason.value === 'expired') return t('admissionBanner.bodyExpired', { date: '-' })
   if (blockReason.value === 'revoked') return t('admissionBanner.bodyRevoked')
-  return t('admissionBanner.bodyNone')
+  return t('tradingP2P.confirmAdmissionBlocked') || t('admissionBanner.bodyNone')
 })
 
 const onCancel = () => {
@@ -261,6 +274,11 @@ const onCancelTrade = async (row: TradeResponse) => {
 }
 
 const onConfirmTrade = async (row: TradeResponse) => {
+  if (!admitted.value) {
+    ElMessage.warning(admissionBlockMessage.value)
+    return
+  }
+
   if (row.status !== 0) {
     ElMessage.warning(t("tradingP2P.canOnlyConfirmPending"))
     return
@@ -301,7 +319,9 @@ const p2pStats = computed(() => {
   const pending = rows.filter((r) => r.status === 0).length
   const completed = rows.filter((r) => r.status === 2).length
   const volume = rows.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0)
-  const bestPrice = rows.reduce((max, r) => Math.max(max, Number(r.unitPrice) || 0), 0)
+  // 2026-11-03 起 P2P 无单价维度（1 枚碳币换 1 吨，后端按 1 结算），
+  // 原「本页最高单价」恒为 1，对用户没有信息量；改为平均单笔数量。
+  const avgSize = rows.length > 0 ? volume / rows.length : 0
 
   return [
     {
@@ -329,14 +349,20 @@ const p2pStats = computed(() => {
       icon: Histogram,
     },
     {
-      label: t('tradingP2P.statBestPrice'),
-      value: Number(bestPrice.toFixed(2)),
-      unit: t('tradingP2P.unitPricePerTon'),
-      delta: t('tradingP2P.statBestPriceHint'),
+      label: t('tradingP2P.statAvgSize'),
+      value: Number(avgSize.toFixed(2)),
+      unit: t('common.unit_ton'),
+      delta: t('tradingP2P.statAvgSizeHint'),
       tone: 'neu' as const,
-      icon: PriceTag,
+      icon: Coin,
     },
   ]
+})
+
+defineExpose({
+  buyerSearch,
+  buyerOptions,
+  maskEnterpriseName,
 })
 </script>
 
@@ -412,10 +438,14 @@ const p2pStats = computed(() => {
         <el-table-column prop="createdAt" :label="t('tradingP2P.colCreateTime')" min-width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column :label="t('tradingP2P.colOperation')" width="120" fixed="right">
+        <el-table-column :label="t('tradingP2P.colOperation')" width="140" fixed="right">
           <template #default="{ row }">
             <div v-if="row.status === 0" class="action-buttons">
-              <el-button link type="primary" @click="onConfirmTrade(row)">{{ t('common.confirm') }}</el-button>
+              <el-tooltip :disabled="admitted" :content="admissionBlockMessage" placement="top">
+                <span>
+                  <el-button link type="primary" :disabled="!admitted" @click="onConfirmTrade(row)">{{ t('common.confirm') }}</el-button>
+                </span>
+              </el-tooltip>
               <el-button link type="danger" @click="onCancelTrade(row)">{{ t('ordersManage.btnCancel') }}</el-button>
             </div>
             <span v-else class="action-placeholder">-</span>
@@ -448,6 +478,7 @@ const p2pStats = computed(() => {
             :remote-method="buyerSearch"
             :loading="buyerOptionsLoading"
             :placeholder="t('tradingP2P.buyerSelectPlaceholder')"
+            maxlength="18"
             style="width: 100%"
           >
             <el-option

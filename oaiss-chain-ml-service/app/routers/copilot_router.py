@@ -56,3 +56,15 @@ def procurement_advice(
 ) -> ProcurementAdviceResponse:
     """Calculate shortfall and output optimized trading strategy."""
     return _copilot_service.get_procurement_advice(request)
+
+
+@router.get(
+    "/status",
+    summary="Get LLM and Copilot service status",
+)
+def get_status(
+    _auth: None = Depends(require_ml_service_secret),
+) -> dict[str, object]:
+    """Inspect whether external billing LLM or rule engine is active."""
+    return _copilot_service.get_model_status()
+

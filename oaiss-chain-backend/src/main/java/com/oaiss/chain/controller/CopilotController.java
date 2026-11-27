@@ -55,6 +55,8 @@ public class CopilotController {
 
     private final WebClient mlWebClient;
     private final CopilotContextService copilotContextService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.oaiss.chain.config.MlServiceConfig mlServiceConfig;
 
     /**
      * 【业务功能】：双碳政策法规与国标核算依据 AI 智能问答
@@ -191,17 +193,47 @@ public class CopilotController {
     }
 
     /**
+     * 【业务功能】：查询 AI Copilot 大模型与规则引擎运行状态
+     * 【对应前端页面】：系统配置与智囊浮窗模型状态展示
+     * 【后端对应端点】：GET /copilot/status
+     */
+    @GetMapping("/status")
+    @PreAuthorize("hasAnyRole('ENTERPRISE', 'REVIEWER', 'THIRD_PARTY', 'ADMIN')")
+    @Operation(summary = "模型就绪状态", description = "查询当前启用的模型类型（外部计费大模型/本地大模型/规则引擎）")
+    @SuppressWarnings("unchecked")
+    public ApiResponse<Map<String, Object>> status() {
+        try {
+            Map<String, Object> result = mlWebClient.get()
+                    .uri("/copilot/status")
+                    .retrieve()
+                    .bodyToMono(Map.class)
+                    .block(Duration.ofSeconds(5));
+            return ApiResponse.success(result != null ? result : Map.of("primary_backend", "rule_engine"));
+        } catch (Exception e) {
+            log.warn("Failed to retrieve copilot status from ML service: {}", e.getMessage());
+            Map<String, Object> fallback = new java.util.HashMap<>();
+            fallback.put("llm_configured", false);
+            fallback.put("primary_backend", "rule_engine");
+            fallback.put("error", "ML service status call unreachable: " + e.getMessage());
+            return ApiResponse.success(fallback);
+        }
+    }
+
+    /**
      * 统一转发：mlWebClient 已由 MlServiceConfig 注入 X-ML-Service-Secret 默认头。
      */
     @SuppressWarnings("unchecked")
     private Map<String, Object> forward(String uri, Map<String, Object> payload, String endpoint) {
         try {
+            Duration timeout = (mlServiceConfig != null && mlServiceConfig.getReadTimeout() != null)
+                    ? mlServiceConfig.getReadTimeout()
+                    : Duration.ofSeconds(60);
             Map<String, Object> result = mlWebClient.post()
                     .uri(uri)
                     .bodyValue(payload)
                     .retrieve()
                     .bodyToMono(Map.class)
-                    .block(Duration.ofSeconds(30));
+                    .block(timeout);
             if (result == null) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "AI 智囊服务返回空响应");
             }

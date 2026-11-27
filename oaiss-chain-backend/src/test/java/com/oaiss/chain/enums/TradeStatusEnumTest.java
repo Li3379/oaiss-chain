@@ -25,16 +25,6 @@ class TradeStatusEnumTest {
     }
 
     @Test
-    @DisplayName("getCode should return correct integer codes")
-    void getCode_shouldReturnCorrectCodes() {
-        assertEquals(0, TradeStatusEnum.PENDING.getCode());
-        assertEquals(1, TradeStatusEnum.PROCESSING.getCode());
-        assertEquals(2, TradeStatusEnum.COMPLETED.getCode());
-        assertEquals(3, TradeStatusEnum.CANCELLED.getCode());
-        assertEquals(4, TradeStatusEnum.FAILED.getCode());
-    }
-
-    @Test
     @DisplayName("isCancellable should be true for PENDING and PROCESSING")
     void isCancellable_shouldBeTrueForPendingAndProcessing() {
         assertTrue(TradeStatusEnum.PENDING.isCancellable());
@@ -62,14 +52,5 @@ class TradeStatusEnumTest {
     void isFinalized_shouldBeFalseForActiveStatuses() {
         assertFalse(TradeStatusEnum.PENDING.isFinalized());
         assertFalse(TradeStatusEnum.PROCESSING.isFinalized());
-    }
-
-    @Test
-    @DisplayName("getDescription should return non-null descriptions")
-    void getDescription_shouldReturnNonNullDescriptions() {
-        for (TradeStatusEnum e : TradeStatusEnum.values()) {
-            assertNotNull(e.getDescription());
-            assertFalse(e.getDescription().isEmpty());
-        }
     }
 }

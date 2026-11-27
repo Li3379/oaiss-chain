@@ -7,8 +7,7 @@ export const ROLE = {
 export type RoleType = (typeof ROLE)[keyof typeof ROLE]
 
 export const ROLE_LABEL: Record<RoleType, string> = {
-  [ROLE.ENTERPRISE]: 'menu.enterprise',
-  [ROLE.REVIEWER]: 'menu.reviewer',
+  [ROLE.ENTERPRISE]: 'menu.enterprise',  [ROLE.REVIEWER]: 'menu.reviewer',
   [ROLE.THIRD_PARTY]: 'menu.thirdParty',
   [ROLE.ADMIN]: 'menu.admin',
 }
@@ -29,6 +28,28 @@ export const ROLE_HOME: Record<RoleType, string> = {
   [ROLE.REVIEWER]: '/auditor/audit/list',
   [ROLE.THIRD_PARTY]: '/third-party/monitor',
   [ROLE.ADMIN]: '/admin/system/users',
+}
+
+/**
+ * 顶栏系统名（i18n key），按角色区分。
+ *
+ * 为什么不能全角色共用一个名字：企业是被监管方，顶栏写「碳资产监管后台」
+ * 属于角色错位——企业登录后看到自己在「监管后台」里，信息架构就是错的。
+ * 这里给每个角色一个与其身份相符的名字，与 `ROLE_LABEL` 一一对应。
+ */
+export const SYSTEM_TITLE: Record<RoleType, string> = {
+  [ROLE.ENTERPRISE]: 'layout.titleEnterprise',
+  [ROLE.REVIEWER]: 'layout.titleReviewer',
+  [ROLE.THIRD_PARTY]: 'layout.titleThirdParty',
+  [ROLE.ADMIN]: 'layout.title',
+}
+
+/** 顶栏副标题（i18n key），与 `SYSTEM_TITLE` 同源按角色取用。 */
+export const SYSTEM_DESC: Record<RoleType, string> = {
+  [ROLE.ENTERPRISE]: 'layout.systemDescEnterprise',
+  [ROLE.REVIEWER]: 'layout.systemDescReviewer',
+  [ROLE.THIRD_PARTY]: 'layout.systemDescThirdParty',
+  [ROLE.ADMIN]: 'layout.systemDesc',
 }
 
 export interface MenuItem {

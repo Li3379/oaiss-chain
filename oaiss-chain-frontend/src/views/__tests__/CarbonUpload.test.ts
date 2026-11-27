@@ -223,12 +223,6 @@ describe('CarbonUpload.vue（列表与送审编排）', () => {
     mockRoute.query = {}
   })
 
-  it('组件正确渲染', () => {
-    const wrapper = mountComponent()
-    expect(wrapper.exists()).toBe(true)
-    wrapper.unmount()
-  })
-
   it('页面加载时获取碳核算报告列表', async () => {
     const wrapper = mountComponent()
     await flushPromises()

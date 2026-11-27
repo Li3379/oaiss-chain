@@ -71,12 +71,18 @@ class RegulatoryFindingServiceTest {
         // 周期去重查询：默认无历史线索，避免 NPE
         when(findingRepository.findByEnterpriseIdAndRuleCodeAndDeletedFalseOrderByCreatedAtDesc(
                 anyLong(), anyString())).thenReturn(List.of());
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class)))
+                .thenReturn(0L);
+        when(tradeAuditRepository.countWashTradingSince(anyLong(), any(LocalDateTime.class)))
+                .thenReturn(0L);
+        when(creditEventRepository.findByEnterpriseIdAndTriggeredAtAfterAndDeletedFalse(anyLong(), any(LocalDateTime.class)))
+                .thenReturn(List.of());
     }
 
     @Test
     @DisplayName("连续驳回达到阈值：产出 REPEATED_REJECTION 线索，并带触发依据")
     void repeatedRejection_producesFinding() {
-        when(tradeAuditRepository.countRejectedSince(anyInt(), any(LocalDateTime.class)))
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class)))
                 .thenReturn(5L);
 
         List<RegulatoryFinding> findings = service.scanEnterprise(10L);
@@ -93,7 +99,7 @@ class RegulatoryFindingServiceTest {
     @Test
     @DisplayName("驳回次数未达阈值：不产出线索（避免噪声淹没真问题）")
     void belowThreshold_producesNoFinding() {
-        when(tradeAuditRepository.countRejectedSince(anyInt(), any(LocalDateTime.class)))
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class)))
                 .thenReturn(1L);
 
         List<RegulatoryFinding> findings = service.scanEnterprise(10L);
@@ -106,7 +112,7 @@ class RegulatoryFindingServiceTest {
     @Test
     @DisplayName("同规则已有未处置线索时幂等：不重复产出")
     void existingUnresolvedFinding_isIdempotent() {
-        when(tradeAuditRepository.countRejectedSince(anyInt(), any(LocalDateTime.class)))
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class)))
                 .thenReturn(5L);
         when(findingRepository.existsByEnterpriseIdAndRuleCodeAndResolvedFalse(
                 10L, RegulatoryFinding.RULE_REPEATED_REJECTION)).thenReturn(true);
@@ -131,7 +137,7 @@ class RegulatoryFindingServiceTest {
                 .build();
         when(carbonReportRepository.findByEnterpriseIdAndDeletedFalse(10L))
                 .thenReturn(List.of(report));
-        when(tradeAuditRepository.countRejectedSince(anyInt(), any(LocalDateTime.class))).thenReturn(0L);
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class))).thenReturn(0L);
 
         List<RegulatoryFinding> findings = service.scanEnterprise(10L);
 
@@ -154,7 +160,7 @@ class RegulatoryFindingServiceTest {
                 .build();
         when(carbonReportRepository.findByEnterpriseIdAndDeletedFalse(10L))
                 .thenReturn(List.of(report));
-        when(tradeAuditRepository.countRejectedSince(anyInt(), any(LocalDateTime.class))).thenReturn(0L);
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class))).thenReturn(0L);
 
         List<RegulatoryFinding> findings = service.scanEnterprise(10L);
 
@@ -166,6 +172,7 @@ class RegulatoryFindingServiceTest {
     @DisplayName("企业不存在：抛业务异常，不产出任何线索")
     void missingEnterprise_throws() {
         when(enterpriseRepository.findById(999L)).thenReturn(Optional.empty());
+        when(enterpriseRepository.findByIdForUpdate(999L)).thenReturn(Optional.empty());
 
         assertThrows(com.oaiss.chain.exception.BusinessException.class,
                 () -> service.scanEnterprise(999L));
@@ -176,7 +183,7 @@ class RegulatoryFindingServiceTest {
     @Test
     @DisplayName("线索初始状态为未处置，创建时间非空")
     void finding_isUnresolvedInitially() {
-        when(tradeAuditRepository.countRejectedSince(anyInt(), any(LocalDateTime.class)))
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class)))
                 .thenReturn(5L);
 
         RegulatoryFinding f = service.scanEnterprise(10L).get(0);
@@ -190,7 +197,7 @@ class RegulatoryFindingServiceTest {
     @DisplayName("批量扫描返回按企业分组的线索，单个企业失败不影响其他企业")
     void scanAll_isolatesFailures() {
         when(enterpriseRepository.findAll()).thenReturn(List.of(enterprise));
-        when(tradeAuditRepository.countRejectedSince(anyInt(), any(LocalDateTime.class)))
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class)))
                 .thenReturn(5L);
 
         Map<Long, List<RegulatoryFinding>> result = service.scanAll();
@@ -480,7 +487,7 @@ class RegulatoryFindingServiceTest {
 
         when(carbonReportRepository.findByEnterpriseIdAndDeletedFalse(10L))
                 .thenReturn(List.of(shortfall, surplus));
-        when(tradeAuditRepository.countRejectedSince(anyInt(), any(LocalDateTime.class))).thenReturn(0L);
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class))).thenReturn(0L);
 
         List<RegulatoryFinding> findings = service.scanEnterprise(10L);
 
@@ -538,5 +545,161 @@ class RegulatoryFindingServiceTest {
         assertNotEquals(0, ((java.math.BigDecimal) row.get("remainingShortfall"))
                         .compareTo(new java.math.BigDecimal("15700.00")),
                 "外购电排放不得进入未履约清单的缺口，实际: " + row.get("remainingShortfall"));
+    }
+
+    // ==================== 探针规则与线索捕获校验 ====================
+
+    @Test
+    @DisplayName("连续驳回 7 天观察窗口：3 次驳回产出 RULE_REPEATED_REJECTION (HIGH)")
+    void repeatedRejection_Probe7DaysWindow() {
+        when(tradeAuditRepository.countRejectedSince(eq(10L), anyInt(), any(LocalDateTime.class)))
+                .thenReturn(3L);
+
+        List<RegulatoryFinding> findings = service.scanEnterprise(10L);
+
+        assertFalse(findings.isEmpty());
+        RegulatoryFinding f = findings.stream()
+                .filter(x -> RegulatoryFinding.RULE_REPEATED_REJECTION.equals(x.getRuleCode()))
+                .findFirst().orElse(null);
+        assertNotNull(f);
+        assertEquals(RegulatoryFinding.SEVERITY_HIGH, f.getSeverity());
+        assertEquals("近 7 日成交被驳回 3 次（阈值 3 次）", f.getEvidence());
+    }
+
+    @Test
+    @DisplayName("连续驳回跨企业隔离：仅统计目标企业的驳回次数，其他企业驳回不产生污染")
+    void repeatedRejection_IsolatedByEnterprise() {
+        // 企业 10L 仅驳回 1 次（未达阈值 3），企业 20L 驳回 5 次
+        when(tradeAuditRepository.countRejectedSince(eq(10L), anyInt(), any(LocalDateTime.class)))
+                .thenReturn(1L);
+        when(tradeAuditRepository.countRejectedSince(eq(20L), anyInt(), any(LocalDateTime.class)))
+                .thenReturn(5L);
+
+        List<RegulatoryFinding> findings = service.scanEnterprise(10L);
+
+        assertTrue(findings.stream()
+                .noneMatch(x -> RegulatoryFinding.RULE_REPEATED_REJECTION.equals(x.getRuleCode())),
+                "企业 10L 驳回 1 次不应触发线索，不受企业 20L 驳回影响");
+        verify(tradeAuditRepository).countRejectedSince(eq(10L), anyInt(), any(LocalDateTime.class));
+    }
+
+    @Test
+    @DisplayName("超排缺口与碳信用抵扣联动：配额 3000，实排 4000，已抵扣 1000（净缺口 0）时不产出超排线索")
+    void scanEnterprise_ShortfallWithOffset_AccurateNetGap() {
+        var report = com.oaiss.chain.entity.CarbonReport.builder()
+                .enterpriseId(10L).reportNo("R-OFFSET").title("抵扣测试").reportType(1).emissionData("{}")
+                .quotaAllocatedAmount(new java.math.BigDecimal("3000.00"))
+                .scope1Emission(new java.math.BigDecimal("4000.00"))
+                .shortfallOffset(new java.math.BigDecimal("1000.00"))
+                .build();
+        when(carbonReportRepository.findByEnterpriseIdAndDeletedFalse(10L))
+                .thenReturn(List.of(report));
+
+        List<RegulatoryFinding> findings = service.scanEnterprise(10L);
+
+        assertTrue(findings.stream()
+                .noneMatch(f -> RegulatoryFinding.RULE_QUOTA_SHORTFALL.equals(f.getRuleCode())),
+                "实排 4000 − 配额 3000 − 抵扣 1000 = 0，已无净缺口，不应产出超排线索");
+    }
+
+    @Test
+    @DisplayName("信誉骤降探针：企业近期触发严重违规扣 30 分时产出 RULE_CREDIT_PLUNGE (HIGH)")
+    void creditPlunge_GeneratesHighFinding() {
+        com.oaiss.chain.entity.CreditEvent event = com.oaiss.chain.entity.CreditEvent.builder()
+                .enterpriseId(10L)
+                .eventType(com.oaiss.chain.enums.CreditEventTypeEnum.MAJOR_VIOLATION.getCode())
+                .pointsChanged(-30)
+                .scoreBefore(100)
+                .scoreAfter(70)
+                .eventDescription("重大违规扣分")
+                .triggeredAt(LocalDateTime.now().minusDays(1))
+                .build();
+        when(creditEventRepository.findByEnterpriseIdAndTriggeredAtAfterAndDeletedFalse(
+                eq(10L), any(LocalDateTime.class))).thenReturn(List.of(event));
+
+        List<RegulatoryFinding> findings = service.scanEnterprise(10L);
+
+        RegulatoryFinding f = findings.stream()
+                .filter(x -> RegulatoryFinding.RULE_CREDIT_PLUNGE.equals(x.getRuleCode()))
+                .findFirst().orElse(null);
+        assertNotNull(f, "严重违规扣 30 分应产出信誉骤降线索");
+        assertEquals(RegulatoryFinding.SEVERITY_HIGH, f.getSeverity());
+        assertTrue(f.getEvidence().contains("30"), "依据中应体现累计扣分: " + f.getEvidence());
+    }
+
+    @Test
+    @DisplayName("洗售自成交阻断拦截探针：近期有洗售拦截记录产出 RULE_WASH_TRADING_BLOCKED (HIGH)")
+    void washTradingBlocked_GeneratesHighFinding() {
+        when(tradeAuditRepository.countWashTradingSince(eq(10L), any(LocalDateTime.class)))
+                .thenReturn(2L);
+
+        List<RegulatoryFinding> findings = service.scanEnterprise(10L);
+
+        RegulatoryFinding f = findings.stream()
+                .filter(x -> RegulatoryFinding.RULE_WASH_TRADING_BLOCKED.equals(x.getRuleCode()))
+                .findFirst().orElse(null);
+        assertNotNull(f, "洗售拦截应产出 WASH_TRADING_BLOCKED 线索");
+        assertEquals(RegulatoryFinding.SEVERITY_HIGH, f.getSeverity());
+        assertTrue(f.getEvidence().contains("2"), "依据中应体现拦截次数: " + f.getEvidence());
+    }
+
+    // ==================== 线索处置闭环（resolve）工作流 ====================
+
+    @Test
+    @DisplayName("线索处置成功：置位 resolved=true 并记录处置人、处置时间与意见")
+    void resolve_Success_SetsResolvedTrueAndAuditDetails() {
+        RegulatoryFinding finding = RegulatoryFinding.builder()
+                .enterpriseId(10L)
+                .ruleCode(RegulatoryFinding.RULE_REPEATED_REJECTION)
+                .severity(RegulatoryFinding.SEVERITY_HIGH)
+                .resolved(false)
+                .build();
+        finding.setId(101L);
+        when(findingRepository.findById(101L)).thenReturn(Optional.of(finding));
+        when(findingRepository.save(any(RegulatoryFinding.class))).thenAnswer(i -> i.getArgument(0));
+
+        RegulatoryFinding resolved = service.resolve(101L, 88L, "核实属误操作，已进行口头警告并归档");
+
+        assertNotNull(resolved);
+        assertTrue(resolved.getResolved());
+        assertEquals(88L, resolved.getResolvedBy());
+        assertNotNull(resolved.getResolvedAt());
+        assertEquals("核实属误操作，已进行口头警告并归档", resolved.getResolveNote());
+        verify(findingRepository).save(finding);
+    }
+
+    @Test
+    @DisplayName("线索处置失败：对已处置线索再次处置抛出 PARAM_ERROR")
+    void resolve_AlreadyResolved_Throws400ParamError() {
+        RegulatoryFinding finding = RegulatoryFinding.builder()
+                .enterpriseId(10L)
+                .ruleCode(RegulatoryFinding.RULE_REPEATED_REJECTION)
+                .severity(RegulatoryFinding.SEVERITY_HIGH)
+                .resolved(true)
+                .resolvedBy(88L)
+                .resolvedAt(LocalDateTime.now().minusHours(1))
+                .resolveNote("已处理")
+                .build();
+        finding.setId(102L);
+        when(findingRepository.findById(102L)).thenReturn(Optional.of(finding));
+
+        var ex = assertThrows(com.oaiss.chain.exception.BusinessException.class,
+                () -> service.resolve(102L, 99L, "再次处理"));
+
+        assertEquals(com.oaiss.chain.constant.ErrorCode.PARAM_ERROR, ex.getCode());
+        assertEquals("该线索已处置", ex.getMessage());
+        verify(findingRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("线索处置失败：线索不存在时抛出 RESOURCE_NOT_FOUND")
+    void resolve_NotFound_Throws404() {
+        when(findingRepository.findById(9999L)).thenReturn(Optional.empty());
+
+        var ex = assertThrows(com.oaiss.chain.exception.BusinessException.class,
+                () -> service.resolve(9999L, 88L, "处理"));
+
+        assertEquals(com.oaiss.chain.constant.ErrorCode.RESOURCE_NOT_FOUND, ex.getCode());
+        verify(findingRepository, never()).save(any());
     }
 }

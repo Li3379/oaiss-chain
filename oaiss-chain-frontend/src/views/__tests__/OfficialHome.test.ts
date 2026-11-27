@@ -94,23 +94,15 @@ describe('OfficialHome.vue', () => {
     vi.clearAllMocks()
   })
 
-  it('组件正确渲染', () => {
-    const wrapper = mountOfficialHome()
-    expect(wrapper.find('.site-page').exists()).toBe(true)
-    expect(wrapper.find('.hero').exists()).toBe(true)
-    expect(wrapper.find('.top-nav').exists()).toBe(true)
-    expect(wrapper.find('.footer').exists()).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('包含路由跳转功能', () => {
+  it('点击登录入口触发路由跳转', async () => {
     const mockPush = vi.fn()
     vi.mocked(useRouter).mockReturnValue({ push: mockPush } as never)
 
     const wrapper = mountOfficialHome()
-    // Check that buttons with jumpToRoute exist (feature cards with "点击进入" buttons)
-    const buttons = wrapper.findAll('button')
-    expect(buttons.length).toBeGreaterThan(0)
+    const loginBtn = wrapper.find('.nav-btn--ghost')
+    expect(loginBtn.exists()).toBe(true)
+    await loginBtn.trigger('click')
+    expect(mockPush).toHaveBeenCalledWith('/login')
     wrapper.unmount()
   })
 

@@ -141,16 +141,6 @@ describe('VerifyList.vue', () => {
     vi.clearAllMocks()
   })
 
-  it('renders page shell and data panels', async () => {
-    const wrapper = mountVerifyList()
-    await flush()
-    // pen 壳层迁移后：PageContainer/.section-card 已由 PageHeader/StatStrip/DataPanel 取代
-    expect(wrapper.find('.verify-page').exists()).toBe(true)
-    expect(wrapper.find('.pen-stat-strip').exists()).toBe(true)
-    expect(wrapper.find('.pen-panel').exists()).toBe(true)
-    wrapper.unmount()
-  })
-
   it('loads report list and blockchain status on mount with backend paging params', async () => {
     const wrapper = mountVerifyList()
     await flush()

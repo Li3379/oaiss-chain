@@ -33,8 +33,10 @@ import {
   updateMonitoring,
   applyCertification,
   terminateProject,
+  useCredits,
 } from '../../api/carbonNeutral'
-import type { CarbonNeutralProjectResponse } from '../../types'
+import { getMyReports } from '../../api/carbon'
+import type { CarbonNeutralProjectResponse, CarbonReportResponse } from '../../types'
 import { formatDateTime, formatNumber } from '../../utils/format'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
@@ -271,13 +273,71 @@ const canApplyCertification = computed(() => currentVerificationStatus.value ===
 const canTerminate = computed(() => currentStatus.value === PROJECT_STATUS.APPROVED
   || currentStatus.value === PROJECT_STATUS.IMPLEMENTING)
 
+const availableCredits = computed(() => Number(project.value?.availableCredits) || 0)
+const canUseCredits = computed(() => availableCredits.value > 0)
+
+const offsetDialogVisible = ref(false)
+const offsetSubmitting = ref(false)
+const loadingReports = ref(false)
+const shortfallReports = ref<CarbonReportResponse[]>([])
+const offsetForm = ref({
+  amount: 0,
+  relatedReportId: undefined as number | undefined,
+})
+
+const openOffsetModal = async () => {
+  offsetForm.value = {
+    amount: Math.min(availableCredits.value, 1),
+    relatedReportId: undefined,
+  }
+  offsetDialogVisible.value = true
+  try {
+    loadingReports.value = true
+    const res = await getMyReports({ page: 1, size: 100 })
+    const list = res?.items || []
+    shortfallReports.value = list.filter(
+      (r) => r.quotaJudgement === 'SHORTFALL' || (r.quotaSurplusOrGap != null && Number(r.quotaSurplusOrGap) < 0),
+    )
+  } catch {
+    shortfallReports.value = []
+  } finally {
+    loadingReports.value = false
+  }
+}
+
+const submitOffset = async () => {
+  const amt = Number(offsetForm.value.amount)
+  if (!amt || amt <= 0) {
+    ElMessage.warning(t('carbonNeutralDetail.labelOffsetAmount'))
+    return
+  }
+  if (amt > availableCredits.value) {
+    ElMessage.warning(t('carbonNeutralDetail.statAvailableCredits'))
+    return
+  }
+  try {
+    offsetSubmitting.value = true
+    await useCredits(projectId.value, {
+      amount: amt,
+      relatedReportId: offsetForm.value.relatedReportId ? Number(offsetForm.value.relatedReportId) : undefined,
+    })
+    ElMessage.success(t('carbonNeutralDetail.offsetSuccess'))
+    offsetDialogVisible.value = false
+    await loadProject()
+  } catch {
+    ElMessage.error(t('carbonNeutralDetail.actionFailed'))
+  } finally {
+    offsetSubmitting.value = false
+  }
+}
+
 /**
  * 页头生命周期动作：按钮集合完全由当前状态推导，与原 v-if 条件一一对应；
  * 事件索引 → 处理函数也按同一份列表映射，行为与迁移前一致。
  */
 // W6 裁剪已于 Phase 7 撤销（依据见 07-CONTEXT D-02/D-12）：申请核证、追加监测数据、
 // 申请认证、终止四个动作及其后端端点全部恢复。
-type LifecycleKey = 'submit' | 'start' | 'submitVerification' | 'updateMonitoring' | 'applyCertification' | 'terminate'
+type LifecycleKey = 'submit' | 'start' | 'submitVerification' | 'updateMonitoring' | 'applyCertification' | 'terminate' | 'useCredits'
 
 const lifecycleActions = computed<Array<{ key: LifecycleKey; label: string; variant: 'primary' | 'default' }>>(() => {
   const actions: Array<{ key: LifecycleKey; label: string; variant: 'primary' | 'default' }> = []
@@ -286,6 +346,7 @@ const lifecycleActions = computed<Array<{ key: LifecycleKey; label: string; vari
   if (canSubmitVerification.value) actions.push({ key: 'submitVerification', label: t('carbonNeutralDetail.actionSubmitVerification'), variant: 'primary' })
   if (canUpdateMonitoring.value) actions.push({ key: 'updateMonitoring', label: t('carbonNeutralDetail.actionUpdateMonitoring'), variant: 'default' })
   if (canApplyCertification.value) actions.push({ key: 'applyCertification', label: t('carbonNeutralDetail.actionApplyCertification'), variant: 'primary' })
+  if (canUseCredits.value) actions.push({ key: 'useCredits', label: t('carbonNeutralDetail.actionUseCredits'), variant: 'primary' })
   if (canTerminate.value) actions.push({ key: 'terminate', label: t('carbonNeutralDetail.actionTerminate'), variant: 'default' })
   return actions
 })
@@ -296,6 +357,7 @@ const lifecycleHandlers: Record<LifecycleKey, () => Promise<void> | void> = {
   submitVerification: onSubmitVerification,
   updateMonitoring: onUpdateMonitoring,
   applyCertification: onApplyCertification,
+  useCredits: openOffsetModal,
   terminate: onTerminate,
 }
 
@@ -377,6 +439,15 @@ onMounted(() => {
           >
             <template #actions>
               <StatusTag domain="project" :status="currentStatus" :text="statusText" size="large" />
+              <el-button
+                v-if="canUseCredits"
+                type="primary"
+                size="small"
+                data-testid="offset-credits-btn"
+                @click="openOffsetModal"
+              >
+                {{ t('carbonNeutralDetail.actionUseCredits') }}
+              </el-button>
             </template>
 
             <div class="detail-body">
@@ -399,6 +470,50 @@ onMounted(() => {
     </template>
 
     <el-empty v-else-if="!loading" :description="t('carbonNeutralDetail.notFound')" />
+
+    <el-dialog
+      v-model="offsetDialogVisible"
+      :title="t('carbonNeutralDetail.dialogUseCreditsTitle')"
+      width="520px"
+      destroy-on-close
+    >
+      <el-form label-width="120px">
+        <el-form-item :label="t('carbonNeutralDetail.labelAvailableCredits')">
+          <span>{{ availableCredits }} {{ t('carbonNeutralDetail.statUnitCredit') }}</span>
+        </el-form-item>
+        <el-form-item :label="t('carbonNeutralDetail.labelSelectReport')">
+          <el-select
+            v-model="offsetForm.relatedReportId"
+            :placeholder="t('carbonNeutralDetail.labelSelectReport')"
+            :loading="loadingReports"
+            clearable
+            style="width: 100%"
+          >
+            <el-option
+              v-for="r in shortfallReports"
+              :key="r.id"
+              :label="`${r.title || r.reportNo} (${Math.abs(Number(r.quotaSurplusOrGap || 0))} tCO2e)`"
+              :value="r.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('carbonNeutralDetail.labelOffsetAmount')">
+          <el-input
+            v-model.number="offsetForm.amount"
+            type="number"
+            :min="0.01"
+            :max="availableCredits"
+            style="width: 100%"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="offsetDialogVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="offsetSubmitting" @click="submitOffset">
+          {{ t('common.confirm') }}
+        </el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>
 

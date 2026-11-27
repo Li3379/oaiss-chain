@@ -221,6 +221,22 @@ async function loadHistory(): Promise<void> {
 }
 
 function onHistorySearch(): void {
+  // 未选企业时 loadHistory 会直接返回，按钮点击就成了没有任何反馈的「死按钮」。
+  // 这里显式提示，让「查询」始终给出前端可见的准确反馈。
+  if (!Number(historyEnterpriseId.value)) {
+    ElMessage.warning(t('creditManage.historySelectHint'))
+    return
+  }
+  page.value = 1
+  void loadHistory()
+}
+
+/** 「刷新」在未选企业时刷新企业下拉列表（真实后端往返），选了企业则刷新其奖惩流水 */
+function onHistoryRefresh(): void {
+  if (!Number(historyEnterpriseId.value)) {
+    void loadEnterpriseOptions()
+    return
+  }
   page.value = 1
   void loadHistory()
 }
@@ -476,7 +492,7 @@ onMounted(() => {
               </el-select>
             </label>
             <el-button type="primary" @click="onHistorySearch">{{ t('common.search') }}</el-button>
-            <el-button @click="onHistorySearch">{{ t('common.refresh') }}</el-button>
+            <el-button @click="onHistoryRefresh">{{ t('common.refresh') }}</el-button>
           </FilterBar>
 
           <el-table v-if="historyEnterpriseId" :data="historyList" v-loading="historyLoading">

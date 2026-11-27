@@ -37,6 +37,13 @@ class CopilotService:
         self.ollama_model = settings.ollama_model
         self.timeout = settings.llm_timeout_seconds
 
+    def _normalize_chat_url(self, base_url: str) -> str:
+        """规范化 OpenAI 兼容的 chat/completions 端点 URL。"""
+        url = base_url.strip().rstrip("/")
+        if url.endswith("/chat/completions"):
+            return url
+        return f"{url}/chat/completions"
+
     def _llm_targets(self) -> list[tuple[str, str, str]]:
         """仅在显式配置后才会产生 LLM 调用目标；不做隐式本机探测。"""
         targets: list[tuple[str, str, str]] = []
@@ -47,7 +54,7 @@ class CopilotService:
         return targets
 
     def _call_llm_if_available(
-        self, system_prompt: str, user_prompt: str
+        self, system_prompt: str, user_prompt: str, max_tokens: int = 1500
     ) -> tuple[str | None, str]:
         """Call external or local LLM if configured and accessible; return (content, model_used)."""
         targets = self._llm_targets()
@@ -58,7 +65,7 @@ class CopilotService:
 
         for base_url, key, model in targets:
             try:
-                url = f"{base_url.rstrip('/')}/chat/completions"
+                url = self._normalize_chat_url(base_url)
                 headers = {
                     "Authorization": f"Bearer {key}",
                     "Content-Type": "application/json",
@@ -70,27 +77,76 @@ class CopilotService:
                         {"role": "user", "content": user_prompt},
                     ],
                     "temperature": 0.3,
-                    "max_tokens": 1000,
+                    "max_tokens": max_tokens,
                 }
+                # 若为 deepseek 或 reasoning 系列模型，配置 reasoning_effort 以控制思考耗时并加速产出
+                if "deepseek" in model.lower() or "flash" in model.lower():
+                    payload["reasoning_effort"] = "low"
+
                 with httpx.Client(timeout=self.timeout) as client:
                     resp = client.post(url, headers=headers, json=payload)
                     if resp.status_code == 200:
                         data = resp.json()
-                        content = data["choices"][0]["message"]["content"]
-                        logger.info(
-                            "Successfully received LLM response from %s with model %s",
+                        choices = data.get("choices", [])
+                        if choices:
+                            msg = choices[0].get("message", {})
+                            content = (msg.get("content") or "").strip()
+                            if content:
+                                logger.info(
+                                    "Successfully received LLM response from %s with model %s",
+                                    base_url,
+                                    model,
+                                )
+                                return content, model
+                        logger.warning(
+                            "LLM endpoint %s returned empty content (finish_reason: %s)",
                             base_url,
-                            model,
+                            choices[0].get("finish_reason") if choices else "no_choices",
                         )
-                        return content, model
+                    else:
+                        logger.warning(
+                            "LLM endpoint %s returned non-200 status code %d: %s",
+                            base_url,
+                            resp.status_code,
+                            resp.text[:300],
+                        )
             except Exception as e:
-                logger.debug(
-                    "LLM endpoint %s not available (%s), continuing fallback",
+                logger.warning(
+                    "LLM endpoint %s call failed (%s: %s), falling back",
                     base_url,
+                    type(e).__name__,
                     e,
                 )
 
         return None, self.RULE_ENGINE_NAME
+
+    def get_model_status(self) -> dict[str, object]:
+        """Return the current configuration and operational status of external LLM."""
+        targets = self._llm_targets()
+        has_llm = len(targets) > 0
+        provider = "builtin"
+        model_name = self.RULE_ENGINE_NAME
+        api_base_masked = None
+
+        if self.api_key:
+            provider = "external_billing_llm"
+            model_name = self.model_name
+            api_base_masked = self.api_base
+        elif self.ollama_base:
+            provider = "local_ollama"
+            model_name = self.ollama_model
+            api_base_masked = self.ollama_base
+
+        return {
+            "status": "ok",
+            "llm_configured": has_llm,
+            "external_llm_configured": bool(self.api_key),
+            "provider": provider,
+            "active_model": model_name,
+            "api_base": api_base_masked,
+            "timeout_seconds": self.timeout,
+            "fallback_rule_engine": self.RULE_ENGINE_NAME,
+        }
 
     def _insufficient_data_response(
         self, req: ReportAnalysisRequest
@@ -181,7 +237,9 @@ class CopilotService:
             "三、工艺降碳与技术优化建议（请列出至少3条具有工程可行性的减碳措施）"
         )
 
-        llm_text, model_used = self._call_llm_if_available(system_prompt, user_prompt)
+        llm_text, model_used = self._call_llm_if_available(
+            system_prompt, user_prompt, max_tokens=8192
+        )
 
         if not llm_text:
             summary = (
@@ -235,16 +293,20 @@ class CopilotService:
                     continue
 
                 if current_section == "summary":
+                    if line.startswith("#"):
+                        continue
                     if not summary_part:
                         summary_part = line
+                    elif len(summary_part) < 60:
+                        summary_part += " " + line
                 elif current_section == "findings":
-                    if line.startswith(("-", "*", "1.", "2.", "3.", "4.", "5.")):
-                        clean_item = line.lstrip("-*123456789. 、")
+                    if line.startswith(("-", "*", "1", "2", "3", "4", "5", "6", "7", "8", "9", "第")):
+                        clean_item = line.lstrip("-*#123456789. 、").strip().replace("**", "")
                         if clean_item:
                             findings_part.append(clean_item)
                 elif current_section == "suggestions":
-                    if line.startswith(("-", "*", "1.", "2.", "3.", "4.", "5.")):
-                        clean_item = line.lstrip("-*123456789. 、")
+                    if line.startswith(("-", "*", "1", "2", "3", "4", "5", "6", "7", "8", "9", "第")):
+                        clean_item = line.lstrip("-*#123456789. 、").strip().replace("**", "")
                         if clean_item:
                             suggestions_part.append(clean_item)
 
@@ -286,12 +348,24 @@ class CopilotService:
         system_prompt = (
             "你是一名国家碳排放核算与全国碳市场政策首席顾问，熟悉 GB/T 32150-2015 通则与发电、电网行业核算指南。"
             "请用通俗易懂但专业严谨的语言回答用户的技术问题，并注明所依据的标准条款。"
+            "【核心定义与概念】：阐述范围二外购电力时，必须明确定义其为企业消耗外购能源所导致的「间接」温室气体排放。"
+            "【国家履约口径刚性要求】：核算范围二外购电力时，生态环境部自2023年起统一采用全国电网平均排放因子（2022年度值为 0.5703 tCO₂/MWh），本系统无区域划分，严禁使用或提及「区域电网」或「区域电网平均供电排放因子」，必须统一表述为「全国电网平均排放因子」。"
         )
-        llm_text, model_used = self._call_llm_if_available(system_prompt, q)
+        llm_text, model_used = self._call_llm_if_available(
+            system_prompt, q, max_tokens=8192
+        )
 
         if llm_text:
+            # 强化合规清洗：防止外部通用 LLM 引用过时或非履约口径的区域电网概念
+            cleaned_text = (
+                llm_text.strip()
+                .replace("区域电网平均供电排放因子", "全国电网平均排放因子")
+                .replace("区域电网排放因子", "全国电网平均排放因子")
+                .replace("区域电网平均", "全国电网平均")
+                .replace("区域电网", "全国电网")
+            )
             return PolicyQAResponse(
-                answer=llm_text.strip(),
+                answer=cleaned_text,
                 relevant_standards=[
                     "GB/T 32150-2015 工业企业温室气体排放核算和报告通则",
                     "企业温室气体排放核算方法与报告指南 发电设施",
@@ -350,9 +424,125 @@ class CopilotService:
         shortfall = round(req.current_emission - req.current_quota, 2)
         price = req.current_market_price
 
+        # 确定风险级别与基础资金测算
         if shortfall > 5000:
             risk = "HIGH"
             cost = round(shortfall * price, 2)
+        elif shortfall > 0:
+            risk = "MEDIUM"
+            cost = round(shortfall * price, 2)
+        else:
+            risk = "ZERO"
+            cost = 0.0
+
+        # 尝试调用外部大模型生成深度采购与对冲策略
+        system_prompt = (
+            "你是一名资深全国碳排放权交易与碳资产管理首席顾问，精通全国碳市场配额履约、大宗协议转让与双向竞价交易机制。"
+            "请基于企业填报的排放与配额敞口数据，给出针对性的采购避险或盈余变现建议。"
+            "要求：\n"
+            "1. 建议（advice）需包含对当前资金敞口、市场时机与履约节奏的专业宏观分析。\n"
+            "2. 执行清单（action_items）需给出 2~4 条切实可行的具体操作步骤（每条以具体行动开头）。"
+        )
+        user_prompt = (
+            f"企业当前温室气体核定排放总量：{req.current_emission:,.2f} 吨\n"
+            f"企业当前可用碳配额：{req.current_quota:,.2f} 吨\n"
+            f"配额差额（排放量 - 配额）：{shortfall:,.2f} 吨（正数表示缺口需履约，负数表示盈余可变现）\n"
+            f"当前碳市场参考价格：{price:.2f} 元/吨\n"
+            f"预估履约资金敞口：{cost:,.2f} 元"
+        )
+        llm_text, model_used = self._call_llm_if_available(
+            system_prompt, user_prompt, max_tokens=8192
+        )
+
+        if llm_text:
+            # 优先尝试 JSON 格式提取
+            clean_text = llm_text.strip()
+            if "```" in clean_text:
+                parts = clean_text.split("```")
+                for p in parts:
+                    p = p.strip()
+                    if p.startswith("json"):
+                        p = p[4:].strip()
+                    if p.startswith("{") and p.endswith("}"):
+                        clean_text = p
+                        break
+            try:
+                parsed = json.loads(clean_text)
+                if isinstance(parsed, dict):
+                    adv = parsed.get("advice", "")
+                    act = parsed.get("action_items") or parsed.get("actions") or []
+                    if adv and isinstance(act, list) and len(act) > 0:
+                        return ProcurementAdviceResponse(
+                            shortfall_tons=shortfall,
+                            risk_level=risk,
+                            estimated_cost=cost,
+                            advice=str(adv).strip(),
+                            action_items=[str(a).strip().replace("**", "") for a in act[:4]],
+                            model_used=model_used,
+                        )
+            except Exception:
+                pass
+
+            lines = [line.strip() for line in llm_text.split("\n") if line.strip()]
+            actions: list[str] = []
+            advice_lines: list[str] = []
+            in_actions = False
+            for line in lines:
+                if any(
+                    k in line.lower()
+                    for k in [
+                        "action_items",
+                        "执行清单",
+                        "操作步骤",
+                        "执行方案",
+                        "行动建议",
+                        "具体措施",
+                        "操作建议",
+                        "清单",
+                    ]
+                ):
+                    in_actions = True
+                    continue
+                if in_actions:
+                    if line.startswith(
+                        ("-", "*", "1", "2", "3", "4", "5", "6", "7", "8", "9", "第")
+                    ):
+                        clean = line.lstrip("-*#123456789. 、").strip().replace("**", "")
+                        if clean:
+                            actions.append(clean)
+                else:
+                    if line.startswith(("#", "###", "##")):
+                        continue
+                    advice_lines.append(line)
+
+            advice = (
+                "\n\n".join(advice_lines).strip()
+                if advice_lines
+                else llm_text.strip()
+            )
+            if not actions:
+                if shortfall > 0:
+                    actions = [
+                        f"在双向拍卖市场以限价单分批挂买（建议出价区间 {price * 0.98:.2f} ~ {price * 1.01:.2f} 元），分摊入场成本。",
+                        "核对企业是否持有可申报 CCER（国家核证自愿减排量）项目资产以抵销履约份额。",
+                        "协同排产部门排查本月下半程工况计划，压减非必要高碳排放作业。",
+                    ]
+                else:
+                    actions = [
+                        f"评估结转与变现比例，可在 AI 碳价预测通道上轨分批挂出部分盈余配额获取溢价收益。",
+                        "将核心盈余配额转入下一履约期储备账户，防范未来基准线收紧风险。",
+                    ]
+            return ProcurementAdviceResponse(
+                shortfall_tons=shortfall,
+                risk_level=risk,
+                estimated_cost=cost,
+                advice=advice,
+                action_items=actions[:4],
+                model_used=model_used,
+            )
+
+        # 规则引擎兜底
+        if shortfall > 5000:
             advice = (
                 f"【履约高风险警报】当前企业碳排放量 ({req.current_emission:,.2f}t) 超出可用配额 ({req.current_quota:,.2f}t) 达 {shortfall:,.2f} 吨。"
                 f"按当前市价 {price:.2f} 元/吨测算，存在约 {cost:,.2f} 元的硬性采购资金缺口。"
@@ -364,8 +554,6 @@ class CopilotService:
                 "第三步：核查企业名下是否有可申报核证自愿减排量 (CCER) 的绿电或光伏项目，按政策上限抵销 5% 履约额。",
             ]
         elif shortfall > 0:
-            risk = "MEDIUM"
-            cost = round(shortfall * price, 2)
             advice = (
                 f"【履约适度敞口】企业目前存在 {shortfall:,.2f} 吨的配额缺口，预估平仓成本约为 {cost:,.2f} 元。"
                 "缺口规模可控，建议结合未来 7 天 AI 碳价预测通道，在价格下探至支撑位时逢低吸筹补齐。"
@@ -375,7 +563,6 @@ class CopilotService:
                 "排查本月下半程机组排产计划，适度增加高热值低硫煤使用比重以收窄排放增量。",
             ]
         else:
-            risk = "ZERO"
             surplus = abs(shortfall)
             earned = round(surplus * price, 2)
             advice = (

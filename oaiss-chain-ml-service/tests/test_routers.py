@@ -210,6 +210,54 @@ class TestAuthentication:
         )
         assert response.status_code == 401
 
+    def test_copilot_procurement_advice_no_secret_returns_401(self, client):
+        response = client.post(
+            "/copilot/procurement-advice",
+            json={
+                "enterprise_id": 1,
+                "verified_emission": 12000.0,
+                "allocated_quota": 8000.0,
+                "current_market_price": 65.5,
+            },
+        )
+        assert response.status_code == 401
+
+
+class TestCopilotEndpoints:
+    """Tests for Copilot status and procurement-advice endpoints."""
+
+    def test_copilot_status_endpoint(self, client, auth_headers):
+        response = client.get("/copilot/status", headers=auth_headers)
+        assert response.status_code == 200
+        data = response.json()
+        assert "llm_configured" in data
+        assert "active_model" in data
+        assert "provider" in data
+        assert data["status"] == "ok"
+
+    def test_procurement_advice_endpoint_success(self, client, auth_headers):
+        payload = {
+            "enterprise_id": 1,
+            "enterprise_name": "测试企业",
+            "current_emission": 12000.0,
+            "current_quota": 8000.0,
+            "current_market_price": 65.5,
+        }
+        response = client.post(
+            "/copilot/procurement-advice",
+            json=payload,
+            headers=auth_headers,
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["shortfall_tons"] == 4000.0
+        assert data["risk_level"] in ["HIGH", "MEDIUM", "LOW", "ZERO"]
+        assert data["estimated_cost"] == 262000.0
+        assert "advice" in data
+        assert isinstance(data["action_items"], list)
+        assert len(data["action_items"]) > 0
+        assert "model_used" in data
+
 
 class TestDoSProtection:
     """Test that requests exceeding array size limits are rejected (422) to prevent DoS."""

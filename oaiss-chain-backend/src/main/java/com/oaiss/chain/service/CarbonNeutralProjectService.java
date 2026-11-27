@@ -10,6 +10,7 @@ import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.Reviewer;
 import com.oaiss.chain.entity.User;
 import com.oaiss.chain.enums.CreditEventTypeEnum;
+import com.oaiss.chain.enums.UserTypeEnum;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.CarbonNeutralProjectRepository;
 import com.oaiss.chain.repository.CreditEventRepository;
@@ -75,6 +76,7 @@ public class CarbonNeutralProjectService {
     private final CreditEventRepository creditEventRepository;
     /** 认证通过后发放信誉分奖励 */
     private final CreditScoreService creditScoreService;
+    private final CertificateGateService certificateGateService;
 
     // ==================== 项目状态常量 ====================
     public static final int STATUS_DRAFT = 0;          // 筹备/草稿
@@ -105,6 +107,7 @@ public class CarbonNeutralProjectService {
                                                        CarbonNeutralProjectRequest request) {
         Enterprise enterprise = enterpriseRepository.findByUserIdAndDeletedFalse(currentUser.getUserId())
                 .orElseThrow(() -> new BusinessException(3001, "未找到关联企业信息"));
+        certificateGateService.assertEnterpriseAdmitted(enterprise.getId());
 
         CarbonNeutralProject project = CarbonNeutralProject.builder()
                 .projectNo(generateProjectNo())
@@ -197,6 +200,10 @@ public class CarbonNeutralProjectService {
     @Transactional
     public CarbonNeutralProjectResponse reviewProject(JwtUserDetails reviewer, Long projectId,
                                                        boolean approved, String comment) {
+        if (reviewer != null && !reviewer.isAdmin()) {
+            certificateGateService.assertReviewerQualifiedByUserId(reviewer.getUserId());
+        }
+
         CarbonNeutralProject project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new BusinessException(3002, "项目不存在"));
 
@@ -277,6 +284,10 @@ public class CarbonNeutralProjectService {
     @Transactional
     public CarbonNeutralProjectResponse verifyProject(JwtUserDetails verifier,
                                                        ProjectVerificationRequest request) {
+        if (verifier != null && !verifier.isAdmin()) {
+            certificateGateService.assertReviewerQualifiedByUserId(verifier.getUserId());
+        }
+
         CarbonNeutralProject project = projectRepository.findById(request.getProjectId())
                 .orElseThrow(() -> new BusinessException(3002, "项目不存在"));
 
@@ -344,8 +355,13 @@ public class CarbonNeutralProjectService {
                 .orElseThrow(() -> new BusinessException(3002, "项目不存在"));
 
         validateOwner(currentUser, project);
+        certificateGateService.assertEnterpriseAdmitted(project.getOwnerId());
 
-        BigDecimal available = project.getIssuedCredits().subtract(project.getUsedCredits());
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(3006, "使用数量必须大于0");
+        }
+
+        BigDecimal available = nz(project.getIssuedCredits()).subtract(nz(project.getUsedCredits()));
         if (available.compareTo(amount) < 0) {
             throw new BusinessException(3004, "可用碳信用不足");
         }
@@ -354,6 +370,9 @@ public class CarbonNeutralProjectService {
         if (relatedReportId != null) {
             CarbonReport report = carbonReportRepository.findByIdAndDeletedFalse(relatedReportId)
                     .orElseThrow(() -> new BusinessException(3002, "碳报告不存在: " + relatedReportId));
+            if (!project.getOwnerId().equals(report.getEnterpriseId())) {
+                throw new BusinessException(3005, "只能抵扣本企业的碳排放报告缺口");
+            }
             BigDecimal gap = currentShortfall(report);
             if (gap.compareTo(BigDecimal.ZERO) <= 0) {
                 throw new BusinessException(3005, "该报告没有超排缺口，无需抵扣");
@@ -370,7 +389,7 @@ public class CarbonNeutralProjectService {
                     currentShortfall(report).toPlainString());
         }
 
-        project.setUsedCredits(project.getUsedCredits().add(amount));
+        project.setUsedCredits(nz(project.getUsedCredits()).add(amount));
         project = projectRepository.save(project);
 
         log.info("Project credits used: {} -> {}", project.getProjectNo(), amount);
@@ -420,7 +439,18 @@ public class CarbonNeutralProjectService {
     }
 
     /**
-     * 完成认证。
+     * 完成认证（JWT 操作人入口，区分管理员与普通审核员）。
+     */
+    @Transactional
+    public CarbonNeutralProjectResponse completeCertification(JwtUserDetails operator, Long projectId) {
+        if (operator != null && !operator.isAdmin()) {
+            certificateGateService.assertReviewerQualifiedByUserId(operator.getUserId());
+        }
+        return completeCertificationInternal(projectId, operator != null ? operator.getUserId() : null);
+    }
+
+    /**
+     * 完成认证（向下兼容操作人ID签名）。
      *
      * <p>证书编号由服务端生成（D-05/D-06），客户端不提供输入面；
      * 唯一索引冲突说明并发请求算出了同一序号，转 3007 让调用方重试。
@@ -430,6 +460,18 @@ public class CarbonNeutralProjectService {
      */
     @Transactional
     public CarbonNeutralProjectResponse completeCertification(Long projectId, Long operatorId) {
+        if (operatorId != null) {
+            boolean isAdmin = userRepository.findById(operatorId)
+                    .map(u -> UserTypeEnum.ADMIN.getCode().equals(u.getUserType()))
+                    .orElse(false);
+            if (!isAdmin) {
+                certificateGateService.assertReviewerQualifiedByUserId(operatorId);
+            }
+        }
+        return completeCertificationInternal(projectId, operatorId);
+    }
+
+    private CarbonNeutralProjectResponse completeCertificationInternal(Long projectId, Long operatorId) {
         CarbonNeutralProject project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new BusinessException(3002, "项目不存在"));
 

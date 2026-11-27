@@ -2,6 +2,9 @@ import { defineConfig, devices } from '@playwright/test'
 
 const isFlowMode = process.env.TEST_MODE === 'flow'
 const isV11Mode = process.env.TEST_MODE === 'v1.1'
+// 浏览器深度审计（browser-qa）：全页面逐页审计 + 安全控件点击探测。
+// 与 smoke 分目录，避免默认回归把动辄十几分钟的探测跑进 CI。
+const isQaMode = process.env.TEST_MODE === 'qa'
 const DEFAULT_WEB_BASE_URL = 'http://127.0.0.1:5173'
 const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8080/api/v1'
 
@@ -13,11 +16,13 @@ process.env.API_BASE_URL ||= DEFAULT_API_BASE_URL
 const webBaseUrl = process.env.BASE_URL
 
 export default defineConfig({
-  testDir: isV11Mode
-    ? './tests/e2e/v1.1'
-    : isFlowMode
-      ? './tests/e2e/flows'
-      : './tests/e2e/smoke',
+  testDir: isQaMode
+    ? './tests/e2e/browser-qa'
+    : isV11Mode
+      ? './tests/e2e/v1.1'
+      : isFlowMode
+        ? './tests/e2e/flows'
+        : './tests/e2e/smoke',
   // CI 中排除人工排查用的探针与调试脚本。
   //
   // `*-probe.spec.ts` 与 `*debug*.spec.ts` 是开发期用来「对着真实后端数据
@@ -61,6 +66,11 @@ export default defineConfig({
     if (!process.env.E2E_INCLUDE_MOCK_SPECS) {
       ignored.push('**/d9-*.spec.js', '**/d10-*.spec.js')
     }
+    // browser-qa 目录里的旧脚本把 BASE_URL 写死成 5173 且只截图不审计；
+    // QA 模式由 deep-page-audit 取代，避免对着别人占用的 5173 跑出假失败。
+    if (isQaMode) {
+      ignored.push('**/full-role-workflow.spec.ts')
+    }
     return process.env.CI ? ignored : []
   })(),
   timeout: isV11Mode ? 45000 : isFlowMode ? 30000 : 15000,
@@ -97,9 +107,15 @@ export default defineConfig({
           // 端口跟随 BASE_URL：本机 5173 常被其它项目的 dev server 占用，
           // 写死端口会让 Playwright 对着别人的应用跑断言。默认仍是 5173，
           // CI 行为不变；本地换端口只需 `BASE_URL=http://127.0.0.1:5199`。
-          command: `npx vite --host 127.0.0.1 --port ${new URL(webBaseUrl).port || '5173'} --strictPort`,
+          //
+          // 用编程式宿主而不是 `npx vite`：scripts/lifecycle/stop-all.* 会按
+          // 命令行含 "vite" 强杀 node 进程，并行会话一跑 stop-all 就会把测试
+          // 宿主连坐杀掉（表现为测试半途满屏 ERR_CONNECTION_REFUSED）。
+          // serve-app.mjs 的命令行不含 vite，行为与 vite dev server 一致
+          // （同样读取 vite.config.js，含 /api 代理）。
+          command: `node tests/e2e/serve-app.mjs ${new URL(webBaseUrl).port || '5173'}`,
           url: webBaseUrl,
           reuseExistingServer: !process.env.CI,
-          timeout: 30000,
+          timeout: 60000,
         },
 })

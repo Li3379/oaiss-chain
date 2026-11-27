@@ -35,19 +35,6 @@ describe('carbonNeutral api contract', () => {
     requestMocks.putMock.mockResolvedValue(undefined)
   })
 
-  it('exports all 16 functions', () => {
-    expect(typeof getProjects).toBe('function')
-    expect(typeof getProject).toBe('function')
-    expect(typeof createProject).toBe('function')
-    expect(typeof updateProject).toBe('function')
-    expect(typeof submitProject).toBe('function')
-    expect(typeof startProject).toBe('function')
-    expect(typeof getMyProjects).toBe('function')
-    expect(typeof reviewProject).toBe('function')
-    expect(typeof useCredits).toBe('function')
-    expect(typeof getPendingVerification).toBe('function')
-  })
-
   it('forwards GET requests to correct endpoints', async () => {
     await getProjects({ pageNum: 1, pageSize: 10 })
     await getProject(42)

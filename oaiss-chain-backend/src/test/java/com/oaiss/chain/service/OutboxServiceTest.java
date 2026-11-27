@@ -179,6 +179,49 @@ class OutboxServiceTest {
     }
 
     @Test
+    @DisplayName("processMessage-并发重放撞 already exists 但目标已有哈希时判为 SENT，不回退成 FAILED（BUG-QA-10）")
+    void testProcessMessageConcurrentReplayMarksSent() {
+        // 实测 trade 6：@Async 首次投递与 @Scheduled 补偿同时处理同一条消息。
+        // 先到者成功并把哈希写进 transaction，后到者撞链码 already exists。
+        // 旧实现把已成功的结果覆盖成 FAILED → 重试 5 次 → DEAD，运维会去补救
+        // 一笔已经成功的交易，而补救只会再撞 already exists，永不解开。
+        // 注意：EndorseException 只带 "ABORTED: failed to endorse transaction"，
+        // 拿不到 already exists 文本，所以判据必须是「目标是否已有哈希」。
+        testTransaction.setBlockchainTxHash("tx_already_on_chain");
+        when(outboxMessageRepository.findById(2L)).thenReturn(Optional.of(tradeMessage));
+        when(blockchainService.commitTradeToChain(eq(201L), anyString()))
+                .thenThrow(new RuntimeException(
+                        "智能合约执行错误: CreateTradeRecord - io.grpc.StatusRuntimeException: ABORTED: failed to endorse transaction"));
+        when(transactionRepository.findById(201L)).thenReturn(Optional.of(testTransaction));
+        when(outboxMessageRepository.save(any(OutboxMessage.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        boolean ok = outboxService.processMessage(2L);
+
+        assertTrue(ok, "目标已有链上哈希，本消息的目的已达成，必须返回成功");
+        assertEquals(OutboxService.STATUS_SENT, tradeMessage.getStatus());
+        assertNull(tradeMessage.getErrorMessage());
+        assertEquals(0, tradeMessage.getRetryCount(), "不得累加重试次数，否则会走到 DEAD");
+    }
+
+    @Test
+    @DisplayName("processMessage-目标没有哈希时仍然是真失败，正常重试（幂等判定不能吞掉真故障）")
+    void testProcessMessageRealFailureStillRetries() {
+        // 对照用例：哈希为空说明这次确实没上链成功，必须走重试而不是被误判为 SENT。
+        testTransaction.setBlockchainTxHash(null);
+        when(outboxMessageRepository.findById(2L)).thenReturn(Optional.of(tradeMessage));
+        when(blockchainService.commitTradeToChain(eq(201L), anyString()))
+                .thenThrow(new RuntimeException("ABORTED: failed to endorse transaction"));
+        when(transactionRepository.findById(201L)).thenReturn(Optional.of(testTransaction));
+        when(outboxMessageRepository.save(any(OutboxMessage.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        boolean ok = outboxService.processMessage(2L);
+
+        assertFalse(ok);
+        assertEquals(OutboxService.STATUS_FAILED, tradeMessage.getStatus());
+        assertEquals(1, tradeMessage.getRetryCount());
+    }
+
+    @Test
     @DisplayName("processMessage-上链异常时触发指数退避重试并标记FAILED")
     void testProcessMessageRetryBackoff() {
         when(outboxMessageRepository.findById(1L)).thenReturn(Optional.of(reportMessage));

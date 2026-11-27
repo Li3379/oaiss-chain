@@ -8,6 +8,32 @@ export function formatDateTime(value: string | null | undefined): string {
 }
 
 /**
+ * 链上时间（UTC）→ 本地时区展示时间。
+ *
+ * 链码写入的 `createdAt` 是 `time.Now().Format(time.RFC3339)`，容器时区为 UTC，
+ * 形如 `2026-11-27T09:47:49Z`。`formatDateTime` 只做字符串截断，等于把 UTC 当本地时间打印：
+ * 东八区用户会在同一块「链上履历」面板里看到「版本时间 09:47」与「存证上链时间 17:47」
+ * 两个相差 8 小时的时间（2026-11-27 实测 id=14 / id=5 均如此）。
+ *
+ * 本地时间串（无时区标记）不走此函数——那些由后端按本地时区序列化，截断即正确。
+ */
+export function formatChainTime(value: string | null | undefined): string {
+  if (!value) return ''
+  const text = value.trim()
+  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/.test(text)
+  const date = new Date(hasZone ? text : `${text}Z`)
+  if (Number.isNaN(date.getTime())) {
+    // 解析不了就退回原样截断：显示一个可疑时间，好过显示空
+    return formatDateTime(value)
+  }
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  )
+}
+
+/**
  * 数字千分位格式化（UI/UX 规范：长数字必须加千分位，避免 "50000" 这类难读数字）
  *
  * - 千位以上加分隔符：50000 → "50,000"

@@ -44,7 +44,7 @@ public class RegulatoryFindingService {
     /** 连续驳回阈值（窗口内次数） */
     static final int REJECTION_THRESHOLD = 3;
     /** 连续驳回观察窗口天数 */
-    static final int REJECTION_WINDOW_DAYS = 30;
+    static final int REJECTION_WINDOW_DAYS = 7;
 
     /**
      * AI 推断线索的 evidence 前缀（含观察周期）。
@@ -68,16 +68,19 @@ public class RegulatoryFindingService {
      */
     @Transactional
     public List<RegulatoryFinding> scanEnterprise(Long enterpriseId) {
-        // 存在性校验：只为 404 语义，不持有返回值（后续全部按 enterpriseId 查询）
-        enterpriseRepository.findById(enterpriseId)
+        // 存在性校验 + 行级悲观写锁防并发扫描冲突
+        enterpriseRepository.findByIdForUpdate(enterpriseId)
+                .or(() -> enterpriseRepository.findById(enterpriseId))
+                .filter(e -> !Boolean.TRUE.equals(e.getDeleted()))
                 .orElseThrow(() -> new com.oaiss.chain.exception.BusinessException(
                         com.oaiss.chain.constant.ErrorCode.RESOURCE_NOT_FOUND,
                         "企业不存在: " + enterpriseId));
 
         List<RegulatoryFinding> produced = new ArrayList<>();
 
-        // 规则 1：连续成交驳回
+        // 规则 1：连续成交驳回（7天滑动窗口内驳回达到阈值，精准按目标企业过滤）
         long rejected = tradeAuditRepository.countRejectedSince(
+                enterpriseId,
                 com.oaiss.chain.entity.TradeAudit.AUDIT_REJECTED,
                 LocalDateTime.now().minusDays(REJECTION_WINDOW_DAYS));
         if (rejected >= REJECTION_THRESHOLD) {
@@ -87,13 +90,13 @@ public class RegulatoryFindingService {
                             REJECTION_WINDOW_DAYS, rejected, REJECTION_THRESHOLD));
         }
 
-        // 规则 2：超排缺口（配额 < 实排）
+        // 规则 2：超排缺口（配额 < 实排，且抵扣 shortfallOffset 后仍有净缺口）
         //
         // 2026-11-03 变更：原判据是「carbon_used > carbon_quota」（企业余额口径）。
         // 配额退出资产层后 carbon_quota 不再增长，该判据恒为假——规则静默失效。
         //
         // 改为按**报告**判：配额 = 产量 × 基准值，记在 quotaAllocatedAmount；
-        // 缺口 = quotaAllocatedAmount − scope1Emission < 0。
+        // 缺口 = scope1Emission − quotaAllocatedAmount − shortfallOffset > 0。
         // 这是唯一仍能真实反映「排放超过许可」的地方。
         List<com.oaiss.chain.entity.CarbonReport> reports =
                 carbonReportRepository.findByEnterpriseIdAndDeletedFalse(enterpriseId);
@@ -104,9 +107,9 @@ public class RegulatoryFindingService {
             if (allocated == null) {
                 continue; // 未结算的报告没有配额基准，判不了
             }
-            BigDecimal actual = r.getScope1Emission() == null
-                    ? BigDecimal.ZERO : r.getScope1Emission();
-            BigDecimal gap = actual.subtract(allocated);
+            BigDecimal gap = nz(r.getScope1Emission())
+                    .subtract(allocated)
+                    .subtract(nz(r.getShortfallOffset()));
             if (gap.compareTo(BigDecimal.ZERO) > 0) {
                 totalGap = totalGap.add(gap);
                 shortfallReports++;
@@ -117,6 +120,34 @@ public class RegulatoryFindingService {
                     RegulatoryFinding.SEVERITY_CRITICAL,
                     String.format("%d 份报告排放超出配额，累计缺口 %s 吨",
                             shortfallReports, totalGap.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()));
+        }
+
+        // 规则 3：信誉分骤降（7日内触发严重违规扣30分或区间累计扣分 >= 30分）
+        LocalDateTime plungeSince = LocalDateTime.now().minusDays(7);
+        List<com.oaiss.chain.entity.CreditEvent> recentEvents =
+                creditEventRepository.findByEnterpriseIdAndTriggeredAtAfterAndDeletedFalse(enterpriseId, plungeSince);
+        if (recentEvents != null && !recentEvents.isEmpty()) {
+            boolean hasMajor = recentEvents.stream().anyMatch(e ->
+                    Integer.valueOf(com.oaiss.chain.enums.CreditEventTypeEnum.MAJOR_VIOLATION.getCode()).equals(e.getEventType())
+                            || (e.getPointsChanged() != null && e.getPointsChanged() <= -30));
+            int totalDeduct = recentEvents.stream()
+                    .filter(e -> e.getPointsChanged() != null && e.getPointsChanged() < 0)
+                    .mapToInt(e -> Math.abs(e.getPointsChanged()))
+                    .sum();
+            if (hasMajor || totalDeduct >= 30) {
+                addIfAbsent(produced, enterpriseId, RegulatoryFinding.RULE_CREDIT_PLUNGE,
+                        RegulatoryFinding.SEVERITY_HIGH,
+                        String.format("近 7 日信誉分骤降（累计扣分 %d 分）", totalDeduct));
+            }
+        }
+
+        // 规则 4：洗售自成交阻断拦截
+        LocalDateTime washSince = LocalDateTime.now().minusDays(7);
+        long washCount = tradeAuditRepository.countWashTradingSince(enterpriseId, washSince);
+        if (washCount > 0) {
+            addIfAbsent(produced, enterpriseId, RegulatoryFinding.RULE_WASH_TRADING_BLOCKED,
+                    RegulatoryFinding.SEVERITY_HIGH,
+                    String.format("近 7 日检测到自成交/洗售交易阻断 %d 次", washCount));
         }
 
         for (RegulatoryFinding f : produced) {

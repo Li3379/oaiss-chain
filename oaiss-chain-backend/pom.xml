@@ -426,7 +426,7 @@
                     <execution>
                         <id>default-test</id>
                         <configuration>
-                            <forkCount>3</forkCount>
+                            <forkCount>4</forkCount>
                             <reuseForks>true</reuseForks>
                             <argLine>${argLine}</argLine>
                             <includes>
@@ -443,26 +443,46 @@
                             </excludes>
                         </configuration>
                     </execution>
-                    <!-- 切片隔离执行：@DataJpaTest 切片默认不装配 JPA Auditing，用例因此可以
-                         显式设置 created_at 并断言时间范围查询/排序。但只要同一 JVM 里先跑过
-                         一个启用审计的上下文（@SpringBootTest 或 @Import(JpaAuditingConfiguration)），
-                         审计监听器就会跨上下文残留，把后来切片的显式 created_at 覆盖成 now()，
-                         让这类断言随机失败（实测在 fork 复用后复现）。
-                         切片必须独占进程（reuseForks=false），污染无从发生；每类一个 JVM
-                         的启动开销由 forkCount=3 摊薄。 -->
+                    <!-- 切片执行：@DataJpaTest 切片默认不装配 JPA Auditing，用例因此可以显式
+                         设置 created_at 并断言时间范围查询/排序。只要同一 JVM 里先跑过一个
+                         启用审计的上下文，审计监听器就会跨上下文残留，把后来切片的显式
+                         created_at 覆盖成 now()，让这类断言随机失败（实测在 fork 复用后复现）。
+                         因此：切片与 default 分进程（default 里有 @SpringBootTest 全上下文）；
+                         切片之间可以复用 JVM（彼此都不启用审计），Spring 上下文缓存照常生效，
+                         否则 24 个类各起一个 JVM 要多花 5 分钟；唯一 @Import 了
+                         JpaAuditingConfiguration 的切片单独再隔离一档（见 auditing-slice-test）。 -->
                     <execution>
                         <id>jpa-slice-tests</id>
                         <goals>
                             <goal>test</goal>
                         </goals>
                         <configuration>
-                            <forkCount>3</forkCount>
-                            <reuseForks>false</reuseForks>
+                            <forkCount>4</forkCount>
+                            <reuseForks>true</reuseForks>
                             <argLine>${argLine}</argLine>
                             <includes>
                                 <include>**/repository/*Test.java</include>
                                 <include>**/repository/*Tests.java</include>
                                 <include>**/EnterpriseSearchTest.java</include>
+                            </includes>
+                            <excludes>
+                                <!-- 它开启审计，与任何其它切片同 JVM 都会污染对方 -->
+                                <exclude>**/RegulatoryFindingDedupeConcurrencyTest.java</exclude>
+                            </excludes>
+                        </configuration>
+                    </execution>
+                    <!-- 审计切片独占进程：污染出不了这个 JVM，跑完即退出 -->
+                    <execution>
+                        <id>auditing-slice-test</id>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <forkCount>1</forkCount>
+                            <reuseForks>false</reuseForks>
+                            <argLine>${argLine}</argLine>
+                            <includes>
+                                <include>**/RegulatoryFindingDedupeConcurrencyTest.java</include>
                             </includes>
                         </configuration>
                     </execution>

@@ -93,35 +93,18 @@ describe('OrdersManage.vue', () => {
     setActivePinia(createPinia())
   })
 
-  it('缁勪欢姝ｇ‘娓叉煋', () => {
-    const wrapper = mountComponent()
-    expect(wrapper.exists()).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('椤甸潰鍔犺浇鏃惰皟鐢ˋPI', async () => {
+  it('页面加载时调用API拉取订单列表', async () => {
     const wrapper = mountComponent()
     await flushPromises()
     expect(getMyTrades).toHaveBeenCalled()
     wrapper.unmount()
   })
 
-  it('API璋冪敤澶辫触鏄剧ず閿欒娑堟伅', async () => {
+  it('API调用失败显示错误消息', async () => {
     vi.mocked(getMyTrades).mockRejectedValueOnce(new Error('network error'))
     const wrapper = mountComponent()
     await flushPromises()
     expect(ElMessage.error).toHaveBeenCalled()
-    wrapper.unmount()
-  })
-
-  it('缁勪欢娓叉煋鏁版嵁', async () => {
-    vi.mocked(getMyTrades).mockResolvedValueOnce({
-      items: [{ id: 1, status: 0 }] as never,
-      total: 1,
-    } as never)
-    const wrapper = mountComponent()
-    await flushPromises()
-    expect(getMyTrades).toHaveBeenCalled()
     wrapper.unmount()
   })
 

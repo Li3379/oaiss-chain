@@ -96,12 +96,6 @@ describe('SystemUsers.vue', () => {
     setActivePinia(createPinia())
   })
 
-  it('renders successfully', () => {
-    const wrapper = mountComponent()
-    expect(wrapper.exists()).toBe(true)
-    wrapper.unmount()
-  })
-
   it('loads the paged backend list on mount', async () => {
     const wrapper = mountComponent()
     await flushPromises()

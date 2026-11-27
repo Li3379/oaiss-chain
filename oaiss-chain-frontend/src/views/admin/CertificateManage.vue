@@ -34,6 +34,7 @@ import {
   getReviewerQualificationList,
   issueReviewerQualification,
   revokeReviewerQualification,
+  getUserList,
 } from '../../api/admin'
 import type { EnterpriseAdmissionResponse, ReviewerQualificationResponse } from '../../types'
 import { formatDateTime } from '../../utils/format'
@@ -95,6 +96,32 @@ async function loadEnterpriseOptions(): Promise<void> {
   }
 }
 
+/** 签发审核员下拉：显示姓名、所属机构与用户ID */
+const reviewerOptions = ref<Array<{ reviewerId: number; label: string }>>([])
+const reviewerOptionsLoading = ref(false)
+
+async function loadReviewerOptions(): Promise<void> {
+  if (typeof getUserList !== 'function') return
+  reviewerOptionsLoading.value = true
+  try {
+    const page = await getUserList({ userType: 2, pageNum: 1, pageSize: 100 } as any)
+    const list = page?.items ?? []
+    reviewerOptions.value = list.map((user: any) => {
+      const name = user.realName || user.username || `Reviewer #${user.id}`
+      const org = user.company || user.organization || ''
+      const label = org ? `${name} (${org}) - ID: ${user.id}` : `${name} - ID: ${user.id}`
+      return {
+        reviewerId: user.id,
+        label,
+      }
+    })
+  } catch {
+    reviewerOptions.value = []
+  } finally {
+    reviewerOptionsLoading.value = false
+  }
+}
+
 watch(issueType, () => {
   issueForm.enterpriseId = ''
   issueForm.reviewerId = ''
@@ -141,7 +168,11 @@ async function fetchQualificationData(): Promise<void> {
 function openIssueDialog(type: 'admission' | 'qualification'): void {
   issueType.value = type
   issueDialogVisible.value = true
-  void loadEnterpriseOptions()
+  if (type === 'admission') {
+    void loadEnterpriseOptions()
+  } else {
+    void loadReviewerOptions()
+  }
 }
 
 function onTabChange(tab: 'admission' | 'qualification' | 'restricted'): void {
@@ -344,8 +375,24 @@ function onQualificationCurrentChange(page: number): void {
   void fetchQualificationData()
 }
 
+/**
+ * 企业 ID → 企业名称。
+ *
+ * 准入证书列表接口只回 enterpriseId，表格此前直接展示裸 ID，
+ * 管理员无法一眼看出「这张证书是谁的」。企业名单本来就要为签发弹窗加载，
+ * 这里首屏顺带加载一次并复用，把 ID 翻译成名称（映射缺失时回退显示 #ID）。
+ */
+const enterpriseNameById = computed(() => {
+  const map = new Map<number, string>()
+  for (const option of enterpriseOptions.value) {
+    map.set(Number(option.enterpriseId), option.label)
+  }
+  return map
+})
+
 onMounted(() => {
   void fetchAdmissionData()
+  void loadEnterpriseOptions()
 })
 </script>
 
@@ -384,7 +431,11 @@ onMounted(() => {
               />
             </template>
             <el-table-column prop="id" :label="t('certificateManage.colId')" width="80" />
-            <el-table-column prop="enterpriseId" :label="t('certificateManage.colEnterpriseId')" min-width="120" />
+            <el-table-column :label="t('certificateManage.colEnterpriseName')" min-width="200">
+              <template #default="{ row }">
+                {{ enterpriseNameById.get(Number(row.enterpriseId)) || `#${row.enterpriseId}` }}
+              </template>
+            </el-table-column>
             <el-table-column prop="certificateNo" :label="t('certificateManage.colCertificateNo')" min-width="180" />
             <el-table-column prop="issuedDate" :label="t('certificateManage.colIssuedDate')" min-width="120" />
             <el-table-column prop="status" :label="t('certificateManage.colStatus')" min-width="100">
@@ -429,7 +480,7 @@ onMounted(() => {
           @retry="fetchQualificationData"
         >
           <template #actions>
-            <el-button type="primary" @click="issueDialogVisible = true; issueType = 'qualification'">
+            <el-button type="primary" @click="openIssueDialog('qualification')">
               {{ t('certificateManage.issue') }}
             </el-button>
           </template>
@@ -439,7 +490,7 @@ onMounted(() => {
               <EmptyHint
                 :description="t('nextSteps.emptyCertificatesTip')"
                 :action-text="t('nextSteps.emptyCertificatesAction')"
-                @action="issueDialogVisible = true; issueType = 'qualification'"
+                @action="openIssueDialog('qualification')"
               />
             </template>
             <el-table-column prop="id" :label="t('certificateManage.colId')" width="80" />
@@ -533,7 +584,7 @@ onMounted(() => {
             <el-option
               v-for="option in enterpriseOptions"
               :key="option.enterpriseId"
-              :label="option.label"
+              :label="t('certificateManage.enterpriseOptionLabel', { name: option.label, id: option.enterpriseId })"
               :value="option.enterpriseId"
             />
           </el-select>
@@ -554,7 +605,21 @@ onMounted(() => {
       </el-form>
       <el-form v-else>
         <el-form-item :label="t('certificateManage.colReviewerId')">
-          <el-input v-model="issueForm.reviewerId" :placeholder="t('certificateManage.enterReviewerId')" />
+          <el-select
+            v-model="issueForm.reviewerId"
+            filterable
+            :loading="reviewerOptionsLoading"
+            :placeholder="t('certificateManage.enterReviewerId')"
+            style="width: 100%"
+            data-testid="issue-reviewer-select"
+          >
+            <el-option
+              v-for="opt in reviewerOptions"
+              :key="opt.reviewerId"
+              :label="opt.label"
+              :value="opt.reviewerId"
+            />
+          </el-select>
         </el-form-item>
       </el-form>
       <template #footer>

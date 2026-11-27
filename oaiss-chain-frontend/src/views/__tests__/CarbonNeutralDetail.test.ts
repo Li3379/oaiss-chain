@@ -11,6 +11,11 @@ vi.mock('../../api/carbonNeutral', () => ({
   updateMonitoring: vi.fn(() => Promise.resolve()),
   applyCertification: vi.fn(() => Promise.resolve()),
   terminateProject: vi.fn(() => Promise.resolve()),
+  useCredits: vi.fn(() => Promise.resolve()),
+}))
+
+vi.mock('../../api/carbon', () => ({
+  getMyReports: vi.fn(() => Promise.resolve({ items: [], total: 0, page: 1, size: 100, totalPages: 0 })),
 }))
 
 vi.mock('vue-router', () => ({
@@ -34,7 +39,9 @@ vi.mock('../../components/PageContainer.vue', () => ({
 }))
 
 import CarbonNeutralDetail from '../enterprise/CarbonNeutralDetail.vue'
-import { getProject } from '../../api/carbonNeutral'
+import { getProject, useCredits } from '../../api/carbonNeutral'
+import { getMyReports } from '../../api/carbon'
+import { ElMessage } from 'element-plus'
 
 const stubs = {
   'el-card': { template: '<div class="el-card"><slot /><slot name="header" /></div>' },  'el-breadcrumb': { template: '<div class="el-breadcrumb"><slot /></div>' },
@@ -49,7 +56,7 @@ const stubs = {
   'el-form-item': { template: '<div class="el-form-item"><slot /></div>', props: ['label', 'prop'] },
   'el-input': {
     template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-    props: ['modelValue', 'type', 'placeholder', 'showPassword', 'clearable', 'rows'],
+    props: ['modelValue', 'type', 'placeholder', 'showPassword', 'clearable', 'rows', 'min', 'max'],
     emits: ['update:modelValue'],
   },
   'el-button': {
@@ -70,6 +77,20 @@ const stubs = {
   'el-descriptions-item': { template: '<div class="el-descriptions-item"><slot /></div>', props: ['label'] },
   'el-tabs': { template: '<div class="el-tabs"><slot /></div>', props: ['modelValue'] },
   'el-tab-pane': { template: '<div class="el-tab-pane"><slot /></div>', props: ['label', 'name'] },
+  'el-dialog': {
+    template: '<div class="el-dialog" v-if="modelValue"><slot /><slot name="footer" /></div>',
+    props: ['modelValue', 'title', 'width', 'destroyOnClose'],
+    emits: ['update:modelValue'],
+  },
+  'el-select': {
+    template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', Number($event.target.value))"><slot /></select>',
+    props: ['modelValue', 'placeholder', 'loading', 'clearable'],
+    emits: ['update:modelValue'],
+  },
+  'el-option': {
+    template: '<option :value="value"><slot /></option>',
+    props: ['label', 'value'],
+  },
 }
 
 function mountDetail() {
@@ -87,14 +108,6 @@ async function flush() {
 describe('CarbonNeutralDetail.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-  })
-
-  it('组件正确渲染', async () => {
-    const wrapper = mountDetail()
-    await flush()
-    expect(wrapper.find('.pen-page-head').exists()).toBe(true)
-    expect(wrapper.find('.detail-page').exists()).toBe(true)
-    wrapper.unmount()
   })
 
   it('根据路由参数加载数据', async () => {
@@ -170,5 +183,52 @@ describe('CarbonNeutralDetail.vue', () => {
     }
     // 页头以数组 prop 交付动作——这正是静态 @click 扫描漏掉它们的原因
     expect(src).toContain(':actions="lifecycleActions"')
+  })
+
+  it('availableCredits > 0 时提供碳信用抵消动作，弹窗选择超排报告并调用 useCredits', async () => {
+    vi.mocked(getProject).mockResolvedValueOnce({
+      id: 1,
+      projectName: '测试项目',
+      status: 4,
+      availableCredits: 50,
+      issuedCredits: 100,
+      usedCredits: 50,
+      expectedReduction: 100,
+    } as never)
+
+    vi.mocked(getMyReports).mockResolvedValueOnce({
+      items: [
+        { id: 101, title: '2025Q4碳报告', reportNo: 'R2025-01', quotaJudgement: 'SHORTFALL', quotaSurplusOrGap: -20 },
+        { id: 102, title: '2025Q3碳报告', reportNo: 'R2025-02', quotaJudgement: 'SURPLUS', quotaSurplusOrGap: 15 },
+      ],
+      total: 2,
+      page: 1,
+      size: 100,
+      totalPages: 1,
+    } as never)
+
+    const wrapper = mountDetail()
+    await flush()
+
+    expect(wrapper.text()).toContain('碳信用抵消')
+
+    const offsetBtn = wrapper.find('[data-testid="offset-credits-btn"]')
+    expect(offsetBtn.exists()).toBe(true)
+    await offsetBtn.trigger('click')
+    await flush()
+
+    expect(getMyReports).toHaveBeenCalled()
+    expect(wrapper.find('.el-dialog').exists()).toBe(true)
+
+    const vm = wrapper.vm as any
+    vm.offsetForm.amount = 10
+    vm.offsetForm.relatedReportId = 101
+    await vm.submitOffset()
+    await flush()
+
+    expect(useCredits).toHaveBeenCalledWith(1, { amount: 10, relatedReportId: 101 })
+    expect(ElMessage.success).toHaveBeenCalledWith('碳信用抵消成功')
+
+    wrapper.unmount()
   })
 })

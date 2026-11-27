@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
  * 而全局 REQUEST_TIMEOUT_MS 只有 15000，前端会先于后端 30s 的 block 掐断请求，
  * 界面显示「AI 服务暂不可用」而后端日志显示成功。三个端点都必须显式放宽超时。
  */
-const COPILOT_TIMEOUT_MS = { timeout: 45000 }
+const COPILOT_TIMEOUT_MS = { timeout: 60000 }
 const requestMocks = vi.hoisted(() => ({
   postMock: vi.fn(),
   getMock: vi.fn(),

@@ -49,11 +49,6 @@ describe('NotificationBell', () => {
     setActivePinia(createPinia())
   })
 
-  it('renders bell button', () => {
-    const wrapper = mount(NotificationBell, { global: { stubs } })
-    expect(wrapper.find('button').exists()).toBe(true)
-  })
-
   it('shows unread count from composable', () => {
     const wrapper = mount(NotificationBell, { global: { stubs } })
     const vm = wrapper.vm as unknown as { unreadCount: number; connected: boolean; handleMarkAllAsRead: () => Promise<void> }

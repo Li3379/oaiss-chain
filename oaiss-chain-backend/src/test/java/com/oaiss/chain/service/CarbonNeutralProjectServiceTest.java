@@ -1,6 +1,7 @@
 package com.oaiss.chain.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.dto.CarbonNeutralProjectRequest;
 import com.oaiss.chain.dto.CarbonNeutralProjectResponse;
 import com.oaiss.chain.dto.ProjectVerificationRequest;
@@ -12,6 +13,7 @@ import com.oaiss.chain.entity.User;
 import com.oaiss.chain.enums.CreditEventTypeEnum;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.CarbonNeutralProjectRepository;
+import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.CreditEventRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.ReviewerRepository;
@@ -28,6 +30,7 @@ import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -40,8 +43,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -65,6 +67,12 @@ class CarbonNeutralProjectServiceTest {
 
     @Mock
     private CreditScoreService creditScoreService;
+
+    @Mock
+    private CertificateGateService certificateGateService;
+
+    @Mock
+    private CarbonReportRepository carbonReportRepository;
 
     @Spy
     private ObjectMapper objectMapper = new ObjectMapper();
@@ -269,11 +277,16 @@ class CarbonNeutralProjectServiceTest {
         request.setMonitoringData("Data");
 
         when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
-        when(projectRepository.save(any())).thenReturn(testProject);
+        when(projectRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         CarbonNeutralProjectResponse response = service.verifyProject(testUser, request);
 
         assertNotNull(response);
+        assertEquals(0, BigDecimal.valueOf(800).compareTo(testProject.getIssuedCredits()));
+        assertEquals(0, BigDecimal.valueOf(800).compareTo(testProject.getActualReduction()));
+        assertEquals(CarbonNeutralProjectService.VERIFY_STATUS_VERIFIED, testProject.getVerificationStatus());
+        assertEquals(CarbonNeutralProjectService.STATUS_COMPLETED, testProject.getStatus());
+        verify(projectRepository).save(testProject);
     }
 
     @Test
@@ -292,13 +305,16 @@ class CarbonNeutralProjectServiceTest {
     @DisplayName("消耗碳信用成功")
     void testUseCreditsSuccess() {
         testProject.setIssuedCredits(BigDecimal.valueOf(1000));
+        testProject.setUsedCredits(BigDecimal.ZERO);
         when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
         when(enterpriseRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(testEnterprise));
-        when(projectRepository.save(any())).thenReturn(testProject);
+        when(projectRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         CarbonNeutralProjectResponse response = service.useCredits(testUser, 1L, BigDecimal.valueOf(100));
 
         assertNotNull(response);
+        assertEquals(0, BigDecimal.valueOf(100).compareTo(testProject.getUsedCredits()));
+        verify(projectRepository).save(testProject);
     }
 
     @Test
@@ -341,11 +357,15 @@ class CarbonNeutralProjectServiceTest {
     void testCompleteCertificationSuccess() {
         testProject.setCertStatus(CarbonNeutralProjectService.CERT_STATUS_PENDING);
         when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
-        when(projectRepository.save(any())).thenReturn(testProject);
+        when(projectRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         CarbonNeutralProjectResponse response = service.completeCertification(1L, 9L);
 
         assertNotNull(response);
+        assertEquals(CarbonNeutralProjectService.CERT_STATUS_CERTIFIED, testProject.getCertStatus());
+        assertNotNull(testProject.getCertNo());
+        assertTrue(testProject.getCertNo().matches("^CNE-\\d{4}-\\d{6}$"));
+        verify(projectRepository).save(testProject);
     }
 
     @Test
@@ -1537,5 +1557,444 @@ class CarbonNeutralProjectServiceTest {
 
         assertEquals(0, gap.compareTo(BigDecimal.ZERO),
                 "无配额基准就判不出缺口，必须返回零，实际: " + gap.toPlainString());
+    }
+
+    // ==================== 门禁拦截测试用例 (G-01 ~ G-07) ====================
+
+    @Test
+    @DisplayName("G-01: useCredits-企业准入资质被吊销或未持证时拦截(7001)")
+    void useCredits_enterpriseAdmissionRevoked_throws7001() {
+        testProject.setIssuedCredits(new BigDecimal("100.00"));
+        testProject.setUsedCredits(BigDecimal.ZERO);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(testEnterprise));
+        doThrow(BusinessException.of(ErrorCode.ADMISSION_REQUIRED, "error.admission.required"))
+                .when(certificateGateService).assertEnterpriseAdmitted(1L);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.useCredits(testUser, 1L, new BigDecimal("10.00")));
+
+        assertEquals(ErrorCode.ADMISSION_REQUIRED, ex.getCode());
+        verify(projectRepository, never()).save(any());
+        verify(carbonReportRepository, never()).save(any());
+        assertEquals(BigDecimal.ZERO, testProject.getUsedCredits());
+    }
+
+    @Test
+    @DisplayName("G-02: reviewProject-非管理员审核员资格证失效时拦截(7002)")
+    void reviewProject_reviewerNotQualified_throws7002() {
+        JwtUserDetails reviewer = JwtUserDetails.builder()
+                .userId(2L)
+                .username("reviewer")
+                .roles(List.of("REVIEWER"))
+                .build();
+        testProject.setStatus(CarbonNeutralProjectService.STATUS_PENDING);
+        doThrow(BusinessException.of(ErrorCode.QUALIFICATION_REQUIRED, "error.qualification.required"))
+                .when(certificateGateService).assertReviewerQualifiedByUserId(2L);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.reviewProject(reviewer, 1L, true, "Pass"));
+
+        assertEquals(ErrorCode.QUALIFICATION_REQUIRED, ex.getCode());
+        assertEquals(CarbonNeutralProjectService.STATUS_PENDING, testProject.getStatus());
+        verify(projectRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("G-03: reviewProject-管理员执行立项审查时豁免资格证门禁")
+    void reviewProject_adminExempted_success() {
+        JwtUserDetails admin = JwtUserDetails.builder()
+                .userId(99L)
+                .username("admin")
+                .roles(List.of("ADMIN"))
+                .build();
+        testProject.setStatus(CarbonNeutralProjectService.STATUS_PENDING);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(projectRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        CarbonNeutralProjectResponse response = service.reviewProject(admin, 1L, true, "Admin approval");
+
+        assertNotNull(response);
+        assertEquals(CarbonNeutralProjectService.STATUS_APPROVED, response.getStatus());
+        assertEquals(Long.valueOf(99L), testProject.getReviewerId());
+        verify(certificateGateService, never()).assertReviewerQualifiedByUserId(any());
+        verify(projectRepository, times(1)).save(testProject);
+    }
+
+    @Test
+    @DisplayName("G-04: verifyProject-第三方核证员资格证失效时拦截(7002)")
+    void verifyProject_verifierNotQualified_throws7002() {
+        JwtUserDetails verifier = JwtUserDetails.builder()
+                .userId(3L)
+                .username("verifier")
+                .roles(List.of("REVIEWER"))
+                .build();
+        testProject.setStatus(CarbonNeutralProjectService.STATUS_IMPLEMENTING);
+        testProject.setVerificationStatus(CarbonNeutralProjectService.VERIFY_STATUS_PENDING);
+        testProject.setIssuedCredits(BigDecimal.ZERO);
+
+        ProjectVerificationRequest req = ProjectVerificationRequest.builder()
+                .projectId(1L)
+                .verifiedReduction(new BigDecimal("100.00"))
+                .build();
+
+        doThrow(BusinessException.of(ErrorCode.QUALIFICATION_REQUIRED, "error.qualification.required"))
+                .when(certificateGateService).assertReviewerQualifiedByUserId(3L);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.verifyProject(verifier, req));
+
+        assertEquals(ErrorCode.QUALIFICATION_REQUIRED, ex.getCode());
+        verify(projectRepository, never()).save(any());
+        assertEquals(BigDecimal.ZERO, testProject.getIssuedCredits());
+    }
+
+    @Test
+    @DisplayName("G-05: verifyProject-管理员执行核证时豁免门禁并100%签发信用")
+    void verifyProject_adminExempted_success() {
+        JwtUserDetails admin = JwtUserDetails.builder()
+                .userId(99L)
+                .username("admin")
+                .roles(List.of("ADMIN"))
+                .build();
+        testProject.setStatus(CarbonNeutralProjectService.STATUS_IMPLEMENTING);
+        testProject.setVerificationStatus(CarbonNeutralProjectService.VERIFY_STATUS_PENDING);
+        testProject.setIssuedCredits(BigDecimal.ZERO);
+
+        ProjectVerificationRequest req = ProjectVerificationRequest.builder()
+                .projectId(1L)
+                .verifiedReduction(new BigDecimal("120.00"))
+                .verificationReport("Audit OK")
+                .monitoringData("IoT Data")
+                .build();
+
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(projectRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        CarbonNeutralProjectResponse response = service.verifyProject(admin, req);
+
+        assertNotNull(response);
+        verify(certificateGateService, never()).assertReviewerQualifiedByUserId(any());
+        assertEquals(0, new BigDecimal("120.00").compareTo(testProject.getIssuedCredits()));
+        assertEquals(0, new BigDecimal("120.00").compareTo(testProject.getActualReduction()));
+        assertEquals(CarbonNeutralProjectService.VERIFY_STATUS_VERIFIED, testProject.getVerificationStatus());
+        assertEquals(CarbonNeutralProjectService.STATUS_COMPLETED, testProject.getStatus());
+    }
+
+    @Test
+    @DisplayName("G-06: completeCertification-非管理员审核员资格证失效时拦截(7002)")
+    void completeCertification_reviewerNotQualified_throws7002() {
+        JwtUserDetails reviewer = JwtUserDetails.builder()
+                .userId(2L)
+                .username("reviewer")
+                .roles(List.of("REVIEWER"))
+                .build();
+
+        doThrow(BusinessException.of(ErrorCode.QUALIFICATION_REQUIRED, "error.qualification.required"))
+                .when(certificateGateService).assertReviewerQualifiedByUserId(2L);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.completeCertification(reviewer, 1L));
+
+        assertEquals(ErrorCode.QUALIFICATION_REQUIRED, ex.getCode());
+        verify(projectRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("G-07: completeCertification-管理员执行认证时豁免资格证门禁并生成CNE证书")
+    void completeCertification_adminExempted_success() {
+        JwtUserDetails admin = JwtUserDetails.builder()
+                .userId(99L)
+                .username("admin")
+                .roles(List.of("ADMIN"))
+                .build();
+        testProject.setCertStatus(CarbonNeutralProjectService.CERT_STATUS_PENDING);
+
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(projectRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(creditEventRepository.existsByEnterpriseIdAndEventTypeAndDeletedFalse(anyLong(), anyInt()))
+                .thenReturn(false);
+
+        CarbonNeutralProjectResponse response = service.completeCertification(admin, 1L);
+
+        assertNotNull(response);
+        verify(certificateGateService, never()).assertReviewerQualifiedByUserId(any());
+        assertEquals(CarbonNeutralProjectService.CERT_STATUS_CERTIFIED, testProject.getCertStatus());
+        assertNotNull(testProject.getCertNo());
+        assertTrue(testProject.getCertNo().matches("^CNE-\\d{4}-\\d{6}$"));
+        verify(projectRepository, times(1)).save(testProject);
+    }
+
+    // ==================== 业务边界与缺口守恒测试用例 (B-01 ~ B-06) ====================
+
+    @Test
+    @DisplayName("B-01: useCredits-抵扣申请量为非正数时拦截(3006)")
+    void useCredits_negativeAmount_throws3006() {
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(testEnterprise));
+
+        BusinessException exNegative = assertThrows(BusinessException.class,
+                () -> service.useCredits(testUser, 1L, new BigDecimal("-10")));
+        assertEquals(3006, exNegative.getCode());
+        assertEquals("使用数量必须大于0", exNegative.getMessage());
+
+        BusinessException exZero = assertThrows(BusinessException.class,
+                () -> service.useCredits(testUser, 1L, BigDecimal.ZERO));
+        assertEquals(3006, exZero.getCode());
+        assertEquals("使用数量必须大于0", exZero.getMessage());
+
+        verify(projectRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("B-02: useCredits-申请量超过项目可用碳信用余额时拦截(3004)")
+    void useCredits_amountExceedsAvailable_throws3004() {
+        testProject.setIssuedCredits(new BigDecimal("100.00"));
+        testProject.setUsedCredits(BigDecimal.ZERO);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(testEnterprise));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.useCredits(testUser, 1L, new BigDecimal("200.00")));
+
+        assertEquals(3004, ex.getCode());
+        assertEquals("可用碳信用不足", ex.getMessage());
+        verify(projectRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("B-03: useCredits-关联报告超排缺口为零时拦截(3005)")
+    void useCredits_reportZeroShortfall_throws3005() {
+        testProject.setIssuedCredits(new BigDecimal("100.00"));
+        testProject.setUsedCredits(BigDecimal.ZERO);
+        CarbonReport report = CarbonReport.builder()
+                .enterpriseId(1L)
+                .scope1Emission(new BigDecimal("100.00"))
+                .quotaAllocatedAmount(new BigDecimal("100.00"))
+                .shortfallOffset(BigDecimal.ZERO)
+                .build();
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findByIdAndDeletedFalse(10L)).thenReturn(Optional.of(report));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.useCredits(testUser, 1L, new BigDecimal("10.00"), 10L));
+
+        assertEquals(3005, ex.getCode());
+        assertEquals("该报告没有超排缺口，无需抵扣", ex.getMessage());
+        verify(carbonReportRepository, never()).save(any());
+        verify(projectRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("B-04: useCredits-抵扣量超过报告实时超排缺口时拦截并带精确差额信息(3005)")
+    void useCredits_amountExceedsReportGap_throws3005() {
+        testProject.setIssuedCredits(new BigDecimal("100.00"));
+        testProject.setUsedCredits(BigDecimal.ZERO);
+        CarbonReport report = CarbonReport.builder()
+                .enterpriseId(1L)
+                .scope1Emission(new BigDecimal("115.00"))
+                .quotaAllocatedAmount(new BigDecimal("100.00"))
+                .shortfallOffset(BigDecimal.ZERO)
+                .build();
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findByIdAndDeletedFalse(10L)).thenReturn(Optional.of(report));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.useCredits(testUser, 1L, new BigDecimal("20.00"), 10L));
+
+        assertEquals(3005, ex.getCode());
+        assertTrue(ex.getMessage().contains("当前缺口 15.00 吨") && ex.getMessage().contains("本次抵扣 20.00 吨"));
+        verify(carbonReportRepository, never()).save(any());
+        verify(projectRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("B-05: useCredits-跨企业报告抵扣防线拦截(3005)")
+    void useCredits_crossEnterpriseReport_throws3005() {
+        testProject.setIssuedCredits(new BigDecimal("100.00"));
+        testProject.setUsedCredits(BigDecimal.ZERO);
+        CarbonReport reportOther = CarbonReport.builder()
+                .enterpriseId(2L) // 归属企业 2
+                .scope1Emission(new BigDecimal("150.00"))
+                .quotaAllocatedAmount(new BigDecimal("100.00"))
+                .build();
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findByIdAndDeletedFalse(10L)).thenReturn(Optional.of(reportOther));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.useCredits(testUser, 1L, new BigDecimal("10.00"), 10L));
+
+        assertEquals(3005, ex.getCode());
+        assertEquals("只能抵扣本企业的碳排放报告缺口", ex.getMessage());
+        verify(carbonReportRepository, never()).save(any());
+        verify(projectRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("B-06: useCredits-合法抵扣实现双向账本原子更新与守恒")
+    void useCredits_validAmount_atomicDualLedgerUpdated() {
+        testProject.setIssuedCredits(new BigDecimal("100.00"));
+        testProject.setUsedCredits(BigDecimal.ZERO);
+        CarbonReport report = CarbonReport.builder()
+                .enterpriseId(1L)
+                .scope1Emission(new BigDecimal("150.00"))
+                .quotaAllocatedAmount(new BigDecimal("100.00"))
+                .shortfallOffset(BigDecimal.ZERO)
+                .build();
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(testEnterprise));
+        when(carbonReportRepository.findByIdAndDeletedFalse(10L)).thenReturn(Optional.of(report));
+        when(carbonReportRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(projectRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        CarbonNeutralProjectResponse response = service.useCredits(testUser, 1L, new BigDecimal("30.00"), 10L);
+
+        assertNotNull(response);
+        assertEquals(0, new BigDecimal("30.00").compareTo(testProject.getUsedCredits()));
+        assertEquals(0, new BigDecimal("30.00").compareTo(report.getShortfallOffset()));
+        assertEquals(0, new BigDecimal("20.00").compareTo(service.currentShortfall(report)));
+        verify(carbonReportRepository, times(1)).save(report);
+        verify(projectRepository, times(1)).save(testProject);
+    }
+
+    // ==================== 首发加分与证书编号冲突测试用例 (I-01 ~ I-02, D-01) ====================
+
+    @Test
+    @DisplayName("I-01: completeCertification-企业首个项目认证发放+10信誉分奖励")
+    void completeCertification_firstTime_awardsBonusPoints() {
+        testProject.setCertStatus(CarbonNeutralProjectService.CERT_STATUS_PENDING);
+        testProject.setProjectNo("CNP202611250001");
+        JwtUserDetails admin = JwtUserDetails.builder()
+                .userId(99L)
+                .username("admin")
+                .roles(List.of("ADMIN"))
+                .build();
+
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(projectRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(creditEventRepository.existsByEnterpriseIdAndEventTypeAndDeletedFalse(
+                1L, CreditEventTypeEnum.CARBON_NEUTRAL_CERTIFIED.getCode())).thenReturn(false);
+
+        CarbonNeutralProjectResponse response = service.completeCertification(admin, 1L);
+
+        assertNotNull(response);
+        verify(creditScoreService, times(1)).addBonusPoints(
+                eq(1L),
+                eq(CreditEventTypeEnum.CARBON_NEUTRAL_CERTIFIED.getDefaultPoints()),
+                contains("CNP202611250001"),
+                eq(99L),
+                eq(CreditEventTypeEnum.CARBON_NEUTRAL_CERTIFIED));
+    }
+
+    @Test
+    @DisplayName("I-02: completeCertification-企业后续项目认证自动幂等跳过加分")
+    void completeCertification_repeatedTime_skipsBonusPoints() {
+        testProject.setCertStatus(CarbonNeutralProjectService.CERT_STATUS_PENDING);
+        testProject.setProjectNo("CNP202611250002");
+        JwtUserDetails admin = JwtUserDetails.builder()
+                .userId(99L)
+                .username("admin")
+                .roles(List.of("ADMIN"))
+                .build();
+
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(projectRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(creditEventRepository.existsByEnterpriseIdAndEventTypeAndDeletedFalse(
+                1L, CreditEventTypeEnum.CARBON_NEUTRAL_CERTIFIED.getCode())).thenReturn(true);
+
+        CarbonNeutralProjectResponse response = service.completeCertification(admin, 1L);
+
+        assertNotNull(response);
+        verify(creditScoreService, never()).addBonusPoints(anyLong(), anyInt(), anyString(), anyLong(), any());
+        assertEquals(CarbonNeutralProjectService.CERT_STATUS_CERTIFIED, testProject.getCertStatus());
+        assertNotNull(testProject.getCertNo());
+    }
+
+    @Test
+    @DisplayName("D-01: completeCertification-证书编号并发唯一键冲突转译为3007业务异常")
+    void completeCertification_duplicateCertNo_translatesTo3007() {
+        testProject.setCertStatus(CarbonNeutralProjectService.CERT_STATUS_PENDING);
+        JwtUserDetails admin = JwtUserDetails.builder()
+                .userId(99L)
+                .username("admin")
+                .roles(List.of("ADMIN"))
+                .build();
+
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(projectRepository.save(any())).thenThrow(new DataIntegrityViolationException("Duplicate entry uk_cnp_cert_no"));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.completeCertification(admin, 1L));
+
+        assertEquals(3007, ex.getCode());
+        assertEquals("证书编号生成冲突，请重试", ex.getMessage());
+        assertNotNull(ex.getCause());
+    }
+
+    // ==================== 完整业务链路端到端驱动测试 ====================
+
+    @Test
+    @DisplayName("L-01: 完整链路验证-立项审查->核证签发->最终认证->超排缺口抵扣")
+    void testCompleteProjectLifecycle_approvalVerificationCertificationCreditUse() {
+        // 1. 立项审查通过 (Reviewer approved)
+        JwtUserDetails reviewer = JwtUserDetails.builder().userId(2L).username("reviewer").roles(List.of("REVIEWER")).build();
+        testProject.setStatus(CarbonNeutralProjectService.STATUS_PENDING);
+        when(projectRepository.findById(1L)).thenReturn(Optional.of(testProject));
+        when(projectRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.reviewProject(reviewer, 1L, true, "Approved");
+        assertEquals(CarbonNeutralProjectService.STATUS_APPROVED, testProject.getStatus());
+
+        // 2. 启动实施 (Start implementation)
+        when(enterpriseRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(testEnterprise));
+        service.startImplementation(testUser, 1L);
+        assertEquals(CarbonNeutralProjectService.STATUS_IMPLEMENTING, testProject.getStatus());
+
+        // 3. 提交核证申请 (Submit for verification)
+        Reviewer reviewerEntity = Reviewer.builder().userId(3L).build();
+        when(reviewerRepository.findByUserIdAndDeletedFalse(3L)).thenReturn(Optional.of(reviewerEntity));
+        service.submitForVerification(testUser, 1L, 3L);
+        assertEquals(CarbonNeutralProjectService.VERIFY_STATUS_PENDING, testProject.getVerificationStatus());
+
+        // 4. 实测核证与100%签发信用 (Verify project & issue credits)
+        JwtUserDetails verifier = JwtUserDetails.builder().userId(3L).username("verifier").roles(List.of("REVIEWER")).build();
+        ProjectVerificationRequest verifReq = ProjectVerificationRequest.builder()
+                .projectId(1L)
+                .verifiedReduction(new BigDecimal("500.00"))
+                .verificationReport("Verified report")
+                .monitoringData("Continuous emission monitoring")
+                .build();
+        service.verifyProject(verifier, verifReq);
+        assertEquals(CarbonNeutralProjectService.VERIFY_STATUS_VERIFIED, testProject.getVerificationStatus());
+        assertEquals(CarbonNeutralProjectService.STATUS_COMPLETED, testProject.getStatus());
+        assertEquals(0, new BigDecimal("500.00").compareTo(testProject.getIssuedCredits()));
+
+        // 5. 申请认证 (Apply certification)
+        service.applyForCertification(testUser, 1L, "CQC");
+        assertEquals(CarbonNeutralProjectService.CERT_STATUS_PENDING, testProject.getCertStatus());
+
+        // 6. 完成认证 (Complete certification)
+        when(creditEventRepository.existsByEnterpriseIdAndEventTypeAndDeletedFalse(1L, CreditEventTypeEnum.CARBON_NEUTRAL_CERTIFIED.getCode())).thenReturn(false);
+        service.completeCertification(reviewer, 1L);
+        assertEquals(CarbonNeutralProjectService.CERT_STATUS_CERTIFIED, testProject.getCertStatus());
+        assertTrue(testProject.getCertNo().matches("^CNE-\\d{4}-\\d{6}$"));
+
+        // 7. 碳信用抵扣报告超排缺口 (Use credits to offset report shortfall)
+        CarbonReport report = CarbonReport.builder()
+                .enterpriseId(1L)
+                .scope1Emission(new BigDecimal("800.00"))
+                .quotaAllocatedAmount(new BigDecimal("600.00"))
+                .shortfallOffset(BigDecimal.ZERO)
+                .build();
+        when(carbonReportRepository.findByIdAndDeletedFalse(100L)).thenReturn(Optional.of(report));
+        when(carbonReportRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.useCredits(testUser, 1L, new BigDecimal("150.00"), 100L);
+        assertEquals(0, new BigDecimal("150.00").compareTo(testProject.getUsedCredits()));
+        assertEquals(0, new BigDecimal("150.00").compareTo(report.getShortfallOffset()));
+        assertEquals(0, new BigDecimal("50.00").compareTo(service.currentShortfall(report)));
     }
 }

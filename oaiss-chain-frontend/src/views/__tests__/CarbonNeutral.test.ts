@@ -87,13 +87,7 @@ describe('CarbonNeutral.vue', () => {
     setActivePinia(createPinia())
   })
 
-  it('组件正确渲染', () => {
-    const wrapper = mountComponent()
-    expect(wrapper.exists()).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('页面加载时调用API', async () => {
+  it('页面加载时调用API拉取项目列表', async () => {
     const wrapper = mountComponent()
     await flushPromises()
     expect(getMyProjects).toHaveBeenCalled()
@@ -105,17 +99,6 @@ describe('CarbonNeutral.vue', () => {
     const wrapper = mountComponent()
     await flushPromises()
     expect(ElMessage.error).toHaveBeenCalled()
-    wrapper.unmount()
-  })
-
-  it('组件渲染数据', async () => {
-    vi.mocked(getMyProjects).mockResolvedValueOnce({
-      items: [{ id: 1, status: 1 }] as never,
-      total: 1,
-    } as never)
-    const wrapper = mountComponent()
-    await flushPromises()
-    expect(getMyProjects).toHaveBeenCalled()
     wrapper.unmount()
   })
 })

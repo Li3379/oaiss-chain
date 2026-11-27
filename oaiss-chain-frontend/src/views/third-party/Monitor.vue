@@ -34,9 +34,22 @@ import FilterBar from '../../components/pen/FilterBar.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
+import AiAssistantFab from '../../components/AiAssistantFab.vue'
+import { useAiContext } from '../../composables/useAiContext'
+import { useAppStore } from '../../store'
 import type { CarbonReport, ThirdPartyOrg, ThirdPartyStatistics, TradeResponse } from '../../types'
 
 const { t } = useI18n()
+const appStore = useAppStore()
+const { setAiContext } = useAiContext()
+const aiFabRef = ref<{ open?: () => void } | null>(null)
+
+const onDiagnoseEnterprise = (row: CarbonReport) => {
+  if (row.enterpriseId) {
+    setAiContext({ page: 'monitor', entityType: 'ENTERPRISE', entityId: row.enterpriseId })
+    aiFabRef.value?.open?.()
+  }
+}
 
 const statistics = ref<ThirdPartyStatistics>({
   totalReports: 0,
@@ -483,6 +496,18 @@ onMounted(() => {
         <el-table-column prop="submitTime" :label="t('monitor.colSubmitTime')" min-width="170">
           <template #default="{ row }">{{ formatDateTime(row.submitTime || row.createdAt) }}</template>
         </el-table-column>
+        <el-table-column :label="t('common.operation')" width="160" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              link
+              type="primary"
+              data-testid="ai-inference-btn"
+              @click="onDiagnoseEnterprise(row)"
+            >
+              {{ t('monitor.btnAiInference') }}
+            </el-button>
+          </template>
+        </el-table-column>
       </el-table>
 
       <template #footer>
@@ -636,6 +661,8 @@ onMounted(() => {
         />
       </template>
     </DataPanel>
+
+    <AiAssistantFab ref="aiFabRef" :role="appStore.role" page="monitor" entity-type="ENTERPRISE" />
   </section>
 </template>
 

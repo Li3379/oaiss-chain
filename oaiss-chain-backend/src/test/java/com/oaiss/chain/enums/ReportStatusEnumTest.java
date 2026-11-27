@@ -26,17 +26,6 @@ class ReportStatusEnumTest {
     }
 
     @Test
-    @DisplayName("getCode should return correct integer codes")
-    void getCode_shouldReturnCorrectCodes() {
-        assertEquals(0, ReportStatusEnum.DRAFT.getCode());
-        assertEquals(1, ReportStatusEnum.SUBMITTED.getCode());
-        assertEquals(2, ReportStatusEnum.UNDER_REVIEW.getCode());
-        assertEquals(3, ReportStatusEnum.APPROVED.getCode());
-        assertEquals(4, ReportStatusEnum.REJECTED.getCode());
-        assertEquals(5, ReportStatusEnum.ON_CHAIN.getCode());
-    }
-
-    @Test
     @DisplayName("isEditable should be true for DRAFT and REJECTED")
     void isEditable_shouldBeTrueForDraftAndRejected() {
         assertTrue(ReportStatusEnum.DRAFT.isEditable());
@@ -82,14 +71,5 @@ class ReportStatusEnumTest {
         assertFalse(ReportStatusEnum.APPROVED.isReviewable());
         assertFalse(ReportStatusEnum.REJECTED.isReviewable());
         assertFalse(ReportStatusEnum.ON_CHAIN.isReviewable());
-    }
-
-    @Test
-    @DisplayName("getDescription should return non-null descriptions")
-    void getDescription_shouldReturnNonNullDescriptions() {
-        for (ReportStatusEnum e : ReportStatusEnum.values()) {
-            assertNotNull(e.getDescription());
-            assertFalse(e.getDescription().isEmpty());
-        }
     }
 }

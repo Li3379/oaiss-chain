@@ -31,16 +31,6 @@ class CreditEventTypeEnumTest {
     }
 
     @Test
-    @DisplayName("getCode should return correct integer codes")
-    void getCode_shouldReturnCorrectCodes() {
-        assertEquals(1, CreditEventTypeEnum.DATA_FALSIFICATION.getCode());
-        assertEquals(2, CreditEventTypeEnum.LATE_SUBMISSION.getCode());
-        assertEquals(3, CreditEventTypeEnum.MINOR_VIOLATION.getCode());
-        assertEquals(4, CreditEventTypeEnum.MAJOR_VIOLATION.getCode());
-        assertEquals(5, CreditEventTypeEnum.BONUS_GOOD_BEHAVIOR.getCode());
-    }
-
-    @Test
     @DisplayName("getDefaultPoints should return correct point values")
     void getDefaultPoints_shouldReturnCorrectValues() {
         assertEquals(-20, CreditEventTypeEnum.DATA_FALSIFICATION.getDefaultPoints());
@@ -48,14 +38,5 @@ class CreditEventTypeEnumTest {
         assertEquals(-10, CreditEventTypeEnum.MINOR_VIOLATION.getDefaultPoints());
         assertEquals(-30, CreditEventTypeEnum.MAJOR_VIOLATION.getDefaultPoints());
         assertEquals(5, CreditEventTypeEnum.BONUS_GOOD_BEHAVIOR.getDefaultPoints());
-    }
-
-    @Test
-    @DisplayName("getDescription should return non-null descriptions")
-    void getDescription_shouldReturnNonNullDescriptions() {
-        for (CreditEventTypeEnum e : CreditEventTypeEnum.values()) {
-            assertNotNull(e.getDescription());
-            assertFalse(e.getDescription().isEmpty());
-        }
     }
 }

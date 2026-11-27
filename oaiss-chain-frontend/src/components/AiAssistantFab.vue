@@ -71,6 +71,11 @@ function openFullAssistant(): void {
     : {}
   void router.push({ path: aiRoutePath.value, query })
 }
+
+defineExpose({
+  open: () => { drawerVisible.value = true },
+  drawerVisible,
+})
 </script>
 
 <template>

@@ -99,12 +99,6 @@ describe('CreditScore.vue', () => {
     setActivePinia(createPinia())
   })
 
-  it('组件正确渲染', () => {
-    const wrapper = mountComponent()
-    expect(wrapper.exists()).toBe(true)
-    wrapper.unmount()
-  })
-
   it('页面加载时调用API', async () => {
     const wrapper = mountComponent()
     await flushPromises()

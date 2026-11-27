@@ -26,4 +26,13 @@ public interface CreditEventRepository extends JpaRepository<CreditEvent, Long> 
      * 该企业是否已存在指定类型的事件（碳中和认证加分幂等判据：每企业只加一次）。
      */
     boolean existsByEnterpriseIdAndEventTypeAndDeletedFalse(Long enterpriseId, Integer eventType);
+
+    /**
+     * 查询企业在指定时间之后的信誉事件（用于信誉骤降探针）
+     */
+    @org.springframework.data.jpa.repository.Query(
+            "SELECT e FROM CreditEvent e WHERE e.enterpriseId = :enterpriseId AND e.triggeredAt >= :since AND e.deleted = false")
+    java.util.List<CreditEvent> findByEnterpriseIdAndTriggeredAtAfterAndDeletedFalse(
+            @org.springframework.data.repository.query.Param("enterpriseId") Long enterpriseId,
+            @org.springframework.data.repository.query.Param("since") java.time.LocalDateTime since);
 }

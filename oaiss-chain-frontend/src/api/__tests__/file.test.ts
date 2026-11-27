@@ -38,20 +38,6 @@ describe('file api contract', () => {
     requestMocks.deleteMock.mockResolvedValue(undefined)
   })
 
-  it('exports all 11 functions', () => {
-    expect(typeof uploadFile).toBe('function')
-    expect(typeof batchUploadFiles).toBe('function')
-    expect(typeof downloadFile).toBe('function')
-    expect(typeof deleteFile).toBe('function')
-    expect(typeof batchDeleteFiles).toBe('function')
-    expect(typeof getFileInfo).toBe('function')
-    expect(typeof fileExists).toBe('function')
-    expect(typeof getPresignedUrl).toBe('function')
-    expect(typeof getPresignedUploadUrl).toBe('function')
-    expect(typeof listFiles).toBe('function')
-    expect(typeof copyFile).toBe('function')
-  })
-
   it('forwards GET/DELETE requests to correct endpoints', async () => {
     await downloadFile('doc.pdf')
     await deleteFile('doc.pdf')

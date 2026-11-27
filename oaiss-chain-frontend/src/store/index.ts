@@ -1,5 +1,5 @@
 import { createPinia, defineStore } from 'pinia'
-import { ROLE, ROLE_HOME, ROLE_LABEL, type RoleType } from '../config/menu'
+import { ROLE, ROLE_HOME, ROLE_LABEL, SYSTEM_DESC, SYSTEM_TITLE, type RoleType } from '../config/menu'
 import { getAccessToken, setTokens, clearTokens, isTokenExpired, parseJwtPayload } from '../utils/auth'
 
 export const pinia = createPinia()
@@ -69,12 +69,23 @@ export const useAppStore = defineStore('app', {
   state: () => ({
     // pen 壳层默认呈现 72px 图标栏；展开为 260px 抽屉由用户主动切换
     sidebarCollapsed: true,
-    systemTitle: 'layout.title',
     ...resolveInitialState(),
   }),
   getters: {
     roleLabel: (state) => (state.role ? ROLE_LABEL[state.role] : 'layout.notLoggedIn'),
     homePath: (state) => (state.role ? ROLE_HOME[state.role] : '/official-home'),
+    /**
+     * 顶栏系统名：**按角色区分**。
+     *
+     * 原实现是全角色共用的常量 `layout.title = '碳资产监管后台'`，于是企业用户
+     * 登录后自己的顶栏写着「碳资产监管后台 / 环保与低碳监管系统框架」，旁边还挂
+     * 一个「监管模式」标签——角色错位：企业是被监管方，不是监管方。
+     *
+     * 未登录（无 role）时才回退到通用名，避免登录页/错误页出现空标题。
+     */
+    systemTitle: (state) => (state.role ? SYSTEM_TITLE[state.role] : 'layout.title'),
+    /** 顶栏副标题，与 `systemTitle` 同源按角色取用（两行不能互相矛盾）。 */
+    systemDesc: (state) => (state.role ? SYSTEM_DESC[state.role] : 'layout.systemDesc'),
   },
   actions: {
     toggleSidebar() {

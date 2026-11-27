@@ -28,7 +28,7 @@ public class MlServiceConfig {
     private String url = "http://localhost:8001";
     private String secret = "";
     private Duration connectTimeout = Duration.ofSeconds(5);
-    private Duration readTimeout = Duration.ofSeconds(30);
+    private Duration readTimeout = Duration.ofSeconds(60);
 
     @Bean
     public WebClient mlWebClient(WebClient.Builder webClientBuilder) {

@@ -378,7 +378,9 @@ onMounted(() => {
 
           <div class="system-meta">
             <div class="system-title">{{ t(appStore.systemTitle) }}</div>
-            <div class="system-subtitle">{{ t('layout.systemDesc') }}</div>
+            <!-- 副标题与主标题同源按角色取用：主标题改成「企业碳资产管理台」后，
+                 若副标题仍是「环保与低碳监管系统框架」，两行会互相矛盾。 -->
+            <div class="system-subtitle">{{ t(appStore.systemDesc) }}</div>
           </div>
 
           <!-- 分组二级导航：图标栏收敛为 6 项后，组内其余叶子只能从这里进入。
@@ -403,7 +405,9 @@ onMounted(() => {
         </div>
 
         <div class="header-right">
-          <el-tag class="status-tag" effect="dark">{{ t('layout.monitorMode') }}</el-tag>
+          <!-- 「监管模式」只对监管方成立。企业是被监管方，挂着这个标签等于
+               告诉用户「你在监管后台里」，与顶栏标题同样属于角色错位。 -->
+          <el-tag v-if="appStore.role !== ROLE.ENTERPRISE" class="status-tag" effect="dark">{{ t('layout.monitorMode') }}</el-tag>
           <NotificationBell />
           <el-avatar :size="36" class="avatar-icon">
             <el-icon><UserFilled /></el-icon>

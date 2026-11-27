@@ -120,10 +120,11 @@ const NON_PAGE_FILES: Record<string, string> = {
  * 注意 `TradingMarket.vue` **不在**本表：它的 `PageHeader :actions` 已是第三种出口信号，
  * 三项非全 0 就无需豁免。D-16-07 对它「本页内动作充分」的复核结论记在 SUMMARY 的盘点表里，
  * 不占用豁免额度——豁免表只装真正三项皆 0 的页面，否则它就成了橡皮图章。
+ *
+ * `CarbonCoin.vue` 也已移出本表：流水表新增「关联单据」列，`<router-link>` 指向
+ * 报告详情 / 成交详情（`link` 信号非 0），按同一判据不再需要豁免。
  */
 const EXEMPT: Record<string, string> = {
-  'CarbonCoin.vue':
-    '三项出口皆 0，但本页即碳币任务终点：兑换配额弹窗（openRedeemDialog / submitRedeem 等 3 处 @click）就地完成兑换，余额与流水同屏，无「下一步」可去（D-16-07）',
   'TradingP2P.vue':
     '三项出口皆 0，但本页即 P2P 任务终点：发单/确认成交/撤销/查询共 6 处 @click 就地完成，对手方与成交状态都在本页表格内呈现（D-16-07）',
   'UserProfile.vue':

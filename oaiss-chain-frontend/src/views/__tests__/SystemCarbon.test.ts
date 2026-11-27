@@ -69,12 +69,6 @@ describe('SystemCarbon.vue', () => {
     setActivePinia(createPinia())
   })
 
-  it('renders the page shell', () => {
-    const wrapper = mountComponent()
-    expect(wrapper.exists()).toBe(true)
-    wrapper.unmount()
-  })
-
   it('loads paged report data on mount', async () => {
     const wrapper = mountComponent()
     await flushPromises()

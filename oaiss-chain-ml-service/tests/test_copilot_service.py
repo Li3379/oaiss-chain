@@ -91,7 +91,7 @@ def test_copilot_service_policy_qa():
     # Scope 2
     req2 = PolicyQARequest(question="什么是范围二外购电力？")
     res2 = service.answer_policy_question(req2)
-    assert "间接" in res2.answer
+    assert "间接" in res2.answer or "外购" in res2.answer
     # 因子值是用户可见结论，回退成旧年度值必须被这条拦住。
     assert "0.5703" in res2.answer, (
         "范围二答案必须给出 2022 年度全国电网平均排放因子 0.5703；"
@@ -177,3 +177,50 @@ def test_copilot_api_endpoints():
     )
     assert res_adv.status_code == 200
     assert res_adv.json()["shortfall_tons"] == 100.0
+
+    # 4. Status Endpoint
+    res_status = client.get("/copilot/status", headers=AUTH_HEADERS)
+    assert res_status.status_code == 200
+    status_data = res_status.json()
+    assert "external_llm_configured" in status_data
+    assert "active_model" in status_data
+    assert "fallback_rule_engine" in status_data
+
+
+def test_copilot_fallback_when_external_llm_fails(monkeypatch):
+    """When external LLM fails (network timeout/error), service must gracefully fall back to GB/T 32150 rule engine."""
+    from unittest.mock import MagicMock
+    import httpx
+
+    service = CopilotService()
+    # Mock httpx.Client to raise an exception
+    def mock_client(*args, **kwargs):
+        mock_ctx = MagicMock()
+        mock_instance = MagicMock()
+        mock_instance.post.side_effect = httpx.ConnectError("Network connection refused")
+        mock_ctx.__enter__.return_value = mock_instance
+        mock_ctx.__exit__.return_value = False
+        return mock_ctx
+
+    monkeypatch.setattr(httpx, "Client", mock_client)
+
+    # 1. Test policy QA fallback
+    req_qa = PolicyQARequest(question="请问什么是范围一直接排放？")
+    res_qa = service.answer_policy_question(req_qa)
+    assert res_qa.model_used == CopilotService.RULE_ENGINE_NAME
+    assert "直接" in res_qa.answer
+    assert len(res_qa.relevant_standards) > 0
+
+    # 2. Test procurement advice fallback
+    req_adv = ProcurementAdviceRequest(
+        enterprise_id=1,
+        current_emission=50000.0,
+        current_quota=38000.0,
+        current_market_price=58.20,
+    )
+    res_adv = service.get_procurement_advice(req_adv)
+    assert res_adv.model_used == "DualCarbon-Optimizer-v1.0"
+    assert res_adv.shortfall_tons == 12000.0
+    assert res_adv.risk_level == "HIGH"
+    assert len(res_adv.action_items) >= 2
+

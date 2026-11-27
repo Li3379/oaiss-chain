@@ -1,6 +1,24 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { ref } from 'vue'
+
+const mockAdmitted = ref(true)
+const mockBlockReason = ref<string | null>(null)
+
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    t: (key: string) => key,
+    locale: ref('zh-CN'),
+  }),
+}))
+
+vi.mock('../../composables/useCertificateStatus', () => ({
+  useCertificateStatus: vi.fn(() => ({
+    admitted: mockAdmitted,
+    blockReason: mockBlockReason,
+  })),
+}))
 
 vi.mock('../../api/trade', () => ({
   getMyTrades: vi.fn(() => Promise.resolve({ items: [], total: 0, page: 0, size: 10, totalPages: 0 })),
@@ -13,19 +31,23 @@ vi.mock('element-plus', async (importOriginal) => {
   const actual = (await importOriginal() as any)
   return {
     ...actual,
-    ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+    ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
     ElMessageBox: { confirm: vi.fn(() => Promise.resolve()) },
   }
 })
 
 import TradingP2P from '../enterprise/TradingP2P.vue'
-import { getMyTrades } from '../../api/trade'
-import { ElMessage } from 'element-plus'
+import { getMyTrades, confirmTrade } from '../../api/trade'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 const stubs = {
   'el-card': { template: '<div class="el-card"><slot /></div>' },
   'el-breadcrumb': { template: '<div class="el-breadcrumb"><slot /></div>' },
   'el-breadcrumb-item': { template: '<span class="el-breadcrumb-item"><slot /></span>' },
+  'el-tooltip': {
+    template: '<div class="el-tooltip" :data-content="content" :data-disabled="disabled"><slot /></div>',
+    props: ['content', 'disabled', 'placement'],
+  },
   'el-form': {
     template: '<form @submit.prevent><slot /></form>',
     methods: {
@@ -40,17 +62,17 @@ const stubs = {
     emits: ['update:modelValue'],
   },
   'el-button': {
-    template: '<button :disabled="loading" @click="$emit(\'click\')"><slot /></button>',
-    props: ['type', 'size', 'loading', 'link', 'plain'],
+    template: '<button :disabled="loading || disabled" @click="$emit(\'click\')"><slot /></button>',
+    props: ['type', 'size', 'loading', 'link', 'plain', 'disabled'],
     emits: ['click'],
   },
   'el-table': {
-    template: '<table><slot /><slot name="append" /></table>',
+    template: '<table><slot /><slot :row="data[0] || {}" :$index="0" /><slot name="append" /></table>',
     props: ['data', 'border', 'emptyText'],
   },
   'el-table-column': {
-    template: '<td><slot :row="{}" :$index="0" /></td>',
-    props: ['prop', 'label', 'minWidth', 'width', 'fixed', 'showOverflowTooltip'],
+    template: '<td><slot :row="row ?? {}" :$index="0" /></td>',
+    props: ['prop', 'label', 'minWidth', 'width', 'fixed', 'showOverflowTooltip', 'row'],
   },
   'el-tag': { template: '<span class="el-tag"><slot /></span>', props: ['type'] },
   'el-pagination': {
@@ -87,12 +109,8 @@ describe('TradingP2P.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     setActivePinia(createPinia())
-  })
-
-  it('renders successfully', () => {
-    const wrapper = mountComponent()
-    expect(wrapper.exists()).toBe(true)
-    wrapper.unmount()
+    mockAdmitted.value = true
+    mockBlockReason.value = null
   })
 
   it('loads p2p trades from backend on mount', async () => {
@@ -177,6 +195,105 @@ describe('TradingP2P.vue', () => {
     await flushPromises()
 
     expect(getMyTrades).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('blocks trade confirmation with warning when enterprise admission is invalid', async () => {
+    mockAdmitted.value = false
+    mockBlockReason.value = null
+
+    const trade = {
+      id: 1,
+      tradeNo: 'TRX-1',
+      tradeType: 2,
+      sellerId: 1,
+      sellerName: 'Seller',
+      buyerId: 2,
+      buyerName: 'Buyer',
+      quantity: 50,
+      unitPrice: 10,
+      totalAmount: 500,
+      reportId: 0,
+      status: 0,
+      statusText: 'Pending',
+      tradeTypeText: 'P2P',
+      remark: '',
+      blockchainTxHash: '',
+      completedAt: '',
+      createdAt: '2026-05-31 12:00:00',
+    }
+
+    vi.mocked(getMyTrades).mockResolvedValueOnce({
+      items: [trade],
+      total: 1,
+      page: 0,
+      size: 10,
+      totalPages: 1,
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      admitted: boolean
+      onConfirmTrade: (row: typeof trade) => Promise<void>
+    }
+    expect(vm.admitted).toBe(false)
+
+    await vm.onConfirmTrade(trade)
+    expect(ElMessage.warning).toHaveBeenCalledWith('tradingP2P.confirmAdmissionBlocked')
+    expect(confirmTrade).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('allows trade confirmation when enterprise admission is valid', async () => {
+    mockAdmitted.value = true
+    mockBlockReason.value = null
+
+    const trade = {
+      id: 1,
+      tradeNo: 'TRX-1',
+      tradeType: 2,
+      sellerId: 1,
+      sellerName: 'Seller',
+      buyerId: 2,
+      buyerName: 'Buyer',
+      quantity: 50,
+      unitPrice: 10,
+      totalAmount: 500,
+      reportId: 0,
+      status: 0,
+      statusText: 'Pending',
+      tradeTypeText: 'P2P',
+      remark: '',
+      blockchainTxHash: '',
+      completedAt: '',
+      createdAt: '2026-05-31 12:00:00',
+    }
+
+    vi.mocked(getMyTrades).mockResolvedValueOnce({
+      items: [trade],
+      total: 1,
+      page: 0,
+      size: 10,
+      totalPages: 1,
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      admitted: boolean
+      onConfirmTrade: (row: typeof trade) => Promise<void>
+    }
+    expect(vm.admitted).toBe(true)
+
+    await vm.onConfirmTrade(trade)
+    expect(ElMessageBox.confirm).toHaveBeenCalled()
+    expect(confirmTrade).toHaveBeenCalledWith(1)
+    expect(ElMessage.success).toHaveBeenCalledWith('tradingP2P.confirmSuccess')
+
     wrapper.unmount()
   })
 })

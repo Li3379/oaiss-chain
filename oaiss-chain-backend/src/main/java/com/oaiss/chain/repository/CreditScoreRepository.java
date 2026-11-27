@@ -23,6 +23,13 @@ public interface CreditScoreRepository extends JpaRepository<CreditScore, Long> 
     Optional<CreditScore> findByEnterpriseIdAndDeletedFalse(Long enterpriseId);
 
     /**
+     * 根据企业ID查询信誉分（悲观写锁）
+     */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("SELECT c FROM CreditScore c WHERE c.enterpriseId = :enterpriseId AND c.deleted = false")
+    Optional<CreditScore> findByEnterpriseIdForUpdate(@org.springframework.data.repository.query.Param("enterpriseId") Long enterpriseId);
+
+    /**
      * 根据企业ID集合批量查询信誉分（撮合排序批量解析，避免 N+1 查询）
      */
     List<CreditScore> findByEnterpriseIdInAndDeletedFalse(Collection<Long> enterpriseIds);
