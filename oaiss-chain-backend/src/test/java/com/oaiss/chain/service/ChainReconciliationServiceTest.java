@@ -647,6 +647,40 @@ class ChainReconciliationServiceTest {
                 "脱硫口径不一致必须上榜，实际: " + fields);
     }
 
+    /**
+     * 反向守卫之三（2026-11-28 / RV-01）：库侧申报**非零**、链侧为 {@code "0"} → 仍是差异。
+     *
+     * <p><b>这条守的是 {@code checkDecimal} 里的 {@code db == null} 合取项。</b>
+     * 放行语句是 {@code db == null && chain != null && chain.signum() == 0}——
+     * 三个条件缺一不可。若有人把 {@code db == null} 删掉（只判「链侧是 0」就放行），
+     * 那么「本企业申报了 99.5 吨脱硫排放、链上却记为 0」这种**口径不一致 + 可能的漏算**
+     * 会被静默放行，对账从此看不见这一类问题。</p>
+     *
+     * <p>上面的 {@code declaredZeroVersusUndeclaredChain} 覆盖的是 db=0/chain=null，
+     * 删除 {@code db == null} 后那条**仍然绿**（chain 是 null，条件本来就 false），
+     * 所以必须另立这一条才能钉死该合取项。变异验证：删掉 {@code db == null} 时本用例变红。</p>
+     */
+    @Test
+    @DisplayName("反向守卫：库侧申报非零、链侧 0 → 仍必须报差异（钉死 db == null 合取项）")
+    void reconcile_declaredNonZeroVersusChainZero_isStillMismatch() {
+        alignAllFields();
+        // 库侧显式申报 desulf=99.5（非零）
+        onChainReport.setEmissionData("{\"desulf\":99.5}");
+        // 链侧是「申报了 0」（不是未申报的空串）
+        String snap = v2Snapshot("tx-001").replace("\"desulfEmission\":\"\"", "\"desulfEmission\":\"0\"");
+        stubAll(List.of(onChainReport));
+        when(blockchainService.queryReportSnapshot(ReportLedgerRef.of(1L, "CR-001"))).thenReturn(snap);
+
+        var result = chainReconciliationService.reconcile(1, 10);
+
+        assertTrue(result.getContentMismatch() >= 1,
+                "库侧非零（99.5）与链侧 0 不是同一事实，不得被「链侧为 0」放行");
+        @SuppressWarnings("unchecked")
+        var fields = (List<Object>) result.getDetails().get(0).get("mismatchFields");
+        assertTrue(fields != null && fields.contains("desulfEmission"),
+                "非零 vs 0 必须上榜，实际: " + fields);
+    }
+
     // ==================== Phase 22 读回键：对账必须传完整身份 ====================
     //
     // 棘轮记录（2026-11-27）：

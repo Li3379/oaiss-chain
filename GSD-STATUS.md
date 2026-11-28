@@ -91,12 +91,12 @@
 
 | ID | 问题 | 来源 | 严重度 |
 | :--- | :--- | :--- | :--- |
-| RV-01 | `ChainReconciliationService:507` 去掉 `db == null` 合取项后 27/27 仍绿——该分支无守卫；「库侧非零 / 链侧 0」方向无专测 | Phase 21 变异复核 | WARNING |
+| RV-01 | ~~去掉 `db == null` 合取项后 27/27 仍绿~~ **已关闭**：新增守卫 `reconcile_declaredNonZeroVersusChainZero_isStillMismatch`（库侧 99.5 / 链侧 0 必须判差异）。**变异实测**：删掉 `db == null` → 28 跑 1 失败（正是该用例）→ 复原 → 28/0 | Phase 21 变异复核 | **已修** |
 | RV-02 | ~~`smoke-validate-startup.sh` 的 cleanup 按端口反查杀进程，端口被占用分支会杀占用者~~ **已关闭（`7bd98cf`）**：改为只杀 `BACKEND_PID` 进程树（`taskkill /T /F`），不再按端口猜归属；负向实测占用者同 PID 仍在监听 | Phase 18 | **已修** |
-| RV-03 | `QuotaAccountRepository.findByEnterpriseIdInAndDeletedFalse` / `existsByEnterpriseIdAndDeletedFalse` 零生产调用 | Phase 18 | 未修 |
-| RV-04 | ML `copilot.py:23-25` 仍 `default=0.0`（把 null 复原成 0），与「读不到≠没有」冲突 | Phase 21 | 未修 |
-| RV-05 | 精确核算/估算器存量报告导出仍被两数守卫拒绝且文案失真 | Phase 21 | 未排期 |
-| RV-06 | 参数「填了但全非法」时哨兵会追加第二条不准确原因 | Phase 21 | WARNING |
+| RV-03 | `QuotaAccountRepository` 两个方法零生产调用 | Phase 18 | **wontfix**：两法由 `QuotaAccountRepositoryTest` 覆盖、属保留的查询面；删除要连测试一并删并重验全部 phase，零功能收益 |
+| RV-04 | ~~ML 把 null 复原成 0.0~~ **已修**：`schemas/copilot.py` 三个范围字段 `default=None`（未提供），service 侧 `_line()` 写「未提供（不可当作 0）」、未知不参与百分比；兜底解析只在真解析出数值时覆盖。ML 13 passed | Phase 21 | **已修** |
+| RV-05 | ~~导出拒绝文案失真~~ **已修**：改为「该报告不是通过国标参数模板填报的，无法导出为国标核算参数表；如需归档请使用打印 / 导出 PDF」。原句对精确核算存量报告是半句假话（它们确实用了 25 参，只是非模板填报），且没给替代路径。两处断言同步 | Phase 21 | **已修** |
+| RV-06 | 参数「填了但全非法」时哨兵追加第二条原因 | Phase 21 | **wontfix（试过并撤回）**：加「行内已有错误就跳过哨兵」后 `TemplateParserTest` 10 条既有断言失败，而那些场景（年份填错、参数一个没填）哨兵本是准确的；文案里的「有效」已覆盖「填了但不合法」。为一个 WARNING 打破 10 条刻意契约不划算，代码已还原并留注释 |
 | RV-07 | ~~端点数 174 → 176 未回填基线~~ **已关闭（`cb6f444`）**：DEV-GUIDE / PROJECT / 第三方 API 规范三处均 176，`doc-verify` 报「实际=176 文档期望=176」精确相等；另修掉 API 规范 allowlist 盲区与 DEV-GUIDE:239 单元格自相矛盾 | Phase 20 | **已修** |
 
 ### Requirements 漂移（已就地更正）

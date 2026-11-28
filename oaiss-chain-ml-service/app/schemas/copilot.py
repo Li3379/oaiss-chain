@@ -18,10 +18,17 @@ class ReportAnalysisRequest(BaseModel):
         default="2026-Q4", max_length=50, description="Accounting period"
     )
     total_emission: float = Field(..., ge=0.0, description="Total emissions in tCO2e")
-    scope1_emission: float = Field(default=0.0, ge=0.0, description="Scope 1 emissions")
-    scope2_emission: float = Field(default=0.0, ge=0.0, description="Scope 2 emissions")
-    desulf_emission: float = Field(
-        default=0.0, ge=0.0, description="Desulfurization emissions"
+    # 2026-11-28（RV-04）：默认值由 0.0 改为 None（未提供）。
+    # 原默认值让「调用方没传」与「确实是 0」不可区分，模型会把未知尺寸渲染成
+    # 「范围一 0.00 tCO2e (0.0%)」——那是编造事实。本项目的契约是「读不到 ≠ 没有」。
+    scope1_emission: float | None = Field(
+        default=None, ge=0.0, description="Scope 1 emissions; None = not provided"
+    )
+    scope2_emission: float | None = Field(
+        default=None, ge=0.0, description="Scope 2 emissions; None = not provided"
+    )
+    desulf_emission: float | None = Field(
+        default=None, ge=0.0, description="Desulfurization emissions; None = not provided"
     )
     emission_details: Any | None = Field(
         default=None, description="Structured emission details or JSON"

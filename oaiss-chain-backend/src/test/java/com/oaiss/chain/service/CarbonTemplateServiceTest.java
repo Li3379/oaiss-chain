@@ -560,7 +560,7 @@ class CarbonTemplateServiceTest {
 
         assertEquals(ErrorCode.DATA_FORMAT_ERROR, ex.getCode().intValue(),
                 "两数报告导出的业务码必须是 3003，实际: " + ex.getCode());
-        assertTrue(ex.getMessage().contains("本报告未使用国标参数模板"),
+        assertTrue(ex.getMessage().contains("不是通过国标参数模板填报的"),
                 "拒绝文案必须写明未使用国标参数模板，实际: " + ex.getMessage());
     }
 
@@ -593,7 +593,7 @@ class CarbonTemplateServiceTest {
                     () -> service.exportReportExcel(reviewerUser, id),
                     "载荷 " + payload + " 不得被兜底成 POWGEN_25 导出全空表");
             assertEquals(ErrorCode.DATA_FORMAT_ERROR, ex.getCode().intValue());
-            assertTrue(ex.getMessage().contains("本报告未使用国标参数模板"),
+            assertTrue(ex.getMessage().contains("不是通过国标参数模板填报的"),
                     "载荷 " + payload + " 的拒绝文案不对，实际: " + ex.getMessage());
             reportId++;
         }
@@ -622,7 +622,7 @@ class CarbonTemplateServiceTest {
         assertEquals(ErrorCode.DATA_FORMAT_ERROR, ex.getCode().intValue());
         assertTrue(ex.getMessage().contains("不支持模板类型"),
                 "「声明了但不认识」是数据损坏，不能误报成「没用国标模板」，实际: " + ex.getMessage());
-        assertFalse(ex.getMessage().contains("本报告未使用国标参数模板"),
+        assertFalse(ex.getMessage().contains("不是通过国标参数模板填报的"),
                 "未知 templateType 不应走两数拒绝分支，实际: " + ex.getMessage());
     }
 

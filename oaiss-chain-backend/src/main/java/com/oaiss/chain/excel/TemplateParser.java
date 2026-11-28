@@ -397,6 +397,11 @@ public final class TemplateParser {
         if (!validValues.isEmpty()) {
             return;
         }
+        // 2026-11-28（RV-06 复核结论：**保持原行为，不改**）
+        // 曾考虑「该行已有别的错误就跳过哨兵」，实测打破 10 条既有断言，且那些场景里
+        // 哨兵本是准确的（例：年份填错、参数一个没填 → 「至少填报 1 项有效核算参数」成立）。
+        // 文案里的「有效」二字已经覆盖了「填了但不合法」，因此不构成误导；
+        // 为一个 WARNING 改掉 10 条刻意契约不划算。详见 GSD-STATUS RV-06。
         // 报在 A 列（该行第一个数据列）：错误必须可定位到一行，而不是散落的某一格。
         collector.add(rowIndex + 1, "核算参数", CellAddress.address(rowIndex, 0),
                 CODE_ALL_PARAMETERS_BLANK, "至少填报 1 项有效核算参数");

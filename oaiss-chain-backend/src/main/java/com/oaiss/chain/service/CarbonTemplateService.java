@@ -94,9 +94,16 @@ public class CarbonTemplateService {
     private final CarbonReportRepository carbonReportRepository;
     private final EnterpriseRepository enterpriseRepository;
 
-    /** 两数报告（无国标参数模板）请求导出时给出的显式拒绝文案。 */
+    /**
+     * 非模板填报的报告请求导出时给出的显式拒绝文案。
+     *
+     * <p><b>2026-11-28 更正（RV-05）：</b>原句是「本报告未使用国标参数模板」，
+     * 对**精确核算 / 估算器填报的存量报告**是半句假话——那些报告确实用了 25 项国标参数，
+     * 只是不是通过模板填报的（缺 {@code templateType} 标记）。真实原因是「没有模板类型标记」，
+     * 不是「没用国标参数」。同时原句没给替代路径，用户会以为数据丢了。</p>
+     */
     static final String MSG_NO_NATIONAL_TEMPLATE =
-            "本报告未使用国标参数模板，不支持导出为国标核算参数表";
+            "该报告不是通过国标参数模板填报的，无法导出为国标核算参数表；如需归档，请使用报告详情页的打印 / 导出 PDF";
 
     /**
      * 导出指定报告的标准国标 Excel 模板（带参填报模板）。

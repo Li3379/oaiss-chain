@@ -179,26 +179,24 @@ class CopilotService:
         s2 = req.scope2_emission
         desulf = req.desulf_emission
 
-        # 如果传入为 0，尝试从 emission_details 解析真实数值
-        if total <= 0 and req.emission_details:
+        # 2026-11-28（RV-04）：s1/s2/desulf 可能是 None（未提供）。
+        # 兜底解析扩大到「总量缺失 **或** 分项缺失」，但只在真的解析出数值时才覆盖，
+        # 绝不把「解析不到」写成 0。
+        if req.emission_details and (total <= 0 or s1 is None or s2 is None):
             try:
                 ed = (
                     req.emission_details
                     if isinstance(req.emission_details, dict)
                     else json.loads(str(req.emission_details))
                 )
-                total = float(ed.get("totalEmission", ed.get("total_emission", 0)) or 0)
-                s1 = float(
-                    ed.get("scope1", 0)
-                    if isinstance(ed.get("scope1"), (int, float))
-                    else 0
-                )
-                s2 = float(
-                    ed.get("scope2", 0)
-                    if isinstance(ed.get("scope2"), (int, float))
-                    else 0
-                )
-                if desulf <= 0 and isinstance(ed.get("desulf"), (int, float)):
+                raw_total = ed.get("totalEmission", ed.get("total_emission"))
+                if isinstance(raw_total, (int, float)):
+                    total = float(raw_total)
+                if s1 is None and isinstance(ed.get("scope1"), (int, float)):
+                    s1 = float(ed.get("scope1"))
+                if s2 is None and isinstance(ed.get("scope2"), (int, float)):
+                    s2 = float(ed.get("scope2"))
+                if desulf is None and isinstance(ed.get("desulf"), (int, float)):
                     desulf = float(ed.get("desulf"))
             except Exception:
                 pass
@@ -209,15 +207,25 @@ class CopilotService:
         if total <= 0:
             return self._insufficient_data_response(req)
 
-        s1_pct = round((s1 / total) * 100, 1)
-        s2_pct = round((s2 / total) * 100, 1)
-        desulf_pct = round((desulf / total) * 100, 1)
+        # None 的语义是「未提供」，不能参与除法（会把未知变成 0.0% 的假结论）。
+        def _pct(v):
+            return None if v is None else round((v / total) * 100, 1)
 
-        primary_source = (
-            "化石燃料直接燃烧排放 (范围一)"
-            if s1 >= s2
-            else "外购电力/热力间接排放 (范围二)"
-        )
+        def _line(label, v):
+            if v is None:
+                return f"{label}: 未提供（不可当作 0）\n"
+            return f"{label}: {v:.2f} tCO2e ({_pct(v)}%)\n"
+
+        s1_pct = _pct(s1)
+        s2_pct = _pct(s2)
+        desulf_pct = _pct(desulf)
+
+        if s1 is None or s2 is None:
+            primary_source = "无法判定（范围一 / 范围二至少一项未提供）"
+        elif s1 >= s2:
+            primary_source = "化石燃料直接燃烧排放 (范围一)"
+        else:
+            primary_source = "外购电力/热力间接排放 (范围二)"
 
         system_prompt = (
             "你是一名具备国家注册碳核查员资格的权威双碳专家，精通 GB/T 32150-2015 工业企业温室气体排放标准。"
@@ -228,10 +236,10 @@ class CopilotService:
             f"企业名称: {req.enterprise_name}\n"
             f"核算周期: {req.accounting_period}\n"
             f"排放总量: {total:.2f} tCO2e\n"
-            f"范围一直接燃烧排放: {s1:.2f} tCO2e ({s1_pct}%)\n"
-            f"范围二外购电力排放: {s2:.2f} tCO2e ({s2_pct}%)\n"
-            f"脱硫过程副产排放: {desulf:.2f} tCO2e ({desulf_pct}%)\n"
-            "请严格按照以下三部分输出：\n"
+            + _line("范围一直接燃烧排放", s1)
+            + _line("范围二外购电力排放", s2)
+            + _line("脱硫过程副产排放", desulf)
+            + "请严格按照以下三部分输出：\n"
             "一、执行概要\n"
             "二、关键诊断发现（请列出至少3条核心要点）\n"
             "三、工艺降碳与技术优化建议（请列出至少3条具有工程可行性的减碳措施）"

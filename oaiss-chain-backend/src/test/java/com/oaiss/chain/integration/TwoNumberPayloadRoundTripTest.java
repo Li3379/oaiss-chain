@@ -417,8 +417,8 @@ class TwoNumberPayloadRoundTripTest extends H2IntegrationTest {
 
         assertEquals(3003, ex.getCode().intValue(),
                 "两数报告导出的业务码必须是 3003（DATA_FORMAT_ERROR），实际: " + ex.getCode());
-        assertTrue(ex.getMessage().contains("本报告未使用国标参数模板"),
-                "拒绝文案必须明确指向「未使用国标参数模板」，实际: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("不是通过国标参数模板填报的"),
+                "拒绝文案必须说明「不是通过国标参数模板填报」，并给出打印/PDF 替代路径，实际: " + ex.getMessage());
     }
 
     @Test
