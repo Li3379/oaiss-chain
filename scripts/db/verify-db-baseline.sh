@@ -308,8 +308,8 @@ else
         CHECKS=$((CHECKS + 1))
         printf '  ✗ flyway_schema_history 必须存在（--require-flyway-history）\n'
         printf '      实际值: 表不存在\n'
-        printf '      期望值: 表必须存在，且含 V1、V2 两行\n'
-        printf '      对应判据: 判据 1（Flyway 只跑 V1、V2，无 BASELINE 行）\n'
+        printf '      期望值: 表必须存在，且含 V1–V4 四行\n'
+        printf '      对应判据: 判据 1（Flyway 只跑 V1–V4，无 BASELINE 行）\n'
     else
         skip_note "flyway_schema_history 不存在：本库由裸客户端灌入，不产生 history（判据 1 的 history 断言由 17-03 在真实库上验；如需硬要求请加 --require-flyway-history）"
     fi
