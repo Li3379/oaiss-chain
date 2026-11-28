@@ -64,11 +64,11 @@ describe('Trade Audit API', () => {
   it('rejectTrade 显式责任主体原样送达（不被缺省值覆盖）', async () => {
     mockedRequest.post.mockResolvedValue(undefined)
 
-    await rejectTrade(100, '卖方交付不实', 'MINOR_VIOLATION', 'SELLER')
+    await rejectTrade(100, '卖方交付不实', 'OTHER', 'SELLER')
 
     expect(mockedRequest.post).toHaveBeenCalledWith('/trade-audit/100/reject', {
       remark: '卖方交付不实',
-      reason: 'MINOR_VIOLATION',
+      reason: 'OTHER',
       responsibleParty: 'SELLER',
     })
   })
