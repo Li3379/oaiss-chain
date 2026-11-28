@@ -267,16 +267,33 @@ class CopilotService:
         )
 
         if not llm_text:
-            summary = (
-                f"本期（{req.accounting_period}）{req.enterprise_name}经核定温室气体排放总量为 {total:,.2f} tCO₂e。"
-                f"结构分析显示，{primary_source}为占比最高的排放源，占比达 {_max_pct()}%。"
-                f"以下结论均由内置规则引擎依据上述申报数值计算得出，未经过第三方复核。"
-            )
-            key_findings = [
-                f"主要排放源锁定：{primary_source}贡献了主要的碳负荷（共 {_main_amount()} 吨，占比 {_max_pct()}%）。",
-                f"范围二电力清洁度：外购电力排放量为 {_num(s2)} 吨，受全国电网平均排放因子影响，绿电消纳比例需以企业购电凭证核实。",
-                f"脱硫过程转化：脱硫工序申报碳排放 {_num(desulf)} 吨（占比 {_pct_txt(desulf_pct)}%），石灰石/碳酸盐消耗台账需由核查员另行核对。",
-            ]
+            # 2026-11-28（RV-04 二次修正）：分项缺失时不要把这些句子「填空」——
+            # 上一版虽然不再抛 TypeError，却会产出「结构分析显示，无法判定（…未提供）
+            # 为占比最高的排放源，占比达 未提供%」这种自相矛盾的散文。
+            # 分项不完整时改走专门的「边界不完整」叙述，不声称任何排放源占比。
+            boundary_incomplete = s1 is None or s2 is None
+            if boundary_incomplete:
+                summary = (
+                    f"本期（{req.accounting_period}）{req.enterprise_name}经核定温室气体排放总量为 {total:,.2f} tCO₂e。"
+                    "但范围一 / 范围二至少一项未提供，**结构占比无法判定**，本报告不做排放源排序。"
+                    "以下结论均由内置规则引擎依据已提供的字段计算得出，未经过第三方复核。"
+                )
+                key_findings = [
+                    "边界不完整：范围一直接燃烧与范围二外购电力未同时提供，无法锁定主要排放源，也无法验证总量构成是否闭合。",
+                    f"已提供字段：范围一 {_num(s1)} 吨、范围二 {_num(s2)} 吨、脱硫过程 {_num(desulf)} 吨（缺失项不可当作 0）。",
+                    "请补齐缺失分项后重新诊断；缺失期间的任何「占比」结论都不成立。",
+                ]
+            else:
+                summary = (
+                    f"本期（{req.accounting_period}）{req.enterprise_name}经核定温室气体排放总量为 {total:,.2f} tCO₂e。"
+                    f"结构分析显示，{primary_source}为占比最高的排放源，占比达 {_max_pct()}%。"
+                    f"以下结论均由内置规则引擎依据上述申报数值计算得出，未经过第三方复核。"
+                )
+                key_findings = [
+                    f"主要排放源锁定：{primary_source}贡献了主要的碳负荷（共 {_main_amount()} 吨，占比 {_max_pct()}%）。",
+                    f"范围二电力清洁度：外购电力排放量为 {_num(s2)} 吨，受全国电网平均排放因子影响，绿电消纳比例需以企业购电凭证核实。",
+                    f"脱硫过程转化：脱硫工序申报碳排放 {_num(desulf)} 吨（占比 {_pct_txt(desulf_pct)}%），石灰石/碳酸盐消耗台账需由核查员另行核对。",
+                ]
             reduction_suggestions = [
                 "针对范围一燃烧优化：建议对锅炉燃烧系统引入风煤动态闭环优化，加强飞灰炉渣含碳量监测（节煤幅度须经能效测试确认）。",
                 "针对范围二间接排放：推荐参与绿色电力交易（绿证绿电），采购屋顶分布式光伏或平价绿电抵扣外购电排放因子。",

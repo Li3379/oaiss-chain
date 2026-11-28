@@ -17,6 +17,37 @@ client = TestClient(app)
 AUTH_HEADERS = {"X-ML-Service-Secret": settings.ml_service_secret}
 
 
+def test_report_analysis_missing_scope_fields_falls_back_without_crash():
+    """RV-04 守卫：分项缺失时规则引擎兜底不得抛错，也不得产出自相矛盾的散文。
+
+    历史两次缺陷：
+      ① 默认值 0.0 把「未提供」当成「确实是 0」，模型渲染出「范围一 0.00 (0.0%)」——
+         编造事实（已改为 None）。
+      ② 改 None 后兜底仍算 max(s1, s2)/格式化 None →
+         `TypeError: '>' not supported between instances of 'NoneType' and 'NoneType'`。
+    因此这里强制 LLM 不可用、分项全缺，断言：不抛错 + 不出现「未提供%」这类填空痕迹 +
+    明确告知边界不完整且不做排放源排序。
+    """
+    service = CopilotService()
+
+    # 强制走规则引擎兜底：LLM 可用与否都不影响本用例要测的分支
+    service._call_llm_if_available = lambda *a, **kw: ("", "builtin-rule-engine")
+
+    req = ReportAnalysisRequest(
+        report_id=181,
+        enterprise_name="绿色能源科技有限公司",
+        accounting_period="2026-Q4",
+        total_emission=1000.0,   # 只有总量，三个分项全部省略
+    )
+    res = service.generate_report_analysis(req)
+
+    text = res.summary + "\n" + "\n".join(res.key_findings)
+    assert "未提供%" not in text, f"不得把缺失值填成「未提供%」：{text}"
+    assert "无法判定（" not in text or "结构占比无法判定" in text, f"不得声称任何排放源占比：{text}"
+    assert "边界不完整" in text, f"应明确告知边界不完整：{text}"
+    assert len(res.key_findings) >= 2
+
+
 def test_copilot_service_report_analysis():
     """Verify report analysis generation, key findings, and SHA-256 hash calculation."""
     service = CopilotService()
