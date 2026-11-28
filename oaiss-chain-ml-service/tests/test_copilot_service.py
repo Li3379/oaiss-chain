@@ -48,6 +48,32 @@ def test_report_analysis_missing_scope_fields_falls_back_without_crash():
     assert len(res.key_findings) >= 2
 
 
+def test_report_analysis_parsed_fallback_missing_scope_does_not_claim_both_filed():
+    """RV-04 守卫（第二处）：LLM 可用但解析出的 findings 不足 2 条时，
+    分项缺失也不得写「均已填报」或「无法判定（…）」这类自相矛盾/假陈述。
+
+    历史缺陷：同一条兜底在 s1/s2 为 None 时输出
+    「主要排放源锁定为 无法判定（范围一 / 范围二至少一项未提供）（占比 未提供%）」
+    与「范围一 未提供 吨与范围二 未提供 吨**均已填报**」——后者直接与本事实相反。
+    """
+    service = CopilotService()
+    # LLM「可用」但输出过于简陋，解析后 findings < 2 → 进入解析兜底分支
+    service._call_llm_if_available = lambda *a, **kw: ("一、执行概要\n本期排放总体平稳。", "fake-model")
+
+    req = ReportAnalysisRequest(
+        report_id=182,
+        enterprise_name="绿色能源科技有限公司",
+        accounting_period="2026-Q4",
+        total_emission=1000.0,
+    )
+    res = service.generate_report_analysis(req)
+
+    text = res.summary + "\n" + "\n".join(res.key_findings)
+    assert "均已填报" not in text, f"分项缺失时不得声称「均已填报」：{text}"
+    assert "无法判定（" not in text, f"不得把「无法判定（…）」当排放源名：{text}"
+    assert "边界不完整" in text, f"应明确告知边界不完整：{text}"
+
+
 def test_copilot_service_report_analysis():
     """Verify report analysis generation, key findings, and SHA-256 hash calculation."""
     service = CopilotService()

@@ -353,14 +353,28 @@ class CopilotService:
                             suggestions_part.append(clean_item)
 
             summary = summary_part if summary_part else full_text[:220] + "..."
-            key_findings = (
-                findings_part
-                if len(findings_part) >= 2
-                else [
-                    f"主要排放源锁定为 {primary_source}（占比 {_max_pct()}%）。",
-                    f"范围一 {_num(s1)} 吨与范围二 {_num(s2)} 吨均已填报，可按 GB/T 32150-2015 口径复核。",
-                ]
-            )
+            # 2026-11-28（RV-04 三次修正）：这条是「LLM 可用但解析出的 findings 不足 2 条」
+            # 的兜底，之前仍是同一类缺陷——分项缺失时会写「主要排放源锁定为 无法判定（…未提供）」
+            # 甚至「范围一 未提供 吨与范围二 未提供 吨**均已填报**」，后者是直接假陈述。
+            # 分项不完整时改走「边界不完整」措辞，不得声称排放源，也不得说「均已填报」。
+            if s1 is None or s2 is None:
+                key_findings = (
+                    findings_part
+                    if len(findings_part) >= 2
+                    else [
+                        "边界不完整：范围一 / 范围二至少一项未提供，结构占比无法判定，本报告不做排放源排序。",
+                        f"已提供字段：范围一 {_num(s1)} 吨、范围二 {_num(s2)} 吨（缺失项不可当作 0，也不得视为已全部申报）。",
+                    ]
+                )
+            else:
+                key_findings = (
+                    findings_part
+                    if len(findings_part) >= 2
+                    else [
+                        f"主要排放源锁定为 {primary_source}（占比 {_max_pct()}%）。",
+                        f"范围一 {_num(s1)} 吨与范围二 {_num(s2)} 吨均已填报，可按 GB/T 32150-2015 口径复核。",
+                    ]
+                )
             reduction_suggestions = (
                 suggestions_part
                 if len(suggestions_part) >= 2
