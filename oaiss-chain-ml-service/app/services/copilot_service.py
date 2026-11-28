@@ -216,6 +216,23 @@ class CopilotService:
                 return f"{label}: 未提供（不可当作 0）\n"
             return f"{label}: {v:.2f} tCO2e ({_pct(v)}%)\n"
 
+        # RV-04 回归修复（2026-11-28）：规则引擎兜底仍会在 max()/format 上直接算，
+        # s1/s2/desulf 为 None 时抛 TypeError（实测：' > ' not supported between
+        # instances of NoneType）。统一走下面三个安全取值。
+        def _pct_txt(q):
+            return "未提供" if q is None else q
+
+        def _num(v):
+            return "未提供" if v is None else format(v, ",.2f")
+
+        def _max_pct():
+            vals = [q for q in (s1_pct, s2_pct) if q is not None]
+            return "未提供" if not vals else f"{max(vals)}"
+
+        def _main_amount():
+            vals = [q for q in (s1, s2) if q is not None]
+            return "未提供" if not vals else format(max(vals), ",.2f")
+
         s1_pct = _pct(s1)
         s2_pct = _pct(s2)
         desulf_pct = _pct(desulf)
@@ -252,13 +269,13 @@ class CopilotService:
         if not llm_text:
             summary = (
                 f"本期（{req.accounting_period}）{req.enterprise_name}经核定温室气体排放总量为 {total:,.2f} tCO₂e。"
-                f"结构分析显示，{primary_source}为占比最高的排放源，占比达 {max(s1_pct, s2_pct)}%。"
+                f"结构分析显示，{primary_source}为占比最高的排放源，占比达 {_max_pct()}%。"
                 f"以下结论均由内置规则引擎依据上述申报数值计算得出，未经过第三方复核。"
             )
             key_findings = [
-                f"主要排放源锁定：{primary_source}贡献了主要的碳负荷（共 {max(s1, s2):,.2f} 吨，占比 {max(s1_pct, s2_pct)}%）。",
-                f"范围二电力清洁度：外购电力排放量为 {s2:,.2f} 吨，受全国电网平均排放因子影响，绿电消纳比例需以企业购电凭证核实。",
-                f"脱硫过程转化：脱硫工序申报碳排放 {desulf:,.2f} 吨（占比 {desulf_pct}%），石灰石/碳酸盐消耗台账需由核查员另行核对。",
+                f"主要排放源锁定：{primary_source}贡献了主要的碳负荷（共 {_main_amount()} 吨，占比 {_max_pct()}%）。",
+                f"范围二电力清洁度：外购电力排放量为 {_num(s2)} 吨，受全国电网平均排放因子影响，绿电消纳比例需以企业购电凭证核实。",
+                f"脱硫过程转化：脱硫工序申报碳排放 {_num(desulf)} 吨（占比 {_pct_txt(desulf_pct)}%），石灰石/碳酸盐消耗台账需由核查员另行核对。",
             ]
             reduction_suggestions = [
                 "针对范围一燃烧优化：建议对锅炉燃烧系统引入风煤动态闭环优化，加强飞灰炉渣含碳量监测（节煤幅度须经能效测试确认）。",
@@ -323,8 +340,8 @@ class CopilotService:
                 findings_part
                 if len(findings_part) >= 2
                 else [
-                    f"主要排放源锁定为 {primary_source}（占比 {max(s1_pct, s2_pct)}%）。",
-                    f"范围一 {s1:,.2f} 吨与范围二 {s2:,.2f} 吨均已填报，可按 GB/T 32150-2015 口径复核。",
+                    f"主要排放源锁定为 {primary_source}（占比 {_max_pct()}%）。",
+                    f"范围一 {_num(s1)} 吨与范围二 {_num(s2)} 吨均已填报，可按 GB/T 32150-2015 口径复核。",
                 ]
             )
             reduction_suggestions = (
