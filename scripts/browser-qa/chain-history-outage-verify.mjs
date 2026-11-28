@@ -41,6 +41,7 @@
 
 import { chromium } from 'playwright';
 import { execFileSync } from 'child_process';
+import os from 'os';
 import fs from 'fs';
 import path from 'path';
 
@@ -94,12 +95,12 @@ function restorePeerSync() {
   if (!peerStoppedByUs || restoreAttempted) return;
   restoreAttempted = true;
 
-  if (peerRunning()) {
-    log(`\n[restore] ${PEER_CONTAINER} 已在运行，无需操作`);
-    return;
-  }
-
-  log(`\n[restore] 正在启动 ${PEER_CONTAINER} …`);
+  // 刻意**不**用「当前 peerRunning()」做提前返回。
+  // 旧写法的问题：docker stop 被 execFileSync timeout 掐掉时，daemon 可能在脚本
+  // 已判 Fail 退出之后才真正停完 —— 那一刻 peerRunning() 还是 true，于是直接 return，
+  // 进程退出后 peer 永久停在停机态。docker start 对已在运行的容器是成功的 no-op，
+  // 所以无条件 start 才安全。
+  log(`\n[restore] 正在确保 ${PEER_CONTAINER} 处于运行态 …`);
   try {
     docker(['start', PEER_CONTAINER]);
   } catch (e) {
@@ -133,6 +134,13 @@ process.on('SIGTERM', () => {
   log('\n[signal] 收到 SIGTERM，开始恢复环境 …');
   restorePeerSync();
   process.exit(process.exitCode || 143);
+});
+// Windows 上 Ctrl+Break、关闭控制台窗口、部分 taskkill 走的是 SIGBREAK 而不是 SIGINT/SIGTERM。
+// 缺这个处理器时，那条路径会让 peer 留在停机态（旧版就漏了它）。
+process.on('SIGBREAK', () => {
+  log('\n[signal] 收到 SIGBREAK（win32），开始恢复环境 …');
+  restorePeerSync();
+  process.exit(process.exitCode || 149);
 });
 
 // ── HTTP / Redis 小工具 ────────────────────────────────────────────────────
@@ -392,6 +400,30 @@ async function main() {
 
   log(`\n  断言 ${passed + failed} 条 / 失败 ${failed} 条`);
   log(`  产物：${ARTIFACT_DIR}`);
+
+  // 证据清单（受跟踪）：截图不可 diff、且两次运行 sha 相同，所以"跑过且通过"以这份 JSON 为准。
+  // 见 docs/证据归档/manifests/README.md
+  const manifestDir = path.join(REPO_ROOT, 'docs', '证据归档', 'manifests');
+  fs.mkdirSync(manifestDir, { recursive: true });
+  const manifestPath = path.join(
+    manifestDir,
+    `chain-history-outage-${new Date().toISOString().replace(/[:.]/g, '-')}.json`,
+  );
+  fs.writeFileSync(
+    manifestPath,
+    `${JSON.stringify({
+      topic: 'chain-history-outage',
+      at: new Date().toISOString(),
+      exit: failed > 0 ? 4 : 0,
+      assertions: passed + failed,
+      failed,
+      host: os.hostname(),
+      keyFacts: { peerContainer: PEER_CONTAINER, reportId, artifactDir: ARTIFACT_DIR },
+    }, null, 2)}\n`,
+    'utf8',
+  );
+  log(`  [manifest] ${manifestPath}`);
+
   if (failed > 0) throw new Fail(4, `用户层验收未通过（${failed} 条断言失败）`);
 }
 
