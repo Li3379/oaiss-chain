@@ -71,30 +71,28 @@ FAILURES=0
 pass() { CHECKS=$((CHECKS + 1)); printf '  ✓ %s\n' "$1"; }
 step() { printf '\n【%s】%s\n' "$1" "$2"; }
 
-# 兜底收尾：无论从哪个 exit 离开，都杀掉本次启动的进程。
-# 端口在启动前已确认为空，因此该端口上出现的任何监听者都只可能是本次启动的。
+# 兜底收尾：无论从哪个 exit 离开，都只杀**本次启动的进程树**。
+#
+# 为什么不再按端口反查（2026-11-28 修订）：
+#   旧写法 `netstat | grep PORT | awk PID | kill -9` 的前提是「启动前该端口为空，
+#   故该端口上的监听者必是本次的」。这个前提有两个反例，都会误伤别人：
+#     ① 端口被占用分支（exit 3）里，端口上的是**别人的**进程；
+#     ② 启动过程中别人抢占了该端口（Spring 报 "Port ... was already in use"，
+#        mvn 以 BUILD FAILURE 退出），此时端口上的是抢占者，不是我们的 java。
+#   实测第 ② 种：本脚本杀掉了刚起来的第三方监听器。
+#   改用 `taskkill /T /F /PID` 按**进程树**杀自己：start-backend.sh 是 `exec mvn`，
+#   mvn 再 fork java，/T 会把子进程一并带走——这正好解决旧注释担心的孤儿问题，
+#   而且不需要靠端口猜归属。
 cleanup() {
     local rc=$?
     trap - EXIT INT TERM
-    if [ -n "$BACKEND_PID" ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
+    if [ -n "${BACKEND_PID:-}" ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
         echo
-        echo "  收尾：终止本次启动的后端进程（PID $BACKEND_PID）"
+        echo "  收尾：终止本次启动的后端进程树（PID $BACKEND_PID）"
         kill -TERM "$BACKEND_PID" 2>/dev/null || true
         wait "$BACKEND_PID" 2>/dev/null || true
-    fi
-    # start-backend.sh 用 exec mvn，mvn 再 fork 一个 java —— 只杀 PID 可能留孤儿。
-    # 通过端口反查兜底（启动前该端口为空，故命中者必是本次的）。
-    local port_pid
-    port_pid=$(netstat -ano 2>/dev/null \
-        | tr -d '\r' \
-        | grep -E "[:.]${PORT}[[:space:]]" \
-        | grep -i 'LISTENING' \
-        | awk '{print $NF}' | head -1)
-    if [ -n "${port_pid:-}" ]; then
-        echo "  收尾：端口 $PORT 仍被 PID $port_pid 占用，强制终止"
-        kill -9 "$port_pid" 2>/dev/null || true
-        # Git Bash 的 kill 对原生 Windows PID 未必生效，补 taskkill
-        taskkill //F //PID "$port_pid" >/dev/null 2>&1 || true
+        # Git Bash 的 kill 对原生 Windows PID 未必生效；/T 连子进程一起收
+        taskkill //T //F //PID "$BACKEND_PID" >/dev/null 2>&1 || true
     fi
     exit "$rc"
 }
