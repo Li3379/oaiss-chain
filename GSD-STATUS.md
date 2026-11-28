@@ -92,12 +92,12 @@
 | ID | 问题 | 来源 | 严重度 |
 | :--- | :--- | :--- | :--- |
 | RV-01 | `ChainReconciliationService:507` 去掉 `db == null` 合取项后 27/27 仍绿——该分支无守卫；「库侧非零 / 链侧 0」方向无专测 | Phase 21 变异复核 | WARNING |
-| RV-02 | `smoke-validate-startup.sh:101` 的 cleanup trap 早于端口检查（`:133-141`），端口被占用分支仍会杀占用者 | Phase 18 | 未修 |
+| RV-02 | ~~`smoke-validate-startup.sh` 的 cleanup 按端口反查杀进程，端口被占用分支会杀占用者~~ **已关闭（`7bd98cf`）**：改为只杀 `BACKEND_PID` 进程树（`taskkill /T /F`），不再按端口猜归属；负向实测占用者同 PID 仍在监听 | Phase 18 | **已修** |
 | RV-03 | `QuotaAccountRepository.findByEnterpriseIdInAndDeletedFalse` / `existsByEnterpriseIdAndDeletedFalse` 零生产调用 | Phase 18 | 未修 |
 | RV-04 | ML `copilot.py:23-25` 仍 `default=0.0`（把 null 复原成 0），与「读不到≠没有」冲突 | Phase 21 | 未修 |
 | RV-05 | 精确核算/估算器存量报告导出仍被两数守卫拒绝且文案失真 | Phase 21 | 未排期 |
 | RV-06 | 参数「填了但全非法」时哨兵会追加第二条不准确原因 | Phase 21 | WARNING |
-| RV-07 | 全仓端点数 174 → 176（`31e2824` + `dde2930`），`doc-verify` 的 ±10 容差让它没红 | Phase 20 | 文档基线待回填 |
+| RV-07 | ~~端点数 174 → 176 未回填基线~~ **已关闭（`cb6f444`）**：DEV-GUIDE / PROJECT / 第三方 API 规范三处均 176，`doc-verify` 报「实际=176 文档期望=176」精确相等；另修掉 API 规范 allowlist 盲区与 DEV-GUIDE:239 单元格自相矛盾 | Phase 20 | **已修** |
 
 ### Requirements 漂移（已就地更正）
 
