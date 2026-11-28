@@ -58,3 +58,49 @@
 | ID | 缺口 | 影响 | 为什么本轮不修 | 登记位置 |
 | :--- | :--- | :--- | :--- | :--- |
 | KG-01 | **P2P 买方货款未在挂单时托管**：P2P 只冻结卖方配额，买方碳币在审核通过时才从可用余额扣（`TradeAuditService#approve` 的 P2P 分支 + `isAuctionTrade` 注释）。 | 买方在「挂单 → 审核通过」之间花掉碳币 → 通过时余额不足、结算失败；界面只报「碳币余额不足」，而充值端点仅 ADMIN 可操作。 | 根治需在挂单阶段托管买方货款，牵动账本恒等式 `total = used + tradable + frozen`、驳回解冻路径与全部冻结相关测试，属独立一轮。当前已把 `TradeAuditService` javadoc 更正为与代码一致（此前写着"买方的碳币一直保持挂单冻结态"，与 P2P 分支相反）。 | 本条 + `TradeAuditService#approve` javadoc |
+
+## 2026-11-28 · 7 个 phase 重新验证（stale 清零）
+
+`gsd-tools query init.progress` 前后对比：由 `completed_count: 0`、7 个 phase 全 `stale`
+转为 **`completed_count: 7`、7 个 phase 全 `passed` / `phase_complete: true`**。
+
+| phase | 名称 | score | superseded | 备注 |
+| :--- | :--- | :--- | :---: | :--- |
+| 17 | database-baseline | 24/28 | 4 | 4 条被 V3/V4/D-19-04/D-23-01 改写，已注明来源 |
+| 18 | entity-adaptation | 35/47 | 12 | 口径由旧报告 14 条压缩改为 6 份 PLAN 的 47 条 truths |
+| 19 | payload-contract | 40/42 | 2 | 含一次真负向验证（注入 0.581 → 门禁 exit 1 → 回滚 exit 0） |
+| 20 | two-number-form | 26/26 | 0 | 唯一零 superseded 的 phase |
+| 21 | export-downstream-compat | 10/10 | 0 | 旧报告 frontmatter `passed` 与正文 `human_needed` 自相矛盾，已修正 |
+| 22 | review-screen-and-reject-resubmit | 20/21 + 1 NOT_REPRODUCIBLE | 1 | 判据 8 单列，不进分子也不判失败 |
+| 23 | gates-and-doc-normalization | 10/12 | 2 | 含 5 次门禁非空转注入实验 |
+
+**合计**：21 条 `SUPERSEDED`（全部注明改写来源）、1 条 `NOT_REPRODUCIBLE`（判据 8）、
+0 条 `FAILED`、0 条 `UNVERIFIED`。
+
+### 门禁非空转的证据（Phase 23 实做 5 次，全部「注入→红→逐字节回滚→绿」）
+
+| 门禁 | 注入 | 结果 |
+| :--- | :--- | :--- |
+| doc-verify（归档集合） | `V30 → V31_probe_renamed.sql`（文件数仍 27） | 计数仍绿、集合断言「缺 V30；多 V31」exit 1 |
+| doc-verify（PROJECT 同源） | `PROJECT.md` 端点 174 → 999 | 「实际=999 文档期望=174」exit 1 |
+| jpa-schema-verify | `MIN_MAPPED_COLUMNS` 360 → 400 | 「实测 370 < 下界 400」exit 1 |
+| version-verify | `package.json` 1.7.1 → 9.9.9 | 「9.9.9 ≠ CHANGELOG 1.7.1」exit 1 |
+| i18n-verify | 删 `zh-CN.ts` 的 `usernameRequired` | 「缺 zh」exit 1 |
+
+### 重新验证的副产品（**不算已闭环**，如实登记）
+
+| ID | 问题 | 来源 | 严重度 |
+| :--- | :--- | :--- | :--- |
+| RV-01 | `ChainReconciliationService:507` 去掉 `db == null` 合取项后 27/27 仍绿——该分支无守卫；「库侧非零 / 链侧 0」方向无专测 | Phase 21 变异复核 | WARNING |
+| RV-02 | `smoke-validate-startup.sh:101` 的 cleanup trap 早于端口检查（`:133-141`），端口被占用分支仍会杀占用者 | Phase 18 | 未修 |
+| RV-03 | `QuotaAccountRepository.findByEnterpriseIdInAndDeletedFalse` / `existsByEnterpriseIdAndDeletedFalse` 零生产调用 | Phase 18 | 未修 |
+| RV-04 | ML `copilot.py:23-25` 仍 `default=0.0`（把 null 复原成 0），与「读不到≠没有」冲突 | Phase 21 | 未修 |
+| RV-05 | 精确核算/估算器存量报告导出仍被两数守卫拒绝且文案失真 | Phase 21 | 未排期 |
+| RV-06 | 参数「填了但全非法」时哨兵会追加第二条不准确原因 | Phase 21 | WARNING |
+| RV-07 | 全仓端点数 174 → 176（`31e2824` + `dde2930`），`doc-verify` 的 ±10 容差让它没红 | Phase 20 | 文档基线待回填 |
+
+### Requirements 漂移（已就地更正）
+
+- `REQ-D3-05`：~~`region_code`~~ 已按 D-19-04 删除（2022 年度全国电网因子 0.5703 单源、不按区域），标 SUPERSEDED。
+- `REQ-D3-06`：原称三张权限字典表「不可删」，实际只有 `account_permission_list` 是活数据源；`entry_permission` 与 `user_type_list` 已于 2026-11-19 删除。
+- `archive-flyway/README.md`：「`db/migration/` 恰好 3 个 .sql」→ 4 个（V4 = `signature_key_id`）。
