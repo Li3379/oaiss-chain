@@ -88,25 +88,28 @@ class PriceLimitInjectionTest {
     }
 
     @Test
-    @DisplayName("B6/M2b：限价校验必须早于配额冻结（否则先冻结再拒绝）")
+    @DisplayName("B6/M2b：配额冻结必须早于交易落库（否则先落库后拒绝会留孤儿交易）")
     void priceLimit_precedesQuotaFreeze() {
-        // 2026-11-03：P2P 无价格 → 无限价校验，本断言的对象已不存在。
+        // 2026-11-03：P2P 改为「转让配额」，挂单时冻结的是**卖方配额**
+        // （TradeService:131 `quotaLedgerService.freeze(...)`），不再调 `freezeBalance(`。
         //
-        // 原意图（「限价必须早于冻结，否则用户先被冻结再被拒」）在**拍卖**仍然成立，
+        // 原意图（「先校验/冻结、后落库，否则用户先被冻结再被拒」）在**拍卖**仍然成立，
         // 那里由 validateOrderRequest 统一前置校验——它在 placeSellOrder 的
         // freezeBalance 之前调用，见 auctionService_validateOrderRequestValidates。
         //
-        // 这里改为守 P2P 的等价不变量：冻结碳币必须发生在任何写库之前，
-        // 避免「先落库再因余额不足失败」留下孤儿交易记录。
+        // 这里改为守 P2P 的等价不变量：配额冻结必须发生在任何写库之前，
+        // 避免「先落库再因配额不足失败」留下孤儿交易记录。
+        // 断言对象必须跟着产品走：写死成 freezeBalance( 会让这条守卫恒假，
+        // 等于把孤儿交易风险永久放行。
         String src = readSource(TRADE_SERVICE);
         String p2p = methodBody(src, "public TradeResponse createP2PTrade(");
 
-        int freezeIdx = p2p.indexOf("freezeBalance(");
+        int freezeIdx = p2p.indexOf("quotaLedgerService.freeze(");
         int saveIdx = p2p.indexOf("transactionRepository.save(");
-        assertTrue(freezeIdx >= 0, "createP2PTrade 未冻结碳币");
+        assertTrue(freezeIdx >= 0, "createP2PTrade 未冻结卖方配额");
         assertTrue(saveIdx >= 0, "找不到交易落库点");
         assertTrue(freezeIdx < saveIdx,
-                "冻结必须在落库之前，否则余额不足时会留下孤儿交易记录");
+                "配额冻结必须在落库之前，否则配额不足时会留下孤儿交易记录");
     }
 
     @Test

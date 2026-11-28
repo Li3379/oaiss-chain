@@ -60,14 +60,18 @@ class TradeAuditControllerTest {
     }
 
     @Test
-    @DisplayName("审核驳回：把驳回理由一并交给 Service")
+    @DisplayName("审核驳回：把驳回理由与责任主体一并交给 Service")
     void reject_passesReason() {
         authenticateAs(7L, "REVIEWER");
 
         controller.reject(100L, new TradeAuditController.AuditDecisionRequest(
                 "成交价异常", TradeAudit.REASON_PRICE_DEVIATION), currentPrincipal());
 
-        verify(tradeAuditService).reject(100L, 7L, "成交价异常", TradeAudit.REASON_PRICE_DEVIATION);
+        // 第 5 参是责任主体：请求体未带时由端点回落为 BOTH（见 TradeAuditController:123）。
+        // 必须断言到具体值而不是 any()——否则「责任主体从请求体送达 Service」这条契约
+        // 会静默失效，前端少传字段也无人发现。
+        verify(tradeAuditService).reject(100L, 7L, "成交价异常",
+                TradeAudit.REASON_PRICE_DEVIATION, "BOTH");
     }
 
     @Test
@@ -77,7 +81,30 @@ class TradeAuditControllerTest {
 
         controller.reject(100L, new TradeAuditController.AuditDecisionRequest("其他问题", null), currentPrincipal());
 
-        verify(tradeAuditService).reject(100L, 7L, "其他问题", TradeAudit.REASON_OTHER);
+        verify(tradeAuditService).reject(100L, 7L, "其他问题", TradeAudit.REASON_OTHER, "BOTH");
+    }
+
+    @Test
+    @DisplayName("责任主体从请求体原样送达 Service（不是恒等常量）")
+    void reject_passesResponsibleParty() {
+        authenticateAs(7L, "REVIEWER");
+
+        controller.reject(100L, new TradeAuditController.AuditDecisionRequest(
+                "成交价异常", TradeAudit.REASON_PRICE_DEVIATION, "SELLER"), currentPrincipal());
+
+        verify(tradeAuditService).reject(100L, 7L, "成交价异常",
+                TradeAudit.REASON_PRICE_DEVIATION, "SELLER");
+    }
+
+    @Test
+    @DisplayName("责任主体为空白串时回落 BOTH（不是空串透传）")
+    void reject_blankResponsiblePartyFallsBackToBoth() {
+        authenticateAs(7L, "REVIEWER");
+
+        controller.reject(100L, new TradeAuditController.AuditDecisionRequest(
+                "其他问题", null, "   "), currentPrincipal());
+
+        verify(tradeAuditService).reject(100L, 7L, "其他问题", TradeAudit.REASON_OTHER, "BOTH");
     }
 
     @Test

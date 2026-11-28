@@ -47,14 +47,29 @@ describe('Trade Audit API', () => {
     })
   })
 
-  it('rejectTrade 提交审核意见与驳回理由', async () => {
+  it('rejectTrade 提交审核意见与驳回理由（责任主体缺省为 BOTH）', async () => {
     mockedRequest.post.mockResolvedValue(undefined)
 
     await rejectTrade(100, '成交价异常', 'PRICE_DEVIATION')
 
+    // responsibleParty 是后加的契约字段（后端 reject 用它把信誉扣分路由到责任方）。
+    // 缺省必须是 BOTH：漏传会让扣分落到单一主体，两边都不认账。
     expect(mockedRequest.post).toHaveBeenCalledWith('/trade-audit/100/reject', {
       remark: '成交价异常',
       reason: 'PRICE_DEVIATION',
+      responsibleParty: 'BOTH',
+    })
+  })
+
+  it('rejectTrade 显式责任主体原样送达（不被缺省值覆盖）', async () => {
+    mockedRequest.post.mockResolvedValue(undefined)
+
+    await rejectTrade(100, '卖方交付不实', 'MINOR_VIOLATION', 'SELLER')
+
+    expect(mockedRequest.post).toHaveBeenCalledWith('/trade-audit/100/reject', {
+      remark: '卖方交付不实',
+      reason: 'MINOR_VIOLATION',
+      responsibleParty: 'SELLER',
     })
   })
 

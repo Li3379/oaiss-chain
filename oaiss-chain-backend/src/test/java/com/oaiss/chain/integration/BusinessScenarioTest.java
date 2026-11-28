@@ -288,11 +288,16 @@ class BusinessScenarioTest extends H2IntegrationTest {
             ensureHealthyCredit(enterprise.getId());
             ensureHealthyCredit(buyerEnterprise.getId());
 
-            // 2026-11-03：P2P 改为「转让碳币」，卖方**挂单时**就冻结碳币，
-            // 所以账户必须在 createP2PTrade 之前备好——原来放在 confirm 之前，
-            // 那时挂单已经因为余额不足失败了。
+            // 2026-11-03：P2P 挂单时冻结的是**卖方配额**（TradeService:131
+            // quotaLedgerService.freeze），碳币在确认时才由买方支付。
+            //
+            // 买方的碳币是「此前卖配额所得」这一前置状态，不是本用例要验证的行为：
+            // 企业没有自助充值入口（CarbonCoinController 的充值仅 ADMIN），
+            // 合法持币路径就是 sellQuota 收款。若不备好，confirmTrade 会在
+            // CarbonCoinService.validateBalance 处以「碳币余额不足」失败——
+            // 那是夹具缺前置状态，不是业务缺陷。
             ensureCoinAccount(enterpriseUser.getId(), "10000.00");
-            ensureCoinAccount(buyerUser.getId(), "0.00");
+            ensureCoinAccount(buyerUser.getId(), "20000.00");
 
             TradeRequest tradeRequest = TradeRequest.builder()
                     .tradeType(TradeTypeEnum.P2P.getCode())
@@ -307,6 +312,17 @@ class BusinessScenarioTest extends H2IntegrationTest {
 
             TradeResponse confirmed = tradeService.confirmTrade(trade.getId(), buyerUser.getId());
             assertEquals(TradeStatusEnum.COMPLETED.getCode(), confirmed.getStatus());
+
+            // 交割对账：买方付 totalAmount=100×50=5000，卖方收同额（buyQuota/sellQuota 两行流水）
+            BigDecimal totalAmount = new BigDecimal("5000");
+            BigDecimal buyerBalance = carbonCoinAccountRepository
+                    .findByUserIdAndDeletedFalse(buyerUser.getId()).orElseThrow().getBalance();
+            BigDecimal sellerBalance = carbonCoinAccountRepository
+                    .findByUserIdAndDeletedFalse(enterpriseUser.getId()).orElseThrow().getBalance();
+            assertEquals(0, new BigDecimal("20000").subtract(totalAmount).compareTo(buyerBalance),
+                    "买方余额应精确减少 totalAmount，实际: " + buyerBalance);
+            assertEquals(0, new BigDecimal("10000").add(totalAmount).compareTo(sellerBalance),
+                    "卖方余额应精确增加 totalAmount，实际: " + sellerBalance);
 
             Transaction savedTx = transactionRepository.findById(trade.getId()).orElse(null);
             assertNotNull(savedTx);
@@ -548,9 +564,12 @@ class BusinessScenarioTest extends H2IntegrationTest {
             ensureHealthyCredit(enterprise.getId());
             ensureHealthyCredit(buyerEnterprise.getId());
 
-            // 2026-11-03：卖方**挂单时**就要冻结碳币，账户必须提前备好
+            // 挂单时冻结的是卖方配额（TradeService:131），碳币在确认时由买方支付。
+            // 买方的碳币属前置状态（合法路径是此前 sellQuota 收款；企业无自助充值，
+            // CarbonCoinController 的充值仅 ADMIN）。夹具不备好会让 confirmTrade
+            // 在 validateBalance 处以「碳币余额不足」失败，那是夹具缺前置状态。
             ensureCoinAccount(enterpriseUser.getId(), "20000.00");
-            ensureCoinAccount(buyerUser.getId(), "0.00");
+            ensureCoinAccount(buyerUser.getId(), "20000.00");
 
             TradeRequest tradeRequest = TradeRequest.builder()
                     .tradeType(TradeTypeEnum.P2P.getCode())
@@ -575,15 +594,26 @@ class BusinessScenarioTest extends H2IntegrationTest {
             assertNotNull(completedTrade);
             assertEquals(TradeStatusEnum.COMPLETED.getCode(), completedTrade.getStatus());
 
-            // 2026-11-03 模型：P2P 是「碳币换碳币」，卖方把冻结的 200 枚转给买方，
-            // 自己不再收到货款（无计价关系），故余额 = 20000 − 200 = 19800。
+            // 结算口径（对齐 TradeService.confirmTrade:233-234 的实际调用）：
+            //   buyQuota(买方, totalAmount)  → 买方碳币 −totalAmount
+            //   sellQuota(卖方, totalAmount) → 卖方碳币 +totalAmount
+            // totalAmount = 200 × 55 = 11000。
             //
-            // 原断言是「收款 11000 + 充值 5000 = 16000」——那属于「用碳币买配额」模型，
-            // 卖方卖出配额换回碳币；现在配额不在资产层，这个算式不成立。
-            CarbonCoinAccount coinAccount = carbonCoinAccountRepository.findByUserIdAndDeletedFalse(enterpriseUser.getId()).orElse(null);
-            assertNotNull(coinAccount);
-            assertEquals(0, new BigDecimal("19800").compareTo(coinAccount.getBalance()),
-                    "卖方余额应为 20000 − 200（转出的碳币），实际: " + coinAccount.getBalance());
+            // 此前的注释与断言（「碳币换碳币、无计价关系，卖方 20000−200=19800」）
+            // 与代码不符：代码确有计价与双边划转，19800 永远到不了（该用例此前在
+            // buyQuota 因买方零余额就失败，断言从未被执行过，所以失真没被发现）。
+            BigDecimal totalAmount = new BigDecimal("11000");
+            CarbonCoinAccount sellerCoin = carbonCoinAccountRepository
+                    .findByUserIdAndDeletedFalse(enterpriseUser.getId()).orElse(null);
+            assertNotNull(sellerCoin);
+            assertEquals(0, new BigDecimal("20000").add(totalAmount).compareTo(sellerCoin.getBalance()),
+                    "卖方余额应为 20000 + 11000（卖出配额收款），实际: " + sellerCoin.getBalance());
+
+            CarbonCoinAccount buyerCoin = carbonCoinAccountRepository
+                    .findByUserIdAndDeletedFalse(buyerUser.getId()).orElse(null);
+            assertNotNull(buyerCoin);
+            assertEquals(0, new BigDecimal("20000").subtract(totalAmount).compareTo(buyerCoin.getBalance()),
+                    "买方余额应为 20000 − 11000（买入配额付款），实际: " + buyerCoin.getBalance());
 
             CreditScore creditScore = creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterprise.getId()).orElse(null);
             assertNotNull(creditScore);

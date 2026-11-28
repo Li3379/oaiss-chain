@@ -265,6 +265,21 @@ scripts/interactive-browser-qa.cjs
 scripts/e2e-*.cjs
 scripts/deep-qa.mjs
 scripts/workflow-qa.mjs
+
+# ----- 一次性 browser-qa 验收脚本（2026-11-28 定性：不入库，只留本地）-----
+# 逐文件决定（不是「先忽略再说」），四条理由都对过：
+#  1) 明文口令：四个脚本内嵌 admin123 与 oaiss_redis_dev_2026（各有命中），
+#     一旦入库就把开发口令写进历史；脚本应改成从 env 读（TEST_PASSWORD / REDIS_PASSWORD）。
+#  2) 产物落点已被忽略：capture/（本文件末尾 /capture/）与 docs/qa-screenshots/（:124）；
+#     生成器入库不会带来任何可引用的受跟踪证据，属「生成器与产物同存亡」里的孤儿。
+#  3) 零引用：git grep 在受跟踪文件中对这些脚本名 0 命中；CI 与文档均未引用。
+#  4) 职责已被覆盖：受跟踪的 extended-acceptance-patrol.mjs / visual-acceptance-3roles.mjs
+#     覆盖同类巡检；Fabric 停机一项由新增的 chain-history-outage-verify.mjs 承担。
+# 需要复跑时：本地 TEST_PASSWORD=... REDIS_PASSWORD=... node scripts/browser-qa/<file>。
+/scripts/browser-qa/e2e-acceptance-audit.mjs
+/scripts/browser-qa/full-role-deep-patrol.mjs
+/scripts/browser-qa/phase5-e2e-acceptance.mjs
+/scripts/browser-qa/verify-phase5-flows.mjs
 scripts/edge-case-qa.mjs
 scripts/closure-audit.mjs
 scripts/debug-auth.cjs
