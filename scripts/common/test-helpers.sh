@@ -48,6 +48,43 @@ detect_base_url() {
 }
 
 BASE_URL="$(detect_base_url)"
+
+# ============================================================
+# O-02 守卫：不许在「已被重编过 / 与被测构建不是同一份」的实例上取证
+#
+# 现场：多 agent 共用 8080 时，谁先起来算谁的；并行 `mvn test` 又会重写 target/classes，
+# 让跑着的 JVM 懒加载新类抛 NoSuchMethodError。两种情况都会让「脚本全绿」证明的不是
+# 你以为的那个构建。
+# 复用 scripts/agent/preflight.mjs 的判定（同一份逻辑，不重复实现）：端口对应的进程
+# 启动时刻早于 target/classes 的最新 mtime → 构建已被重编，立即退出 3。
+# 跳过：SKIP_BUILD_FRESHNESS=1（纯脚本自检、不需要后端时）。
+# ============================================================
+assert_backend_build_fresh() {
+    [ "${SKIP_BUILD_FRESHNESS:-0}" = "1" ] && return 0
+    command -v node >/dev/null 2>&1 || return 0
+    local preflight
+    preflight="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/agent/preflight.mjs"
+    [ -f "$preflight" ] || return 0
+    local port
+    # 纯参数展开取端口，不用 sed 正则：`\(...\)` 经跨 shell 传参容易被吃掉反斜杠，
+    # 模式恒不匹配 → 端口恒为空 → 退回 8080，那样 8082 上的验收脚本会去查 8080。
+    port="${BASE_URL#*://}"
+    port="${port%%/*}"
+    port="${port##*:}"
+    [[ "$port" =~ ^[0-9]+$ ]] || port=8080
+    local out
+    out="$(OAISS_BACKEND_PORT="$port" node "$preflight" --json 2>/dev/null || true)"
+    case "$out" in
+        *TARGET_REBUILT_UNDER_RUNNING_JVM*)
+            echo -e "${RED}[ABORT]${NC} $port 上的后端启动于当前 target/classes 被重编之前——" >&2
+            echo -e "${RED}[ABORT]${NC} 继续测下去，证明的是另一个构建。先重启后端（或 SKIP_BUILD_FRESHNESS=1 显式跳过）。" >&2
+            exit 3
+            ;;
+    esac
+    return 0
+}
+
+assert_backend_build_fresh
 TEST_PASSWORD="${TEST_PASSWORD:-admin123}"
 API_PASSWORD="${API_PASSWORD:-${TEST_PASSWORD}}"
 CURL_OPTS="${CURL_OPTS:---connect-timeout 10 --max-time 30 --noproxy localhost,127.0.0.1,host.docker.internal}"

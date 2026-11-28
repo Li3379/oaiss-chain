@@ -193,16 +193,27 @@ func (cc *CarbonChaincode) QueryReportsByEnterprise(
 			return nil, err
 		}
 		_, parts, err := ctx.GetStub().SplitCompositeKey(item.Key)
-		if err != nil || len(parts) < 2 {
+		if err != nil {
+			// 索引键解析失败说明索引本身坏了（不是「这条没有数据」），必须上报。
+			return nil, fmt.Errorf("failed to split composite key %q: %w", item.Key, err)
+		}
+		if len(parts) < 2 {
 			continue
 		}
+		// 「读不到」与「确实没有」必须分开（O-03）：账本读取失败若被 continue 吞掉，
+		// 调用方会收到一个「更短但看起来正常」的列表，缺失的报告看起来像从没存在过。
+		// 因此：读错误 → 返回错误；state == nil（报告已被覆盖删除留下的索引残项）→ 跳过。
 		state, err := ctx.GetStub().GetState(parts[1])
-		if err != nil || state == nil {
+		if err != nil {
+			return nil, fmt.Errorf("failed to read report %s: %w", parts[1], err)
+		}
+		if state == nil {
 			continue
 		}
 		var snapshot CarbonReportSnapshot
 		if err := json.Unmarshal(state, &snapshot); err != nil {
-			continue
+			// 账本里存了读不出来的东西，属数据损坏；静默跳过等于把损坏藏起来。
+			return nil, fmt.Errorf("failed to unmarshal report %s: %w", parts[1], err)
 		}
 		snapshots = append(snapshots, &snapshot)
 	}

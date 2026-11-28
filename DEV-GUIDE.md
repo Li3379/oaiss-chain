@@ -184,6 +184,14 @@ node scripts/i18n-verify.mjs
 # 三类静默失效：YAML 结构损坏 / 触发分支写错 / 引用路径已不存在（改完不跑，CI 恒绿）
 node scripts/gates/workflow-verify.mjs
 
+# 基础设施凭据入库检查（改 scripts/、.github/、deploy/、resources 后必跑）
+# 口令只允许来自环境变量或 .env；白名单每条必须写明理由
+node scripts/gates/secrets-verify.mjs
+
+# 验收证据清单校验（产出过一次验收证据后必跑）
+# 清单字段自洽 + files 里的产物必须被 git 跟踪且 sha256 一致 + 证据目录不得有无人认领的文件
+node scripts/gates/evidence-manifest-verify.mjs
+
 # 测试
 cd oaiss-chain-backend && mvn test          # 单元
 cd oaiss-chain-backend && mvn verify        # 集成(含95% JaCoCo gate)
@@ -200,7 +208,7 @@ docker compose -f deploy/compose/docker-compose.infra.yml up -d  # 基础设施
 
 # Fabric 单步（--with-fabric 内部调用的就是这两个）
 bash scripts/bootstrap-fabric.sh          # 建通道 + 链码部署（幂等）
-bash scripts/ops/deploy-chaincode.sh 1.3 3  # 手工升级链码：版本标签 + sequence（两个参数都必须给）
+bash scripts/ops/deploy-chaincode.sh 1.4 3  # 手工升级链码：版本标签 + sequence（两个参数都必须给）
 
 # 接手验证（第一件事）
 bash ./scripts/stability-baseline.sh
@@ -222,8 +230,8 @@ bash ./scripts/stability-baseline.sh
 > ```
 >
 > 省略第二个参数会用 `seq=1` 重提，Fabric 以 *sequence must be strictly increasing* 拒绝，
-> **升级静默不发生**（脚本仍打印成功横幅）。当前网络实测值：`Version: 1.3, Sequence: 2`
-> （2026-11-22，Phase 22 覆盖写上线）。
+> **升级静默不发生**（脚本仍打印成功横幅）。当前网络实测值：`Version: 1.4, Sequence: 3`
+> （2026-11-29，O-03 链码读错误上报修复上线；上一版为 2026-11-22 的 1.3/seq2 覆盖写）。
 >
 > 冒烟测试：`bash scripts/ops/test-bootstrap-fabric.sh`（6 例，含版本判定/升级/幂等）。
 

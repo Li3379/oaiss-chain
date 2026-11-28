@@ -40,7 +40,7 @@
  * 退出码：0=可开工，1=有阻塞项，2=用法/环境错误
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -239,12 +239,140 @@ function checkLeases() {
 }
 
 // ------------------------------------------------------------------
+// 5. 运行中的后端是否在用这份 target/classes（O-01）
+//
+// 现场：并行 `mvn test` 会重写 target/classes，正在 8080 上跑的 JVM 懒加载新类时抛
+//       NoSuchMethodError。2026-11-28 核对期间 8080 确实有实例（pid 29660），当轮
+//       被迫把所有 Java 检查改成 `mvn -o surefire:test`（不重编）才避开。
+// 判据分两级：
+//   - 端口有监听 → WARN：告诉你「别在这上面重编」，并给出不重编的跑法；
+//   - 已有 class 文件的 mtime 晚于监听进程的启动时刻 → BLOCK：这不是风险，是
+//     已经发生了（JVM 里的类与磁盘上的类不是同一份），必须先重启后端再测。
+// 只读：读 netstat/ps 与文件 mtime，不碰任何进程。
+// ------------------------------------------------------------------
+function listenerPid(port) {
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync('netstat', ['-ano'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      for (const line of out.split(/\r?\n/)) {
+        if (!/LISTENING/i.test(line)) continue
+        const cols = line.trim().split(/\s+/)
+        if (cols.length >= 5 && cols[1].endsWith(`:${port}`)) return Number(cols[4])
+      }
+      return null
+    }
+    const out = execFileSync('sh', ['-c', `lsof -nP -iTCP:${port} -sTCP:LISTEN -t 2>/dev/null | head -1`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const pid = Number(out.trim())
+    return Number.isFinite(pid) && pid > 0 ? pid : null
+  } catch {
+    return null
+  }
+}
+
+function processStartMs(pid) {
+  try {
+    if (process.platform === 'win32') {
+      const out = execFileSync(
+        'powershell',
+        ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString('o')`],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+      )
+      const t = Date.parse(out.trim())
+      return Number.isFinite(t) ? t : null
+    }
+    const out = execFileSync('sh', ['-c', `ps -o lstart= -p ${pid} 2>/dev/null`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const t = Date.parse(out.trim())
+    return Number.isFinite(t) ? t : null
+  } catch {
+    return null
+  }
+}
+
+function newestMtimeMs(dir) {
+  let newest = 0
+  const walk = (d) => {
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, entry.name)
+      if (entry.isDirectory()) walk(p)
+      else {
+        const st = statSync(p)
+        if (st.mtimeMs > newest) newest = st.mtimeMs
+      }
+    }
+  }
+  walk(dir)
+  return newest
+}
+
+// 0 字节 .class：编译被中途杀掉（Ctrl-C / 并行 mvn 抢 target / 磁盘满）会留下它。
+// 现象极不直观：`mvn spring-boot:run` 报 `Index 6 out of bounds for length 0`
+// 与 `ArrayIndexOutOfBoundsException at ClassReader.readShort`——实际是
+// MainClassFinder 读到了一份空 class（2026-11-29 实测，文件名叫字面量 `*.class`，
+// 正是某次未展开的 glob 把文件写成了这个名字）。
+function checkZeroByteClasses() {
+  const classesDir = join(ROOT, 'oaiss-chain-backend', 'target', 'classes')
+  if (!existsSync(classesDir)) return
+  const bad = []
+  const walk = (d) => {
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, entry.name)
+      if (entry.isDirectory()) walk(p)
+      else if (entry.name.endsWith('.class') && statSync(p).size === 0) bad.push(p.replace(ROOT, '.'))
+    }
+  }
+  walk(classesDir)
+  if (bad.length === 0) return
+  add(
+    'BLOCK',
+    'ZERO_BYTE_CLASS',
+    `target/classes 里有 ${bad.length} 个 0 字节 .class，后端启动会报 \`Index 6 out of bounds for length 0\`（ClassReader 读到空文件）。`,
+    `${bad.slice(0, 5).join(', ')}
+修复：删掉这些空文件后重编（mvn -o clean compile，或直接删除该文件）。`,
+  )
+}
+
+function checkRunningBuild() {
+  const port = Number(process.env.OAISS_BACKEND_PORT || 8080)
+  const pid = listenerPid(port)
+  if (!pid) return
+  const classesDir = join(ROOT, 'oaiss-chain-backend', 'target', 'classes')
+  if (!existsSync(classesDir)) return
+
+  const started = processStartMs(pid)
+  const newest = newestMtimeMs(classesDir)
+  if (started && newest > started) {
+    add(
+      'BLOCK',
+      'TARGET_REBUILT_UNDER_RUNNING_JVM',
+      `${port} 上的后端（pid ${pid}）启动于 ${new Date(started).toISOString()}，但 target/classes 里有更晚的编译产物` +
+        `（${new Date(newest).toISOString()}）。JVM 里的类与磁盘上的类已不是同一份，后续懒加载可能抛 NoSuchMethodError。`,
+      '先重启后端再验证；在当前实例上做 Java 侧检查请用 `mvn -o surefire:test`（不重编 target）。',
+    )
+    return
+  }
+  add(
+    'WARN',
+    'BACKEND_RUNNING_ON_TARGET',
+    `${port} 上已有后端实例（pid ${pid}），它正在使用 oaiss-chain-backend/target/classes。`,
+    '在此期间不要跑会重编 target 的命令（mvn test / mvn compile 全量）；改用 `mvn -o surefire:test`，或先停掉该实例。',
+  )
+}
+
+// ------------------------------------------------------------------
 // 主流程
 // ------------------------------------------------------------------
 const workspace = checkWorkspace()
 const divergence = checkDivergence()
 const overlapping = checkHotPathOverlap(divergence)
 checkLeases()
+checkZeroByteClasses()
+checkRunningBuild()
 
 const blocking = findings.filter((f) => f.level === 'BLOCK')
 const warnings = findings.filter((f) => f.level === 'WARN')

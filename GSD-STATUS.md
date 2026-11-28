@@ -118,7 +118,7 @@ RV-07 关闭了三处「权威基线」，但旁支文档仍有 9 处把 174 当
 
 **仍含「174」的地方（全部是历史记录，已逐处标注性质，不再当作当前事实）**：PRO 修订历史 v2.0.0 行（2026-10-21）、`GSD-STATUS.md` 本表的上方「注入实测」行、`DEV-GUIDE.md` §11 端点数单元格内的变更日志、`docs/质量保证/交付验证经验库.md` 的 2026-11-28 快照行（已加注「文档侧已回填 176，容差盲区本身仍在」，O-05 继续留在观察池）。
 
-**门禁**：十道全部 exit 0；`doc-verify` 报「实际=176 文档期望=176」「i18n: 实际=2609 文档期望=2609」。
+**门禁**：当时十道全部 exit 0；`doc-verify` 报「实际=176 文档期望=176」「i18n: 实际=2609 文档期望=2609」。（2026-11-29 后续又新增两道：`secrets-verify` 与 `evidence-manifest-verify`，见下方「观察池清零」节。）
 
 **顺带暴露的判据教训**：`doc-verify` 的端点判据是「下界 170 + 与 §11 偏差 ≤10」，所以「文档 174 / 实测 176」长期是绿的——数字要精确相等，只能靠文档回填，门禁本身不会替你发现。这已登记为 O-05，不因本次回填而关闭。
 
@@ -128,3 +128,21 @@ RV-07 关闭了三处「权威基线」，但旁支文档仍有 9 处把 174 当
 - `REQ-D3-05`：~~`region_code`~~ 已按 D-19-04 删除（2022 年度全国电网因子 0.5703 单源、不按区域），标 SUPERSEDED。
 - `REQ-D3-06`：原称三张权限字典表「不可删」，实际只有 `account_permission_list` 是活数据源；`entry_permission` 与 `user_type_list` 已于 2026-11-19 删除。
 - `archive-flyway/README.md`：「`db/migration/` 恰好 3 个 .sql」→ 4 个（V4 = `signature_key_id`）。
+
+### 观察池清零：O-01~O-07 全部升级为会红的门禁（2026-11-29）
+
+`docs/质量保证/交付验证经验库.md` 的观察池此前 7 项认账列全是「待定」。本轮逐项处置，没有一项留在「待定」：
+
+| 项 | 处置 | 会红的检查（负向实测） |
+| :--- | :--- | :--- |
+| O-01 | 升级为 V-11 | `preflight` 检查 5：class 比进程新 → BLOCK（三态实测）；顺带新增 `ZERO_BYTE_CLASS`（**本轮自己踩出来的**：一个 0 字节 `*.class` 让 `mvn spring-boot:run` 崩在 `ClassReader.readShort`，报 `Index 6 out of bounds for length 0`） |
+| O-02 | 升级为 V-11（第二半） | `test-helpers.sh` source 即校验构建新鲜度，命中 `exit 3`（8080 torn 时实测 3；`SKIP_BUILD_FRESHNESS=1` 显式跳过） |
+| O-03 | **修复并上线** | 链码 `QueryReportsByEnterprise` 读错误改为 `return error`（`state == nil` 仍跳过）；`MockStub.FailGetState` + 2 条边界测试；变异回退即红；已部署 `Version: 1.4, Sequence: 3`，实机读回 18 条 |
+| O-04 | 升级为 V-13 | `.gitignore` 反白 + 27 张证据图与 `_raw-extract` 入库 + `LEGACY.md` 逐目录登记；`evidence-manifest-verify` 负向五连全红 |
+| O-05 | 升级为 V-10 | `doc-verify` 端点改精确相等（§11 写 174 → exit 1）；`PROJECT.md` 端点并入「等于实测」 |
+| O-06 | 升级为 V-12 | 8 处口令去硬编码（`redis-env.mjs` / `redis-cli.sh` 两个唯一入口）；`secrets-verify` 负向三连全红 |
+| O-07 | 升级为 V-15 | `fabric-outage-verify.sh` 实机 4/4：200 → 停 peer → **400 + 5001**（明确不可用，不是 200 + 空）→ 起 peer → 200 |
+
+**closure-audit 的读数也换了来源**：它此前解析 `docs/运维部署/上线闸门.md`——该文件**从不存在**，于是每次运行都落到硬编码的 9 项常量上，「open 3」既不是文档事实也不是代码事实。现在读真实清单（20 已完成 / 8 external execution），并要求 8 项外部执行逐条登记*未执行原因 + 关闭所需证据 + 责任人 + 豁免日期 + 复审日期*（`docs/运维部署/上线闸门豁免.md`）；条目名对不上清单、理由过短、复审日过期、试图豁免仓库侧工作 → 全部 exit 1。
+
+**仍是「未执行」而非「已完成」**：8 项 external execution（GHCR 发布 / staging/production Secrets / 三次演练 / 生产部署与观察窗口）需要仓库 owner 的凭据与真实主机，本地无法代替执行，台账已按此写明，复审日 2026-12-31。

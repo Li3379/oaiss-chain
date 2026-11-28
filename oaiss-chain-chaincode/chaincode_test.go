@@ -33,6 +33,8 @@ type MockStub struct {
 	txSeq int
 	// historyTx 逐次记录每个 key 每次写入时的 txid，供 mockHistoryIterator 回放。
 	historyTx map[string][]string
+	// stateErr 按键注入读取错误：用来证明「读失败」不会被当成「没有数据」（O-03）。
+	stateErr map[string]error
 }
 
 func NewMockStub() *MockStub {
@@ -40,14 +42,23 @@ func NewMockStub() *MockStub {
 		state:     make(map[string][]byte),
 		history:   make(map[string][][]byte),
 		historyTx: make(map[string][]string),
+		stateErr:  make(map[string]error),
 	}
 }
 
 func (ms *MockStub) GetState(key string) ([]byte, error) {
+	if err, ok := ms.stateErr[key]; ok {
+		return nil, err
+	}
 	if val, ok := ms.state[key]; ok {
 		return val, nil
 	}
 	return nil, nil
+}
+
+// FailGetState 让指定 key 的读取返回错误（模拟账本 I/O 故障）。
+func (ms *MockStub) FailGetState(key string, err error) {
+	ms.stateErr[key] = err
 }
 
 func (ms *MockStub) PutState(key string, value []byte) error {
@@ -561,6 +572,58 @@ func TestCarbonReportSnapshotV2Shape(t *testing.T) {
 // Go 的 json.Unmarshal 默认静默忽略未知字段——旧实现把 v2 记录塞进 v1 结构，
 // 金额、周期、签名全部被丢弃且不报错，调用方拿到一条「看起来合法但金额为空」的记录。
 // 修复后 QueryReportHistory 先探测 schemaVersion 再选结构，v1 记录显式标注 v1。
+// TestQueryReportsByEnterprise_LedgerReadErrorIsNotSilentlyShortened（O-03 守卫）
+//
+// 历史缺陷：循环里写成 `if err != nil || state == nil { continue }`，把「读失败」和
+// 「确实没有」当成同一件事——账本 I/O 出错时调用方收到一个更短、但看起来完全正常的
+// 列表，缺失的报告看起来像从来没存在过。这是「读不到 ≠ 没有」在链码侧的反例，
+// 与后端 V-05 同型。
+//
+// 本用例注入一个读取错误，断言：① 必须返回 error；② 不得返回「少了一条」的正常列表。
+func TestQueryReportsByEnterprise_LedgerReadErrorIsNotSilentlyShortened(t *testing.T) {
+	cc := &CarbonChaincode{}
+	ctx := newContractContext()
+
+	_, err := cc.CreateCarbonReportV2(ctx, "71", "CR-71", "9", "2026-Q3",
+		"100", "100", "0", "0", "0", "0", "0", "sig-a", "{}")
+	assert.NoError(t, err)
+	_, err = cc.CreateCarbonReportV2(ctx, "72", "CR-72", "9", "2026-Q3",
+		"200", "200", "0", "0", "0", "0", "0", "sig-b", "{}")
+	assert.NoError(t, err)
+
+	stub, ok := ctx.GetStub().(*MockStub)
+	assert.True(t, ok, "测试上下文必须提供 MockStub")
+	stub.FailGetState("72", fmt.Errorf("ledger unavailable"))
+
+	snapshots, err := cc.QueryReportsByEnterprise(ctx, "9")
+	assert.Error(t, err, "账本读失败必须上报，不得静默返回更短的列表")
+	assert.Nil(t, snapshots, "出错时不得返回部分结果，否则调用方无法区分「少一条」与「读失败」")
+	assert.Contains(t, err.Error(), "72", "错误信息应点名读不出来的报告 ID")
+}
+
+// TestQueryReportsByEnterprise_MissingStateIsSkipped 索引残项（state == nil）仍按「没有数据」跳过。
+//
+// 上一条守卫把「读错误 → 返回错误」钉死了；这条钉住另一半：报告被覆盖删除后留下的
+// 索引项不是错误，跳过它、继续返回其余报告才是正确行为。两条一起才完整定义
+// 「读不到」与「确实没有」的分界，防止有人为了修 O-03 把 state == nil 也一起判成错误。
+func TestQueryReportsByEnterprise_MissingStateIsSkipped(t *testing.T) {
+	cc := &CarbonChaincode{}
+	ctx := newContractContext()
+
+	_, err := cc.CreateCarbonReportV2(ctx, "81", "CR-81", "11", "2026-Q3",
+		"100", "100", "0", "0", "0", "0", "0", "sig", "{}")
+	assert.NoError(t, err)
+
+	stub, ok := ctx.GetStub().(*MockStub)
+	assert.True(t, ok)
+	// 索引项仍在、正文已被删除 → state == nil 的正常情形
+	assert.NoError(t, stub.DelState("81"))
+
+	snapshots, err := cc.QueryReportsByEnterprise(ctx, "11")
+	assert.NoError(t, err, "索引残项不是读错误，不得报错")
+	assert.Len(t, snapshots, 0, "正文已删除的报告不应出现在结果里")
+}
+
 func TestQueryReportHistoryHandlesMixedVersions(t *testing.T) {
 	v2Bytes, err := json.Marshal(&CarbonReportSnapshot{
 		ReportID:      "42",

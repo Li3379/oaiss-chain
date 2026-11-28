@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { captchaCode } from './lib/redis-env.mjs';
 
 const BASE_URL = 'http://localhost:5173';
 const API_BASE = 'http://localhost:8080/api/v1';
@@ -21,9 +22,7 @@ async function getAuthTokens(username, password = 'admin123') {
     const capData = await capRes.json();
     const key = capData.data.captchaKey;
 
-    const raw = execSync(`docker exec oaiss-redis redis-cli -a oaiss_redis_dev_2026 get "captcha:${key}"`)
-      .toString()
-      .trim();
+    const raw = captchaCode(key);
     const code = raw.split('\n').pop().trim();
 
     const loginRes = await fetch(`${API_BASE}/auth/login`, {

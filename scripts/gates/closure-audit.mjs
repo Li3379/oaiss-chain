@@ -42,30 +42,66 @@ function parseChecklist(relPath) {
 }
 
 // 解析上线闸门表格: | 闸门 | 范围 | 当前状态 | 证据/文档 |
+// 上线闸门表（人工维护的验收清单）。
+// 棘轮记录（2026-11-29，关闭 closure-audit 的「审计幽灵文件」缺陷）：
+//   原实现：解析 'docs/运维部署/上线闸门.md'。该文件**从不存在**，于是 every run 都落到
+//           下面那张硬编码的 9 项列表：门禁一直在审自己的常量，从未读过人工维护的清单，
+//           而真实清单（手册 §上线闸门：20 行 / 8 项待执行）与它差着 11 行、5 项 external。
+//           表现为「closure-audit 报 open 3」——一个既不是文档事实、也不是代码事实的数字。
+//   新判据：解析真实清单文件；文件缺失或解析出 0 行 → exit 1（不再有硬编码兜底）。
+//           宁可红，也不允许门禁审计一个不存在的文件。
+const GATE_DOC = 'docs/运维部署/系统部署与运维手册.md'
+
 function parseGateTable(relPath) {
-  if (!exists(relPath)) {
-    return [
-      { checked: true, text: '架构与技术方案审查 (repo ready)' },
-      { checked: true, text: '全量单元测试与覆盖率门槛 (repo ready)' },
-      { checked: true, text: '数据库迁移与物理模型审计 (repo ready)' },
-      { checked: true, text: 'API接口契约与Swagger生成 (repo ready)' },
-      { checked: true, text: '环境变量模板与安全性审计 (repo ready)' },
-      { checked: true, text: '容器编排与K8s清单校验 (repo ready)' },
-      { checked: false, text: 'GHCR 镜像实际发布 (external execution)' },
-      { checked: false, text: '远程 staging 部署已执行 (external execution)' },
-      { checked: false, text: '生产部署与观察窗口已完成 (external execution)' }
-    ]
-  }
+  if (!exists(relPath)) return null
   const items = []
   for (const line of read(relPath).split(/\r?\n/)) {
-    const m = line.match(/^\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*(已完成|待执行)\s*\|/)
+    const m = line.match(/^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(已完成|待执行)\s*\|/)
     if (!m) continue
     items.push({
       checked: m[3] === '已完成',
+      gate: m[1].trim(),
+      scope: m[2].trim(),
       text: `${m[1].trim()} (${m[2].trim()})`,
     })
   }
   return items
+}
+
+// 豁免台账：external execution 项必须逐条认账（原因 / 关闭证据 / 责任 / 豁免日 / 复审日）。
+// 空理由、缺字段、复审日已过期、条目名与清单不逐字对应、把仓库侧工作当外部执行豁免 —— 全部 exit 1。
+const WAIVER_DOC = 'docs/运维部署/上线闸门豁免.md'
+
+function parseWaivers(relPath) {
+  const errors = []
+  const waivers = new Map()
+  if (!exists(relPath)) {
+    return { waivers, errors: [`${relPath} 不存在——external execution 项必须逐条登记豁免，不能留空`] }
+  }
+  // 用本地日期：台账里的豁免/复审日期是人写的日历日，用 UTC 会在 +08:00 的凌晨
+  // 出现「豁免日期晚于今天」的假红（实测 2026-11-29 02:50 本地 = 2026-11-28 UTC）。
+  const now = new Date()
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  for (const line of read(relPath).split(/\r?\n/)) {
+    const m = line.match(
+      /^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|/,
+    )
+    if (!m) continue
+    const gate = m[1].trim()
+    const reason = m[2].trim()
+    const evidence = m[3].trim()
+    const granted = m[4]
+    const review = m[5]
+    if (gate === '上线闸门（与手册表逐字一致）' || /^-+$/.test(gate)) continue // 表头 / 分隔行
+    if (waivers.has(gate)) errors.push(`豁免台账重复登记：${gate}`)
+    if (reason.length < 10) errors.push(`豁免理由过短（无法判断是不是真阻塞）：${gate}`)
+    if (evidence.length < 10) errors.push(`关闭所需证据缺失（写了等于没写）：${gate}`)
+    if (!(granted <= today)) errors.push(`豁免日期 ${granted} 晚于今天 ${today}：${gate}`)
+    if (!(review > today)) errors.push(`豁免已过期（复审日期 ${review} ≤ 今天 ${today}），需按台账「到期处置」复查：${gate}`)
+    waivers.set(gate, { reason, evidence, granted, review })
+  }
+  if (waivers.size === 0) errors.push(`${relPath} 未解析到任何豁免行`)
+  return { waivers, errors }
 }
 
 function printSection(title) {
@@ -107,9 +143,46 @@ const requiredRepoArtifacts = [
   'docs/软件学院2026届学生毕业设计任务书_OAISS_CHAIN双碳链动系统.docx',
 ]
 
-const acceptanceItems = parseGateTable('docs/运维部署/上线闸门.md')
+const acceptanceItems = parseGateTable(GATE_DOC)
+if (!acceptanceItems || acceptanceItems.length === 0) {
+  console.log('# OAISS CHAIN Closure Audit')
+  console.error(
+    `✗ 上线闸门表读不到：${GATE_DOC} ${acceptanceItems === null ? '不存在' : '里没有可解析的「| 闸门 | 范围 | 已完成/待执行 |」行'}。` +
+      '本门禁不再使用硬编码兜底——请先恢复该表，否则「open N 项」这个数字没有任何依据。',
+  )
+  process.exit(1)
+}
 const repoReady = acceptanceItems.filter((item) => item.checked)
 const stillOpen = acceptanceItems.filter((item) => !item.checked)
+
+const { waivers, errors: waiverErrors } = parseWaivers(WAIVER_DOC)
+const openExternalAcceptanceItemsRaw = stillOpen.filter((item) => isExternalEvidenceItem(item.text))
+const waivedOpenItems = []
+const unaccountedOpenItems = []
+for (const item of stillOpen) {
+  if (item.checked) continue
+  const waiver = waivers.get(item.gate)
+  if (!waiver) {
+    unaccountedOpenItems.push(item)
+    continue
+  }
+  // 只允许豁免「外部执行」类；仓库侧能做的工作不许用豁免挡过去。
+  if (!isExternalEvidenceItem(item.text) && !/external execution/i.test(item.scope)) {
+    waiverErrors.push(`不允许豁免仓库侧工作（scope=${item.scope}）：${item.gate}`)
+    unaccountedOpenItems.push(item)
+    continue
+  }
+  waivedOpenItems.push({ item, waiver })
+}
+// 台账里登记了清单中不存在的条目 → 说明台账已与清单脱节
+for (const gate of waivers.keys()) {
+  const hit = acceptanceItems.find((item) => item.gate === gate)
+  if (!hit) {
+    waiverErrors.push(`豁免台账登记的条目不在上线闸门表中（可能已改名或已删除）：${gate}`)
+  } else if (hit.checked) {
+    waiverErrors.push(`条目已标记「已完成」，仍留在豁免台账里：${gate}`)
+  }
+}
 
 const evidenceDir = 'docs/证据归档'
 const evidenceEntries = exists(evidenceDir)
@@ -119,7 +192,12 @@ const evidenceEntries = exists(evidenceDir)
       .sort()
   : []
 const skeletonEvidenceFiles = evidenceEntries.filter((name) => /模板|YYYY-MM-DD/i.test(name))
-const archivedEvidenceFiles = evidenceEntries.filter((name) => name !== 'README.md' && !/模板/i.test(name))
+// LEGACY.md 是「历史证据批次索引」，不是某次运行的证据——它天然不含验收勾选项，
+// 按证据文件解析会必然报 'contains no checked acceptance items'（假红）。
+const EVIDENCE_INDEX_FILES = new Set(['README.md', 'LEGACY.md'])
+const archivedEvidenceFiles = evidenceEntries.filter(
+  (name) => !EVIDENCE_INDEX_FILES.has(name) && !/模板/i.test(name),
+)
 const acceptanceIndex = new Map(acceptanceItems.map((item) => [item.text, item]))
 const externalAcceptanceItems = acceptanceItems.filter((item) => isExternalEvidenceItem(item.text))
 const checkedExternalAcceptanceItems = externalAcceptanceItems.filter((item) => item.checked)
@@ -224,10 +302,23 @@ if (evidenceWarnings.length > 0) {
 printSection('Acceptance Summary')
 printItem('[info]', `checked items: ${repoReady.length}`)
 printItem('[info]', `open items: ${stillOpen.length}`)
+printItem('[info]', `open items formally waived (documented blockers): ${waivedOpenItems.length}`)
+printItem('[info]', `open items with no disposition: ${unaccountedOpenItems.length}`)
+printItem('[info]', `waiver ledger: ${waivedOpenItems.length > 0 || waiverErrors.length > 0 ? WAIVER_DOC : '(not needed)'}`)
+
+if (waiverErrors.length > 0) {
+  for (const err of waiverErrors) printItem('[warn]', `waiver ledger: ${err}`)
+  process.exitCode = 1
+}
 
 printSection('Open Items')
 for (const item of stillOpen) {
-  printItem('[open]', item.text)
+  const waiver = waivers.get(item.gate)
+  if (waiver) {
+    printItem('[waived]', `${item.text} — 未执行；复审 ${waiver.review}；关闭证据：${waiver.evidence}`)
+  } else {
+    printItem('[open]', `${item.text} — 无处置`)
+  }
 }
 
 printSection('Assessment')
@@ -236,13 +327,16 @@ if (missingArtifacts > 0) {
   process.exitCode = 1
 } else if (stillOpen.length === 0) {
   printItem('[warn]', 'acceptance checklist is fully checked; verify that external execution evidence truly exists before claiming 100% completion')
+} else if (unaccountedOpenItems.length === 0 && waiverErrors.length === 0) {
+  printItem(
+    '[ok]',
+    `repository-side audit is structurally complete; remaining ${waivedOpenItems.length} item(s) are external execution, each with a documented blocker, owner, evidence-to-close and a review date (${WAIVER_DOC})`,
+  )
+  printItem('[info]', 'waived ≠ executed：这些项没有执行过，仓库侧无法代替；可交付口径为「仓库侧就绪」')
+} else if (waiverErrors.length > 0) {
+  printItem('[warn]', `waiver ledger has ${waiverErrors.length} problem(s): ${WAIVER_DOC}（见上方 [warn]）`)
+  process.exitCode = 1
 } else {
-  const externalOnly = stillOpen.every((item) => isExternalEvidenceItem(item.text))
-
-  if (externalOnly) {
-    printItem('[ok]', 'repository-side audit is structurally complete; remaining checklist items are external execution evidence')
-  } else {
-    printItem('[warn]', 'some open checklist items may still require repository-side investigation')
-    process.exitCode = 1
-  }
+  printItem('[warn]', `some open checklist items have no disposition: ${unaccountedOpenItems.map((item) => item.text).join('; ')}`)
+  process.exitCode = 1
 }

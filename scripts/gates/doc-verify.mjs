@@ -264,35 +264,18 @@ const check = (label, actual, expected, extra = '') => {
 console.log('=== OAISS CHAIN 文档结构真实断言 (数据源: DEV-GUIDE.md §11) ===\n')
 check('Controllers', controllers.length, EXPECT.controllers)
 
-// ---- REST 端点断言：下界 + 与 §11 偏差容差 ----
-// 棘轮记录（D-23-02 / REQ-S6-01）：
-//   原判据：REST 端点实测值必须**精确等于** DEV-GUIDE §11 的值，否则失败。
-//   新判据：实测值必须 ≥ 170（下界），且与 DEV-GUIDE §11 的偏差 |实测−文档| ≤ 10（容差）；
-//           偏差 > 10 即失败——文档↔代码对照仍然存在，只是从「精确相等」放宽为
-//           「±10 可解释的合法增减」。
-//   为何更强：原判据把「删掉一个死端点」判为回归，逼团队改文档数字而不是删代码
-//           （REQ-S6-01 已登记该反激励）；新判据保留「端点不可大量流失」的下界保护，
-//           并把「文档与实测是否大致吻合」保留为可失败的容差断言——原判据对
-//           「涨了 40 个忘了改文档」与「涨了 1 个忘了改文档」同样判红，新判据把前者
-//           判红、后者提示，让失败信号只留给真正需要人看的变化。
-//   背景：下界取 170 而非实测值，是为删死端点留出正常余量（下界等于实测值就是换了
-//         个写法的精确断言，删一个死端点仍会红）；容差 ±10 与「端点暴涨通常是
-//         Controller 上被随意加映射」的判断绑定。ENDPOINT_FLOOR 一旦被改成实测值、
-//         或 ENDPOINT_DRIFT_TOLERANCE 被放到「永远不可能超出」，本棘轮记录即失效。
-const ENDPOINT_FLOOR = 170
-const ENDPOINT_DRIFT_TOLERANCE = 10
-const endpointDrift = Math.abs(endpoints - EXPECT.endpoints)
-if (endpoints < ENDPOINT_FLOOR) {
-  failures++
-  console.log(`✗ REST 端点跌破下界：实测 ${endpoints} < 下界 ${ENDPOINT_FLOOR}——端点总数不允许在无人察觉的情况下大量流失`)
-} else if (endpointDrift > ENDPOINT_DRIFT_TOLERANCE) {
-  failures++
-  console.log(`✗ REST 端点与 DEV-GUIDE §11 偏离超容差：实测 ${endpoints}，文档 ${EXPECT.endpoints}，偏差 ${endpointDrift} > ${ENDPOINT_DRIFT_TOLERANCE}——端点暴涨通常是 Controller 上被随意加映射，骤降通常是大批删除未同步文档；确认属合法变更后同步 §11 与 PROJECT.md`)
-} else if (endpointDrift > 0) {
-  console.log(`✓ REST 端点: 实际=${endpoints} 文档期望=${EXPECT.endpoints}（偏差 ${endpointDrift} 在容差 ${ENDPOINT_DRIFT_TOLERANCE} 内；合法删减只需同步 §11 与 PROJECT.md 以保持同源）`)
-} else {
-  console.log(`✓ REST 端点: 实际=${endpoints} 文档期望=${EXPECT.endpoints}`)
-}
+// ---- REST 端点断言：与 DEV-GUIDE §11 精确相等 ----
+// 棘轮撤销记录（2026-11-29，关闭 O-05）：
+//   2026-11-27 的 D-23-02 / REQ-S6-01 曾把这条判据从「精确相等」放宽为
+//   「下界 170 + 与 §11 偏差 ≤ 10」，理由是怕「删掉一个死端点」被判红，进而
+//   反激励团队去改文档数字而不是删代码。
+//   实测代价更大：放宽之后，文档写 174、代码实测 176 的状态持续了多日，
+//   门禁始终是绿的、没有任何报警（O-05 记录的正是这件事）。一条「报告全绿、
+//   文档在撒谎」的判据，比「删端点时顺手改一行 §11」的摩擦贵得多。
+//   现改回精确相等：删死端点须在同一提交里同步 §11（一行数字）与 PROJECT.md，
+//   这是可接受的代价；反过来「涨了 1 个忘了改文档」也必须红。
+//   负向验证：把 §11 的 176 临时改成 174 → 本门禁必须 exit 1（见交付验证经验库 O-05）。
+check('REST 端点', endpoints, EXPECT.endpoints)
 
 check('Services (主包)', servicesMain.length, EXPECT.servicesMain)
 check('Services (ml/)', servicesMl.length, EXPECT.servicesMl)
@@ -413,16 +396,15 @@ if (zhKeys.size !== enKeys.size) {
 // ---- PROJECT.md 同源断言（第二份文档也必须受门禁保护）----
 // 棘轮记录（D-23-05）：
 //   原判据：PROJECT.md 的数字**无任何断言**；doc-verify 只读 DEV-GUIDE §11。
-//   新判据：九项结构性指标（Controller / Service / Entity / 表 / Repository /
+//   新判据：十项结构性指标（Controller / 端点 / Service / Entity / 表 / Repository /
 //           前端 api 模块 / 枚举 / Flyway 版本 / i18n）必须同时等于 DEV-GUIDE §11
-//           与门禁实测；**端点一项只要求与 DEV-GUIDE §11 文档同源**（它的代码侧
-//           保护是 ENDPOINT_FLOOR 下界 + ENDPOINT_DRIFT_TOLERANCE 容差，不是相等）。
-//           缺少指标项也算失败。
+//           与门禁实测；缺少指标项也算失败。
 //   为何更强：原判据让 PROJECT.md 长期漂移而无人发现（169 端点 / 2285 键 /
 //           29 个 Flyway 版本同时存在）；新判据把「第二份文档」也纳入同源约束，
-//           把「只改一次数字」变成「必须持续同步」。端点不并入「等于实测」是有意
-//           为之：那会把合法删死端点判成回归（REQ-S6-01），端点侧改由下界 + 容差
-//           守护（偏差 >10 仍会红）。
+//           把「只改一次数字」变成「必须持续同步」。
+//   端点一项原先（D-23-02 起）只做文档↔文档同源、不与实测比，因为代码侧当时是
+//   下界 + 容差判据。2026-11-29 代码侧改回精确相等（O-05 收口）后，这条例外失去
+//   依据：端点现在与其余九项走同一条「等于实测」的断言。
 const projectPath = path.join(ROOT, '.planning/PROJECT.md')
 if (!fs.existsSync(projectPath)) {
   // planning 目录可能在发布包中被剥离——显式跳过而不是假红。
@@ -468,7 +450,9 @@ if (!fs.existsSync(projectPath)) {
   // 九项「等于实测」（实测 = DEV-GUIDE §11 已由上方逐项断言锁死，三方同源）
   const baselineChecks = [
     ['Controller', 'controllers', controllers.length],
-    ['端点', 'endpoints', null], // 端点只做文档同源，见下方单独处理
+    // 端点：2026-11-29 起与实测精确相等（O-05 收口后取消「只做文档同源」的例外，
+    // 代码侧已无下界+容差，两份文档都必须等于实测值）
+    ['端点', 'endpoints', endpoints],
     ['Service', 'services', servicesMain.length + servicesMl.length],
     ['Entity', 'entities', entities.length],
     ['表', 'tables', tableStats.activeCount],
@@ -484,14 +468,7 @@ if (!fs.existsSync(projectPath)) {
       console.log(`✗ PROJECT.md 现状基线行缺少指标 ${label}`)
       continue
     }
-    const docValue = parsedMetrics.get(key)
-    if (key === 'endpoints') {
-      // 文档↔文档同源：PROJECT.md 必须与 DEV-GUIDE §11 一致；不与实测比较，
-      // 以免把「合法删掉死端点」判成回归（REQ-S6-01）。代码侧保护见端点断言块。
-      check(`PROJECT.md 现状基线: ${label}（与 §11 同源）`, docValue, EXPECT.endpoints)
-    } else {
-      check(`PROJECT.md 现状基线: ${label}`, docValue, actual)
-    }
+    check(`PROJECT.md 现状基线: ${label}`, parsedMetrics.get(key), actual)
   }
 }
 

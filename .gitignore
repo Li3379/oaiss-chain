@@ -121,6 +121,9 @@ oaiss-chain-frontend/after_click.png
 
 # ----- Temporary test screenshots & logs -----
 screenshots/
+# 上面的 `screenshots/` 是无锚点规则，会连带吞掉 docs/证据归档/screenshots/（O-04）。
+# 证据目录必须受版本控制，这里显式反白回来；临时截图仍走上面的规则。
+!docs/证据归档/screenshots/
 docs/qa-screenshots/
 runtime-logs/
 test-screenshots/
@@ -225,6 +228,8 @@ backend-run.log
 **/test-results/
 **/tmp/
 *.log
+# 证据目录下的运行日志是验收证据（时间线），必须入库；其余 *.log 仍然忽略。
+!docs/证据归档/manifests/*.log
 /.codegraph/
 
 # ----- Root temp files (no extension screenshots, ci check dumps) -----

@@ -50,7 +50,7 @@ jobs:
           node-version: '22'
 
       # 逐个独立执行并汇总，而不是用 `&&` 串联或 -e 提前退出。
-      # 串联的话第一个失败就看不到后面 8 个的结论，每轮只能修一个问题，
+      # 串联的话第一个失败就看不到后面几个的结论，每轮只能修一个问题，
       # 一轮 3 分钟的 CI 会拖成五六轮。
       - name: Doc & Architecture Gates
         run: |
@@ -72,6 +72,8 @@ jobs:
           run_gate scripts/gates/image-availability-verify.mjs
           run_gate scripts/gates/version-verify.mjs
           run_gate scripts/gates/coef-consistency-verify.mjs
+          run_gate scripts/gates/secrets-verify.mjs
+          run_gate scripts/gates/evidence-manifest-verify.mjs
 
           if [ ${#failed[@]} -gt 0 ]; then
             echo ""

@@ -12,11 +12,13 @@ WORK_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # Source shared test helpers (provides assert_contains, assert_not_contains,
 # login_user, run_mysql, print_summary, and test counters)
 source "$SCRIPT_DIR/test-helpers.sh"
+source "$SCRIPT_DIR/../common/redis-cli.sh"
 DB_PORT=3306 source "$SCRIPT_DIR/../db-config.sh"
 
 # BASE_URL auto-detected by test-helpers.sh
 BACKEND_DIR="$WORK_DIR/oaiss-chain-backend/src/main/java/com/oaiss/chain"
-REDIS_CMD="docker exec oaiss-redis redis-cli -a oaiss_redis_dev_2026"
+# 口令只在 .env（O-06：不允许把基础设施凭据抄进脚本）
+REDIS_CMD() { redis_cli 0 "$@"; }
 
 wait_for_backend() {
     echo "  Waiting for backend startup..."
@@ -302,10 +304,10 @@ echo ""
 echo "[AOP-02] RateLimit verification..."
 
 # Clean up all existing rate limit keys for login
-REDIS_CLEANUP=$($REDIS_CMD KEYS "rate_limit:auth:login*" 2>/dev/null || echo "")
+REDIS_CLEANUP=$(REDIS_CMD KEYS "rate_limit:auth:login*" 2>/dev/null || echo "")
 if [ -n "$REDIS_CLEANUP" ]; then
     echo "$REDIS_CLEANUP" | while read -r key; do
-        [ -n "$key" ] && $REDIS_CMD DEL "$key" 2>/dev/null || true
+        [ -n "$key" ] && REDIS_CMD DEL "$key" 2>/dev/null || true
     done
 fi
 echo "  Cleaned Redis rate limit keys"
@@ -339,7 +341,7 @@ else
 fi
 
 # Verify Redis key exists
-REDIS_KEYS=$($REDIS_CMD KEYS "rate_limit:auth:login*" 2>/dev/null || echo "")
+REDIS_KEYS=$(REDIS_CMD KEYS "rate_limit:auth:login*" 2>/dev/null || echo "")
 echo "  Redis rate limit keys: $REDIS_KEYS"
 TEST_ID=$((TEST_ID + 1))
 if [ -n "$REDIS_KEYS" ]; then
@@ -351,10 +353,10 @@ else
 fi
 
 # Clean up rate limit keys
-REDIS_CLEANUP=$($REDIS_CMD KEYS "rate_limit:auth:login*" 2>/dev/null || echo "")
+REDIS_CLEANUP=$(REDIS_CMD KEYS "rate_limit:auth:login*" 2>/dev/null || echo "")
 if [ -n "$REDIS_CLEANUP" ]; then
     echo "$REDIS_CLEANUP" | while read -r key; do
-        [ -n "$key" ] && $REDIS_CMD DEL "$key" 2>/dev/null || true
+        [ -n "$key" ] && REDIS_CMD DEL "$key" 2>/dev/null || true
     done
 fi
 
