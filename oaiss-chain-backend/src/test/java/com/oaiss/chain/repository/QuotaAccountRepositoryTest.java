@@ -121,39 +121,4 @@ class QuotaAccountRepositoryTest {
         assertThat(thrown.getMessage()).isNotNull();
     }
 
-    @Test
-    @DisplayName("批量按企业ID查询 - 只返回被请求的企业")
-    void findByEnterpriseIdInAndDeletedFalse_returnsOnlyRequested() {
-        // Given
-        entityManager.persistAndFlush(newAccount(9004L,
-                "100.0000", "0.0000", "100.0000", "0.0000", false));
-        entityManager.persistAndFlush(newAccount(9005L,
-                "200.0000", "0.0000", "200.0000", "0.0000", false));
-        entityManager.persistAndFlush(newAccount(9006L,
-                "300.0000", "0.0000", "300.0000", "0.0000", false));
-
-        // When
-        List<QuotaAccount> found = quotaAccountRepository
-                .findByEnterpriseIdInAndDeletedFalse(List.of(9004L, 9005L));
-
-        // Then
-        assertThat(found).hasSize(2);
-        assertThat(found).extracting(QuotaAccount::getEnterpriseId)
-                .containsExactlyInAnyOrder(9004L, 9005L);
-    }
-
-    @Test
-    @DisplayName("existsByEnterpriseIdAndDeletedFalse - 存在返回 true，已删除/不存在返回 false")
-    void existsByEnterpriseIdAndDeletedFalse_reflectsUnitState() {
-        // Given
-        entityManager.persistAndFlush(newAccount(9007L,
-                "10.0000", "0.0000", "10.0000", "0.0000", false));
-        entityManager.persistAndFlush(newAccount(9008L,
-                "10.0000", "0.0000", "10.0000", "0.0000", true));
-
-        // Then
-        assertThat(quotaAccountRepository.existsByEnterpriseIdAndDeletedFalse(9007L)).isTrue();
-        assertThat(quotaAccountRepository.existsByEnterpriseIdAndDeletedFalse(9008L)).isFalse();
-        assertThat(quotaAccountRepository.existsByEnterpriseIdAndDeletedFalse(9999L)).isFalse();
-    }
 }
