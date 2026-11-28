@@ -8,7 +8,8 @@
 #   业务表 28 = V1 的 27 张 + V3 重建的 report_review_history（REQ-S6-03）
 #   外键 25   = V1 的 24 条 + V3 的 fk_rrh_report
 #   CASCADE 16 / RESTRICT 5 / SET NULL 4
-#   Flyway  V1 + V2 + V3（V3 由 Phase 22 依据 REQ-S6-03 重建 report_review_history）
+#   Flyway  V1–V4（V3 由 Phase 22 依据 REQ-S6-03 重建 report_review_history；
+#           V4 由 AC-1 加 signature_key_id）
 #   2026-11-19 死重切除删掉了 user_type_list / report_review_history / entry_permission
 #   三张表；其中只有 report_review_history 是活结构，Phase 22 用 V3 把它建了回来，
 #   另两张仍属死表（见 verify-entity-table-parity.sh 的组 2）。
