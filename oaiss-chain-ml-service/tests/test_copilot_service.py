@@ -314,3 +314,37 @@ def test_copilot_fallback_when_external_llm_fails(monkeypatch):
     assert res_adv.risk_level == "HIGH"
     assert len(res_adv.action_items) >= 2
 
+
+def test_report_analysis_complete_branch_renders_amounts_without_label_duplication():
+    """RV-04 守卫（第四处）：完整分支的金额/占比措辞不得出现机械搭配。
+
+    历史两次瑕疵（本轮引入并修正）：
+      ① `_field('脱硫过程', desulf)` 让句子渲染成「脱硫工序申报碳排放 脱硫过程 22.00 吨」
+         —— 标签与主语重复；
+      ② desulf 缺失时渲染成「占比 未提供%」—— 算不出来就该说算不出来。
+    """
+    service = CopilotService()
+    service._call_llm_if_available = lambda *a, **kw: ("", "builtin-rule-engine")
+
+    # desulf 缺失：不得出现「未提供 吨」「占比 未提供%」
+    r1 = service.generate_report_analysis(
+        ReportAnalysisRequest(
+            report_id=184, enterprise_name="X", accounting_period="2026-Q4",
+            total_emission=1000.0, scope1_emission=300.0, scope2_emission=700.0,
+        )
+    )
+    t1 = "\n".join(r1.key_findings)
+    assert "未提供 吨" not in t1, f"缺失值不得写成「未提供 吨」：{t1}"
+    assert "占比 未提供" not in t1, f"算不出的占比不得写成「占比 未提供%」：{t1}"
+
+    # desulf 有值：标签不得重复（「脱硫过程 22.00 吨」这种）
+    r2 = service.generate_report_analysis(
+        ReportAnalysisRequest(
+            report_id=185, enterprise_name="X", accounting_period="2026-Q4",
+            total_emission=1000.0, scope1_emission=300.0, scope2_emission=700.0,
+            desulf_emission=22.0,
+        )
+    )
+    t2 = "\n".join(r2.key_findings)
+    assert "碳排放 22.00 吨" in t2, f"金额应正常渲染：{t2}"
+    assert "脱硫过程 22.00" not in t2, f"标签与主语不得重复：{t2}"

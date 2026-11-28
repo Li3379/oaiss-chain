@@ -219,15 +219,20 @@ class CopilotService:
         # RV-04 回归修复（2026-11-28）：规则引擎兜底仍会在 max()/format 上直接算，
         # s1/s2/desulf 为 None 时抛 TypeError（实测：' > ' not supported between
         # instances of NoneType）。统一走下面三个安全取值。
-        def _pct_txt(q):
-            return "未提供" if q is None else q
-
         def _num(v):
             return "未提供" if v is None else format(v, ",.2f")
 
         def _field(label, v):
             # 缺失时不写「未提供 吨」这种机械搭配，而是「范围二：未提供」
             return f"{label}：未提供" if v is None else f"{label} {v:,.2f} 吨"
+
+        def _share(pct):
+            # 避免渲染出「占比 未提供%」：算不出来就说算不出来
+            return '占比无法计算' if pct is None else '占比 ' + str(pct) + '%'
+
+        def _amount(v):
+            # 只产出「22.00 吨」或「未提供」，标签由调用处的句子提供，避免「脱硫过程 22.00 吨」这类重复
+            return '未提供' if v is None else format(v, ',.2f') + ' 吨'
 
         def _max_pct():
             vals = [q for q in (s1_pct, s2_pct) if q is not None]
@@ -296,7 +301,7 @@ class CopilotService:
                 key_findings = [
                     f"主要排放源锁定：{primary_source}贡献了主要的碳负荷（共 {_main_amount()} 吨，占比 {_max_pct()}%）。",
                     f"范围二电力清洁度：外购电力排放量为 {_num(s2)} 吨，受全国电网平均排放因子影响，绿电消纳比例需以企业购电凭证核实。",
-                    f"脱硫过程转化：脱硫工序申报碳排放 {_field('脱硫过程', desulf)}（占比 {_pct_txt(desulf_pct)}%），石灰石/碳酸盐台账需由核查员另行核对。",
+                    f"脱硫过程转化：脱硫工序申报碳排放 {_amount(desulf)}（{_share(desulf_pct)}），石灰石/碳酸盐台账需由核查员另行核对。",
                 ]
             reduction_suggestions = [
                 "针对范围一燃烧优化：建议对锅炉燃烧系统引入风煤动态闭环优化，加强飞灰炉渣含碳量监测（节煤幅度须经能效测试确认）。",
