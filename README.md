@@ -107,7 +107,7 @@ docker compose -f deploy/compose/docker-compose.infra.yml up -d
 2. **数据库零手工维护 (Flyway)**：
    * 禁止在客户端工具中手动修改表结构。如需新增字段，在 `oaiss-chain-backend/src/main/resources/db/migration/` 增加 `Vxx__xxx.sql`，应用重启自动生效。
 3. **接口在线文档 (Swagger/OpenAPI)**：
-   * 后端启动后，直接访问：`http://localhost:8080/api/v1/swagger-ui/index.html` 在线调试全部 REST 接口（当前 174 个，以 `DEV-GUIDE.md §11` 为权威口径）。
+   * 后端启动后，直接访问：`http://localhost:8080/api/v1/swagger-ui/index.html` 在线调试全部 REST 接口（当前 176 个，以 `DEV-GUIDE.md §11` 为权威口径）。
 4. **提交前一键自检**：
    ```bash
    node scripts/gates/doc-verify.mjs      # 代码与架构事实零漂移（数字）
