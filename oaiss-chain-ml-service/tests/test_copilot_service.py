@@ -74,6 +74,31 @@ def test_report_analysis_parsed_fallback_missing_scope_does_not_claim_both_filed
     assert "边界不完整" in text, f"应明确告知边界不完整：{text}"
 
 
+def test_report_analysis_single_side_missing_uses_boundary_branch():
+    """RV-04 守卫（第三处）：只给一侧分项（范围二）时也走「边界不完整」分支。
+
+    前两条守卫都覆盖「三分项全缺」。单侧缺失命中同一条 `s1 is None or s2 is None`
+    判断，但没有独立用例——若有人把条件写成 `s1 is None and s2 is None`，
+    单侧缺失就会漏进完整分支，重新声称「主要排放源」并给出错误占比。
+    """
+    service = CopilotService()
+    service._call_llm_if_available = lambda *a, **kw: ("", "builtin-rule-engine")
+
+    req = ReportAnalysisRequest(
+        report_id=183,
+        enterprise_name="绿色能源科技有限公司",
+        accounting_period="2026-Q4",
+        total_emission=1000.0,
+        scope2_emission=700.0,   # 只给范围二，范围一缺失
+    )
+    res = service.generate_report_analysis(req)
+
+    text = res.summary + "\n" + "\n".join(res.key_findings)
+    assert "边界不完整" in text, f"单侧缺失也必须走边界不完整分支：{text}"
+    assert "为占比最高的排放源" not in text, f"不得声称排放源：{text}"
+    assert "未提供 吨" not in text, f"缺失值不得写成「未提供 吨」：{text}"
+
+
 def test_copilot_service_report_analysis():
     """Verify report analysis generation, key findings, and SHA-256 hash calculation."""
     service = CopilotService()
@@ -136,8 +161,16 @@ def test_copilot_service_report_analysis_recovers_from_emission_details():
 
 
 def test_copilot_service_policy_qa():
-    """Verify policy QA for Scope 1, Scope 2, and default questions."""
+    """Verify policy QA for Scope 1, Scope 2, and default questions.
+
+    2026-11-29：本用例原先直接调用 `answer_policy_question`，本机若配了 `LLM_API_KEY`
+    就会打到外部模型（实测 `deepseek-flash`），断言「答案含 0.5703」等于断言**模型的措辞**——
+    模型换个说法就偶发失败，而那与被测行为无关。这里强制走规则引擎固定答案：
+    因子值是本项目的硬约束（2022 年度全国电网平均 0.5703、单源不按区域），
+    必须由代码确定地给出，而不是靠模型复述系统提示。
+    """
     service = CopilotService()
+    service._call_llm_if_available = lambda *a, **kw: ("", "builtin-rule-engine")
 
     # Scope 1
     req1 = PolicyQARequest(question="请问什么是范围一直接排放？")

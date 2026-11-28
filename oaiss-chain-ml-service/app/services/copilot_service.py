@@ -225,6 +225,10 @@ class CopilotService:
         def _num(v):
             return "未提供" if v is None else format(v, ",.2f")
 
+        def _field(label, v):
+            # 缺失时不写「未提供 吨」这种机械搭配，而是「范围二：未提供」
+            return f"{label}：未提供" if v is None else f"{label} {v:,.2f} 吨"
+
         def _max_pct():
             vals = [q for q in (s1_pct, s2_pct) if q is not None]
             return "未提供" if not vals else f"{max(vals)}"
@@ -280,7 +284,7 @@ class CopilotService:
                 )
                 key_findings = [
                     "边界不完整：范围一直接燃烧与范围二外购电力未同时提供，无法锁定主要排放源，也无法验证总量构成是否闭合。",
-                    f"已提供字段：范围一 {_num(s1)} 吨、范围二 {_num(s2)} 吨、脱硫过程 {_num(desulf)} 吨（缺失项不可当作 0）。",
+                    f"已提供字段：{_field("范围一", s1)}、{_field("范围二", s2)}、{_field("脱硫过程", desulf)}（缺失项不可当作 0）。",
                     "请补齐缺失分项后重新诊断；缺失期间的任何「占比」结论都不成立。",
                 ]
             else:
@@ -363,7 +367,7 @@ class CopilotService:
                     if len(findings_part) >= 2
                     else [
                         "边界不完整：范围一 / 范围二至少一项未提供，结构占比无法判定，本报告不做排放源排序。",
-                        f"已提供字段：范围一 {_num(s1)} 吨、范围二 {_num(s2)} 吨（缺失项不可当作 0，也不得视为已全部申报）。",
+                        f"已提供字段：{_field("范围一", s1)}、{_field("范围二", s2)}（缺失项不可当作 0，也不得视为已全部申报）。",
                     ]
                 )
             else:
