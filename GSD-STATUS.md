@@ -132,6 +132,22 @@ RV-07 关闭了三处「权威基线」，但旁支文档仍有 9 处把 174 当
 - `REQ-D3-06`：原称三张权限字典表「不可删」，实际只有 `account_permission_list` 是活数据源；`entry_permission` 与 `user_type_list` 已于 2026-11-19 删除。
 - `archive-flyway/README.md`：「`db/migration/` 恰好 3 个 .sql」→ 4 个（V4 = `signature_key_id`）。
 
+### 账本校正（2026-11-29）：两处「账本说一套、现实另一套」
+
+| 位置 | 账本原状 | 现实（实测） | 处置 |
+| :--- | :--- | :--- | :--- |
+| Phase 23 `deferred-items.md` 第 1 项 | 「`workflow-verify` exits 1 —— 7 个 .sh 缺可执行位」，计为未结债务 | `.auto/` 已删；点名的 `phase22-resubmit-chain.sh`、`apply-baseline-scratch.sh`、`assert-fk-behavior.sh` 均 `100755`；`git ls-files -s '*.sh' \| awk '$1!="100755"'` 计数 **0**；门禁 **exit 0** | 移入存档节并写明闭环证据；`## Deferred Items` 置空 → `audit-uat` 当前里程碑债务 **0** |
+| `.planning/debug/BUG-06-拍卖待审买方冻结锁死.md` | 头部标 `状态：OPEN` | 已修复 `068eb4c`，3 条回归见 `QA-REPORT-2026-11-18.md` | 标 `CLOSED`，连同另外 3 份验收记录一并移入 `.planning/debug/archive/` → 活跃调试会话 **0** |
+
+**第三处偏差：Git 钩子没有安装。** `core.hooksPath` 原为默认的 `.git/hooks`（空），
+而 `DEV-GUIDE.md:68` 与《多Agent协作-Git契约》都写着「由 `.githooks/commit-msg` / `pre-commit` / `pre-push` 强制」——
+在这台机器上三条护栏**从未运行过**（README §安装 里那句 `git config core.hooksPath .githooks` 没被执行）。
+已执行 `git config core.hooksPath .githooks`，钩子现在真实生效（本地配置，不随仓库分发——新克隆需重跑该命令）。
+
+**仍保留可见的归档债务（不强行清零）**：Phase 09 有 6 条（`WR-08` 键名决策已定、仅剩展示文案；`IN-02/03/04/10/14` 属低危卫生项），
+Phase 13 有 1 条（撮合锁无 watch-dog 续租，**已接受残余风险**，已补 2026-11-29 复核注记）。
+这些是「已归档里程碑里仍开着」的真实条目，`audit-uat` 的设计就是让它们保持可见。
+
 ### 观察池清零：O-01~O-07 全部升级为会红的门禁（2026-11-29）
 
 `docs/质量保证/交付验证经验库.md` 的观察池此前 7 项认账列全是「待定」。本轮逐项处置，没有一项留在「待定」：

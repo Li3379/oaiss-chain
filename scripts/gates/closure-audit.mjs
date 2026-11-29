@@ -138,6 +138,7 @@ const requiredRepoArtifacts = [
   'docs/质量保证/质量保证与验收规范.docx',
   'docs/开发手册/OAISS_CHAIN_项目完整介绍与实操校验手册.docx',
   'docs/软件学院2026届学生毕业设计成果_OAISS_CHAIN双碳链动系统(企软方向).docx',
+  'docs/软件学院2026届学生毕业设计成果展示_OAISS_CHAIN双碳链动系统.docx',
   'docs/软件学院2026届学生毕业设计任务书_OAISS_CHAIN双碳链动系统.docx',
 ]
 
