@@ -56,7 +56,7 @@ MD_DOCX_SPECS = [
         "md_path": DOCS_DIR / "项目概览" / "系统设计与架构规格书.md",
         "docx_path": DOCS_DIR / "项目概览" / "系统设计与架构规格书.docx",
         "title": "系统设计与架构规格书",
-        "subtitle": "产品规格说明、六边形微服务拓扑与 24 业务表数据字典",
+        "subtitle": "产品规格说明、六边形微服务拓扑与 28 张业务表数据字典",
         "doc_type": "系统全景架构与规格基准分册 (Architecture Baseline)",
     },
     {
@@ -70,7 +70,7 @@ MD_DOCX_SPECS = [
         "md_path": DOCS_DIR / "接口参考" / "系统API接口参考规范.md",
         "docx_path": DOCS_DIR / "接口参考" / "系统API接口参考规范.docx",
         "title": "系统API接口参考规范",
-        "subtitle": "146 个 Spring Boot REST 端点契约、统一信封与 ML 算法接口",
+        "subtitle": "176 个 Spring Boot REST 端点契约、统一信封与 ML 算法接口",
         "doc_type": "接口协议与前后端契约规范分册 (API Reference)",
     },
     {
