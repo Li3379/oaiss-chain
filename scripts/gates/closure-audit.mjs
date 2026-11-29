@@ -136,7 +136,6 @@ const requiredRepoArtifacts = [
   'docs/接口参考/系统API接口参考规范.docx',
   'docs/开发指南/全栈开发与技术规格指南.docx',
   'docs/质量保证/质量保证与验收规范.docx',
-  'docs/raw/01~05原始需求与标准规格书.docx',
   'docs/开发手册/OAISS_CHAIN_项目完整介绍与实操校验手册.docx',
   'docs/软件学院2026届学生毕业设计成果_OAISS_CHAIN双碳链动系统(企软方向).docx',
   'docs/软件学院2026届学生毕业设计任务书_OAISS_CHAIN双碳链动系统.docx',

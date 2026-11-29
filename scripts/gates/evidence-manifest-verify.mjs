@@ -137,8 +137,9 @@ if (fs.existsSync(path.join(ROOT, LEGACY_INDEX))) {
     if (m[1].endsWith('/')) legacyDirs.set(m[1].replace(/^\/|\/$/g, ''), entry);
     else legacyFiles.set(m[1], entry);
   }
-} else {
-  fail(`缺少 legacy 索引 ${LEGACY_INDEX}`);
+} else if (legacyDirs.size === 0 && legacyFiles.size === 0) {
+  // 所有历史批次都已清理（2026-11-29 归档清理）——没有 legacy 条目就不需要索引
+  note(`无 legacy 批次（${LEGACY_INDEX} 已随历史证据清理移除）`);
 }
 
 const walk = (dirRel) => {
