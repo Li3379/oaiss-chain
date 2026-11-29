@@ -21,7 +21,6 @@ TARGET_MD_FILES = [
     os.path.join(DOCS_DIR, '接口参考/系统API接口参考规范.md'),
     os.path.join(DOCS_DIR, '质量保证/质量保证与验收规范.md'),
     os.path.join(DOCS_DIR, '运维部署/系统部署与运维手册.md'),
-    os.path.join(DOCS_DIR, 'OAISS_CHAIN_技术架构与使用说明书.md'),
 ]
 
 CSS_HEADER = """<style>

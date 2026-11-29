@@ -17,7 +17,6 @@ TARGET_DOCX = [
     os.path.join(DOCS_DIR, '接口参考/系统API接口参考规范.docx'),
     os.path.join(DOCS_DIR, '质量保证/质量保证与验收规范.docx'),
     os.path.join(DOCS_DIR, '运维部署/系统部署与运维手册.docx'),
-    os.path.join(DOCS_DIR, 'OAISS_CHAIN_技术架构与使用说明书.docx'),
 ]
 
 def enhance_docx(file_path):

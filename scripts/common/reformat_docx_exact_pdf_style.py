@@ -32,7 +32,6 @@ TARGET_DOCX = [
     os.path.join(DOCS_DIR, '接口参考/系统API接口参考规范.docx'),
     os.path.join(DOCS_DIR, '质量保证/质量保证与验收规范.docx'),
     os.path.join(DOCS_DIR, '运维部署/系统部署与运维手册.docx'),
-    os.path.join(DOCS_DIR, 'OAISS_CHAIN_技术架构与使用说明书.docx'),
     os.path.join(DOCS_DIR, 'raw/01~05原始需求与标准规格书.docx'),
     os.path.join(DOCS_DIR, '软件学院2026届学生毕业设计成果_OAISS_CHAIN双碳链动系统(企软方向).docx'),
     os.path.join(DOCS_DIR, '软件学院2026届学生毕业设计任务书_OAISS_CHAIN双碳链动系统.docx'),

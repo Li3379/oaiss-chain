@@ -35,8 +35,6 @@ ARCH_DIR = os.path.join(DOCS_DIR, 'assets/architecture')
 
 TARGET_DOCX_LIST = [
     (
-        os.path.join(DOCS_DIR, 'OAISS_CHAIN_技术架构与使用说明书.md'),
-        os.path.join(DOCS_DIR, 'OAISS_CHAIN_技术架构与使用说明书.docx'),
         "OAISS CHAIN 双碳链动系统开发手册",
         "企业级技术架构设计与系统使用说明书"
     ),

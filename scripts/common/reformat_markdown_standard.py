@@ -7,7 +7,6 @@ OAISS CHAIN - 按照《OAISS CHAIN 双碳链动系统开发手册》标准全量
 3. 严格转义代码泛型与 XML 标签 (`Page<T>`, `Result<Void>`, `<dependency>`, `<FormInstance>` 等)
 4. 修复代码块未标注语言标识问题
 5. 规整层级编号: # 第一章 -> ## 1. 节 -> ### 1.1 小节 -> #### 1.1.1 条目
-6. 补全《技术架构与使用说明书》第五章操作手册与状态机表格
 7. 补全《质量保证与验收规范》标准单元测试明细报告
 8. 补全《运维部署手册》软硬件配置表与网络端口准入表
 """
@@ -126,81 +125,6 @@ def process_file(file_path):
         f.write(final_content)
     print(f"完成重塑: {file_path}")
 
-def patch_tech_operation_manual():
-    """专门修润与补全《OAISS_CHAIN_技术架构与使用说明书.md》的章节缺漏"""
-    path = os.path.join(DOCS_DIR, 'OAISS_CHAIN_技术架构与使用说明书.md')
-    if not os.path.exists(path):
-        return
-    with open(path, 'r', encoding='utf-8') as f:
-        text = f.read()
-
-    # 补全表 2.2.2 状态机真实映射表
-    empty_table_marker = r'\*\*表 2\.2\.2 数据规范对照表\*\*'
-    replacement_state_table = """**表 2.2.2 碳核算与交易全生命周期状态机流转对照表**
-
-| 业务领域 | 起始状态 | 触发动作 / 事件 | 目标状态 | 权限角色 | 核心约束与说明 |
-| :--- | :--- | :--- | :--- | :---: | :--- |
-| **碳核算报告** | `DRAFT` | 企业提交审核 (`/submit`) | `PENDING_REVIEW` | ENTERPRISE | 必须携带企业 RSA 数字签名密文 |
-| | `PENDING_REVIEW` | 审核员初审通过 | `REVIEWED` | REVIEWER | 自动生成审核员联合签名，进入核查池 |
-| | `PENDING_REVIEW` | 审核员驳回 (`/reject`) | `REJECTED` | REVIEWER | 必填驳回原因，状态回退并实时发站内信 |
-| | `REVIEWED` | 第三方确认合规存证 | `VERIFIED` | THIRD_PARTY | 调用 Fabric Gateway 链码生成 TxHash 固化 |
-| **双向拍卖挂单** | `ACTIVE` | 最优价格撮合成交 | `FILLED` | SYSTEM | 撮合成功，触发原子性资金与配额结算 |
-| | `ACTIVE` | 企业主动撤单 (`/cancel`) | `CANCELLED` | ENTERPRISE | 解冻挂单企业冻结配额或碳币资金 |
-| | `ACTIVE` | 交易日收盘过期 | `EXPIRED` | SYSTEM | 每日 17:00 自动批量将未成交挂单失效 |
-| **碳中和项目** | `APPLIED` | 审核通过立项 | `APPROVED` | ADMIN/REV | 项目挂牌展示，进入建设与核证周期 |
-| | `APPROVED` | 核证减排量签发 | `ISSUED` | THIRD_PARTY | 签发 CCER 配额进入可交易流动池 |"""
-
-    text = re.sub(empty_table_marker, replacement_state_table, text)
-
-    # 补全缺失的第五章（对标参考手册第5/7章）
-    chapter_5_content = """
-# 第五章 系统核心界面与用户操作规程
-
-> 本章负责规定企业端、审核端、监管端与管理端的全流程用户操作规程与界面交互规范。
-
-**表 5.1.1 章节修订与审核责任记录表**
-
-| 编号 | 变更状态 | 修订日期 | 执笔人 | 审核人 | 批准人 | 变更摘要与说明 |
-| :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| 1 | 文档创建 | 2026-06-15 | 前端组 | 架构师 | 委员会 | 初始化 Web 操作规程与控制台交互草案 |
-| 2 | 架构升级 | 2026-09-02 | 前端架构 | 技术总监 | 委员会 | 同步四角色 RBAC 界面权限与 ECharts 看板 |
-| 3 | 版式重塑 | 2026-10-08 | 全栈架构组 | 技术总监 | 委员会 | 对齐参考手册标准，全面建立标准操作规程 |
-
----
-
-## 1. 企业用户操作规程 (ENTERPRISE)
-
-### 1.1 碳核算数据填报操作规程
-1. **进入核算工作台**：登录系统后，点击左侧菜单栏【碳核算管理】->【排放填报】，选择核算类型（火力发电企业 25 参数模型或电网输配电 9 参数模型）；
-2. **录入生产台账参数**：依照企业月度燃料消耗台账，依次录入燃煤消耗量、元素含碳量、低位发热量等实测物理参数，系统实时在线反推并自动计算温室气体综合排放当量（单位：$tCO_2e$）；
-3. **上传原始证明附件**：在材料附件区拖拽上传化验单、发票或购电凭证（系统采用 MinIO 预签名加密直传）；
-4. **数字签名与提交**：点击【生成报告并签名】，输入企业私钥保护口令触发 RSA 本地签名运算，验签无误后报告进入 `PENDING_REVIEW` 待审状态。
-
-### 1.2 碳交易与双向拍卖操作规程
-1. **查看市场行情大盘**：点击【碳交易市场】->【行情看板】，实时查阅全国碳配额 CEA 最新挂牌均价、24H 涨跌幅与 Prophet AI 95% 置信预测通道；
-2. **挂单交易**：在双向拍卖交易区选择【买入挂单】或【卖出挂单】，输入期望限价与申报数量；
-3. **自动撮合清算**：系统连续撮合引擎根据“价格优先、时间优先”规则进行撮合；成交瞬间自动扣划资金并划转配额，交易记录自动归档。
-
----
-
-## 2. 审核员与第三方监管操作规程
-
-### 2.1 报告审查与核验流程
-1. **报告认领与初审**：审核员登录后进入【待审报告列表】，查验企业填报数据逻辑自洽性与化验单附件真实性；
-2. **出具审核决议**：审查无误点击【审核通过】，生成审核员联合电子公章；若发现异常则选择【驳回修正】，并详细填写结构化整改意见；
-3. **第三方监管与区块链存证**：第三方监管机构核查确认后，点击【合规上链存证】，触发 Hyperledger Fabric 链码写入交易，全网广播并生成唯一区块链交易凭证（TxHash）。
-
----
-"""
-
-    if "# 第五章" not in text:
-        # 在第六章前插入第五章
-        text = text.replace("# 第六章", chapter_5_content + "\n# 第六章")
-
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write(text)
-    print("成功修润补全: OAISS_CHAIN_技术架构与使用说明书.md")
-
 def patch_qa_and_ops_manuals():
     """为《质量保证与验收规范.md》补全测试报告表，为《系统部署与运维手册.md》补全硬件环境与网络矩阵"""
     # 1. 质量保证手册
@@ -280,14 +204,12 @@ def main():
         os.path.join(DOCS_DIR, '接口参考/系统API接口参考规范.md'),
         os.path.join(DOCS_DIR, '质量保证/质量保证与验收规范.md'),
         os.path.join(DOCS_DIR, '运维部署/系统部署与运维手册.md'),
-        os.path.join(DOCS_DIR, 'OAISS_CHAIN_技术架构与使用说明书.md'),
     ]
 
     for f in target_files:
         if os.path.exists(f):
             process_file(f)
             
-    patch_tech_operation_manual()
     patch_qa_and_ops_manuals()
 
 if __name__ == '__main__':

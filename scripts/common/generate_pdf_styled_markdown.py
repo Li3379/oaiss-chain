@@ -270,12 +270,6 @@ def main():
             "系统部署与运维手册",
             "OAISS CHAIN · SYSTEM DEPLOYMENT & OPERATION MANUAL"
         ),
-        (
-            os.path.join(DOCS_DIR, 'OAISS_CHAIN_技术架构与使用说明书.docx'),
-            os.path.join(DOCS_DIR, 'OAISS_CHAIN_技术架构与使用说明书.md'),
-            "技术架构与使用说明书",
-            "OAISS CHAIN · TECHNICAL ARCHITECTURE & OPERATION GUIDE"
-        ),
     ]
 
     for docx_p, md_p, title, subtitle in conversions:
