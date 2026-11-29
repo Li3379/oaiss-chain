@@ -18,6 +18,7 @@
  * 用法：node scripts/gates/image-availability-verify.mjs
  */
 import { readFileSync, existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -90,11 +91,50 @@ function main() {
 
   console.log(`\n共检查 ${checked} 处镜像引用`)
 
+  // ---- 本地配图存在性（2026-11-29 追加）----
+  // 现场：`07-release-gates-pipeline.png` / `11-container-cluster-deployment-topology.png`
+  // 在文档里被 <img> 引用着，而文件早已随资产清理删除——渲染出来是破图，没有任何检查会报。
+  // 判据：文档里每个相对路径的 <img src="…"> 必须在磁盘上存在。
+  const missingDocImages = []
+  let htmlChecked = 0
+  {
+    const pdir = dirname
+    const pjoin = join
+    let out = ''
+    try {
+      out = execFileSync('git', ['-c', 'core.quotepath=off', 'ls-files', '*.md'], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+    } catch {
+      out = ''
+    }
+    for (const rel of out.split('\n').filter(Boolean)) {
+      if (rel.includes('/vendor/')) continue
+      const text = readFileSync(pjoin(ROOT, rel), 'utf8')
+      for (const m of text.matchAll(/<img[^>]+src="([^"]+)"/g)) {
+        const src = m[1]
+        if (/^(https?:|data:)/i.test(src)) continue
+        htmlChecked++
+        const abs = pjoin(ROOT, pdir(rel), src)
+        if (!existsSync(abs)) {
+          failures++
+          missingDocImages.push(`${rel}:${text.slice(0, m.index).split('\n').length} → ${src}`)
+        }
+      }
+    }
+  }
+  console.log(`共检查 ${htmlChecked} 处文档配图引用`)
+  for (const line of missingDocImages) {
+    console.log(`✗ 文档配图缺失：${line}`)
+  }
+
   if (failures > 0) {
-    console.log(`\n❌ ${failures} 处引用了已下架镜像 — 相关 CI/部署会永久失败`)
+    console.log(`\n❌ ${failures} 处问题：已下架镜像（CI 会永久失败）或文档配图缺失（渲染成破图）`)
     process.exit(1)
   }
-  console.log('✅ 未发现引用已下架镜像')
+  console.log('✅ 未发现引用已下架镜像，文档配图全部存在')
 }
 
 main()

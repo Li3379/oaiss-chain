@@ -1,6 +1,6 @@
 # OAISS CHAIN — 开发主控指南 (DEV-GUIDE)
 
-> **单一真相源** | 最后同步: 2026-10-21 | 断言校验: `node scripts/doc-verify.mjs` + `node scripts/role-matrix-verify.mjs`
+> **单一真相源** | 最后同步: 2026-11-29 | 断言校验: `node scripts/doc-verify.mjs` + `node scripts/role-matrix-verify.mjs`
 >
 > 本文件是开发时唯一必读的权威文档。所有活文档经它引用；所有事实经断言脚本自动校验，与代码零漂移。
 > **开发新功能前请先读本文件；改代码后运行断言，漂移由 AI 自修。**
@@ -26,9 +26,9 @@
 ## 3. 仓库结构
 
 ```
-├── oaiss-chain-backend/    Spring Boot 后端 (24 controllers / 52 services / 29 entities / 28 repos，纯净业务模块)
+├── oaiss-chain-backend/    Spring Boot 后端 (24 controllers / 53 services / 29 entities / 28 repos，纯净业务模块)
 ├── oaiss-chain-frontend/   Vue 3 SPA (25 api modules, views/ 按角色分，纯净前端模块)
-├── oaiss-chain-ml-service/ FastAPI ML (3 routers: emission/enterprise/market)
+├── oaiss-chain-ml-service/ FastAPI ML (4 routers: emission / enterprise / market / copilot，9 个业务端点)
 ├── oaiss-chain-chaincode/  Go Fabric 链码
 ├── deploy/                 统一基础设施与部署编排 (compose/k8s/monitoring/nginx/fabric)
 ├── docs/                   集中式活文档库（见 §7 文档体系）
@@ -96,7 +96,7 @@ Vue 组件 → api/*.ts (Axios) → request.ts 拦截器(JWT注入, pageNum→pa
 
 **`methodLabel` 的白名单为什么必须含两种「（导入）」字符串**
 
-`CarbonTemplateService.java:332-334` 在模板导入路径写入的是：
+`CarbonTemplateService.java:390-391` 在模板导入路径写入的是：
 
 - `GB/T 32150-2015 发电企业25参数国标公式（导入）`
 - `GB/T 32150-2015 电网企业9参数国标公式（导入）`
@@ -135,7 +135,6 @@ Vue 组件 → api/*.ts (Axios) → request.ts 拦截器(JWT注入, pageNum→pa
 | 质保 | `docs/质量保证/质量保证与验收规范.md` | 质量门禁与验收标准 |
 | 质保 | `docs/质量保证/开发规范-如何与AI协作.md` | **给需求方的协作规范**：怎么提需求、验收要哪些证据、怎么识别「假修好」 |
 | 质保 | `docs/质量保证/交付验证经验库.md` | **经验 → 守卫索引**：每条踩过的坑对应一个会红的检查（测试/门禁/脚本断言）与现场复现步骤；新增规则需同 PR 提交一条会红的检查 |
-| 质保 | `docs/质量保证/PentAGI渗透测试Flow提示词.md` | 安全测试 |
 | 认知 | `docs/认知手册/OAISS_CHAIN_认知与操作教学手册.md` | 接手/教学 |
 | 索引 | `docs/文档索引.md` | 全量文档入口 |
 | 证据 | `docs/认知手册/证据索引.md` / `docs/证据归档/` | 实测证据归档 |
@@ -284,7 +283,7 @@ bash ./scripts/stability-baseline.sh
 - 唯一判定点：`CertificateGateService`（有效 = `status=1` 且有效期为空或 >= 今天；**无证书即拒绝**）。
 - 已接入：P2P 成交确认（双方）、拍卖挂单与撮合结算、碳报告提交、审核员审核、碳币充值。
 - 错误码：`7001 ADMISSION_REQUIRED` / `7002 QUALIFICATION_REQUIRED`。
-- 吊销留痕：`revoked_at` + `revoke_reason`（V19 迁移，可选 `?reason=` ≤200 字）。
+- 吊销留痕：`revoked_at` + `revoke_reason`（V1 终态基线已含这两列；历史 V19 已归档，可选 `?reason=` ≤200 字）。
 - **不阻断登录与只读浏览**：吊销后果应当让人看见（横幅 + 写操作被拒），而不是把人锁在门外看不到原因。
 
 **前端表现**（2026-11-02 补齐）：

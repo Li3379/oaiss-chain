@@ -49,7 +49,7 @@
 
 | 判据 | 现状 | 为什么不可复现 | 历史证据位置 |
 | :--- | :--- | :--- | :--- |
-| Phase 22 判据 8：`scripts/api/phase22-resubmit-chain.sh --negative-control` | **NOT_REPRODUCIBLE** | 该模式要求链码仍是 reject-on-exists 的 1.2/seq1；当前网络实测 `Version: 1.3, Sequence: 2`（覆盖写）。复现需把旧码重新部署成 seq3 —— 那是共享账本上新的不可逆升级，不为验收回滚。 | `22-01-SUMMARY.md`（部署前跑出 18 检查 0 失败、status=3、txHash=null、1 个版本、peer 日志命中 `already exists`）；脚本 `--negative-control` 分支仍保留，可在独立网络复现。 |
+| Phase 22 判据 8：`scripts/api/phase22-resubmit-chain.sh --negative-control` | **NOT_REPRODUCIBLE** | 该模式要求链码仍是 reject-on-exists 的 1.2/seq1；2026-11-27 当日实测为 `Version: 1.3, Sequence: 2`（覆盖写），2026-11-29 已升到 `1.4 / seq3`。复现需把旧码重新部署成 seq3 —— 那是共享账本上新的不可逆升级，不为验收回滚。 | `22-01-SUMMARY.md`（部署前跑出 18 检查 0 失败、status=3、txHash=null、1 个版本、peer 日志命中 `already exists`）；脚本 `--negative-control` 分支仍保留，可在独立网络复现。 |
 
 > 记录口径：这行是**证据降级**，不是通过。任何「判据 8 已达成」的表述都不成立；达成的是判据 4 的正向路径（19/0，见 `22-VERIFICATION.md`）。
 
@@ -118,9 +118,9 @@ RV-07 关闭了三处「权威基线」，但旁支文档仍有 9 处把 174 当
 
 **仍含「174」的地方（全部是历史记录，已逐处标注性质，不再当作当前事实）**：PRO 修订历史 v2.0.0 行（2026-10-21）、`GSD-STATUS.md` 本表的上方「注入实测」行、`DEV-GUIDE.md` §11 端点数单元格内的变更日志、`docs/质量保证/交付验证经验库.md` 的 2026-11-28 快照行（已加注「文档侧已回填 176，容差盲区本身仍在」，O-05 继续留在观察池）。
 
-**门禁**：当时十道全部 exit 0；`doc-verify` 报「实际=176 文档期望=176」「i18n: 实际=2609 文档期望=2609」。（2026-11-29 后续又新增两道：`secrets-verify` 与 `evidence-manifest-verify`，见下方「观察池清零」节。）
+**门禁**：当日 10 道全部 exit 0；`doc-verify` 报「实际=176 文档期望=176」「i18n: 实际=2609 文档期望=2609」。同日后续又新增 `secrets-verify` 与 `evidence-manifest-verify`，当前共 **13 道**（见下方「观察池清零」节）。
 
-**顺带暴露的判据教训**：`doc-verify` 的端点判据是「下界 170 + 与 §11 偏差 ≤10」，所以「文档 174 / 实测 176」长期是绿的——数字要精确相等，只能靠文档回填，门禁本身不会替你发现。这已登记为 O-05，不因本次回填而关闭。
+**顺带暴露的判据教训**：`doc-verify` 的端点判据是「下界 170 + 与 §11 偏差 ≤10」，所以「文档 174 / 实测 176」长期是绿的——数字要精确相等，只能靠文档回填，门禁本身不会替你发现。该判据已在 2026-11-29 改回**精确相等**（O-05 关闭，升级为规则 V-10）。
 
 
 ### Requirements 漂移（已就地更正）

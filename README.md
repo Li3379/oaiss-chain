@@ -5,8 +5,8 @@
 [![Java 17](https://img.shields.io/badge/Java-17-orange.svg)](https://adoptium.net/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.12-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![Vue](https://img.shields.io/badge/Vue-3.5-green.svg)](https://vuejs.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg)](https://www.typescriptlang.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.111-teal.svg)](https://fastapi.tiangolo.com/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6.x-blue.svg)](https://www.typescriptlang.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-teal.svg)](https://fastapi.tiangolo.com/)
 [![Hyperledger Fabric](https://img.shields.io/badge/Fabric-2.5+-blueviolet.svg)](https://www.hyperledger.org/projects/fabric)
 
 ---
@@ -146,14 +146,15 @@ OAISS CHAIN/
 ├── docs/                        # [知识资产中心] 纯净活文档
 │   ├── OAISS_CHAIN_技术架构与使用说明书.docx # [唯一企业级规整规范书] 全系统详细设计与操作指南
 │   └── raw/                     # 5 份 CMMI 标准原始需求说明
-├── scripts/                     # [工程工具体系] 7 大功能子系统 + 顶层零破坏兼容桩
-│   ├── api/                     # 22 个 Spring Boot REST API 集成测试脚本
+├── scripts/                     # [工程工具体系] 8 大功能子系统 + 顶层零破坏兼容桩
+│   ├── api/                     # 26 个 Spring Boot REST API 集成测试脚本
 │   ├── browser-qa/              # 16 个 Playwright 自动化巡检套件
 │   ├── lifecycle/               # 9 个服务启动/停止 CLI 脚本
 │   ├── ops/                     # 生产容器编排封装、Fabric 初始化与远程发布脚本
 │   ├── gates/                   # 核心代码-文档零漂移与上线审计门禁
 │   ├── db/                      # 数据库维护与清洗脚本
-│   └── common/                  # 共享断言测试框架与环境配置
+│   ├── common/                  # 共享断言测试框架与环境配置
+│   └── agent/                   # 多 Agent 并行护栏（preflight / lease / 冲突模拟）
 ├── oaiss-chain-backend/         # [核心后端] 纯净 Java 17 + Spring Boot 3.2 业务工程
 ├── oaiss-chain-frontend/        # [前端应用] 纯净 Vue 3.5 + TypeScript SPA 模块
 ├── oaiss-chain-ml-service/      # [算法服务] 纯净 Python 3.11 + FastAPI 预测微服务
