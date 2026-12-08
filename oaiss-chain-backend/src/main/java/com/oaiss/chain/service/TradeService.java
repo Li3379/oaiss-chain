@@ -167,7 +167,14 @@ public class TradeService {
      * <p>确认回执对双方一律匿名，与 D-14-05「成交后也不揭晓」一致；确认方身份由当前登录态决定，
      * 响应体不承担身份披露职责。本方法只有 userId 拿不到角色，`@PreAuthorize` 虽含 ADMIN，
      * 但 D-14-05 的实名豁免只覆盖交易列表与详情两条读路径，故此处固定匿名。</p>
+     *
+     * <p><b>为什么必须持锁（A4）：</b>状态机是「读状态 → 判定 → 写状态」，两个并发请求
+     * 都能在对方写之前读到 PENDING。没有锁时两次确认都通过闸门，各建一张待审工单，
+     * 两张工单各自「通过」就是两次结算。锁键按交易 ID 收敛，
+     * 与 {@code TradeAuditService.approve/reject} 的 {@code trade:audit:{id}} 不重叠
+     * （确认与裁决是先后关系，不需要互斥），但同一笔交易的确认彼此互斥。</p>
      */
+    @DistributedLock(key = "'trade:confirm:' + #tradeId", expireTime = 30, waitTime = 0)
     @Transactional
     public TradeResponse confirmTrade(Long tradeId, Long currentUserId) {
         Transaction trade = transactionRepository.findById(tradeId)
@@ -201,11 +208,18 @@ public class TradeService {
         // 资产留在冻结态等审核；而 P2P 确认**确认即结算**，完全没有风控。
         // 同一个「成交审核」业务，两条通道口径不一致——P2P 成了绕开审核的后门。
         //
-        // 现在把分流前置到任何资产移动之前：命中则建工单、保持 PROCESSING、
+        // 现在把分流前置到任何资产移动之前：命中则建工单、**状态立刻推进到 PROCESSING**、
         // 资产一分不动。审核通过才发生首次移动（TradeAuditService.approve），
         // 驳回则纯解冻（reject）。这与拍卖侧完全对称。
+        //
+        // A4 修复：此处原先只写 auditStatus、status 仍是 PENDING。上面的
+        // 「仅 PENDING 可确认」闸门因此对同一笔交易不再生效——第二次点击确认
+        // 会再走一遍本分支、再建一张待审工单，两张工单各自「通过」就是两次结算。
+        // 状态推进必须与工单创建在同一次落库里完成：先写状态再建工单，
+        // 任何一步失败都整体回滚，不存在「状态已改、工单没建」的半途态。
         TradeRiskAssessor.Decision riskDecision = assessP2pRisk(trade);
         if (riskDecision.requiresAudit()) {
+            trade.setStatus(TradeStatusEnum.PROCESSING.getCode());
             trade.setAuditStatus(com.oaiss.chain.entity.TradeAudit.AUDIT_PENDING);
             trade = transactionRepository.save(trade);
             tradeAuditService.createPendingAudit(trade.getId(), riskDecision.reasons());

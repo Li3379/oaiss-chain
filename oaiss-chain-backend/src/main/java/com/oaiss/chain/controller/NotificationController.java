@@ -75,7 +75,11 @@ public class NotificationController {
      */
     @AuditLog(module = "通知管理", action = "MARKASREAD", description = "通知管理 标记通知已读")
     @PutMapping("/{id}/read")
-    @RateLimit(key = "notification_read", limit = 30, period = 60)
+    // 标记的是「当前用户自己的」通知已读，限流必须按用户：
+    // 默认 LimitType.DEFAULT 会把所有用户塞进 rate_limit:notification_read:global，
+    // 一个用户点满 30 次后，其他用户在同一分钟内全部被 1010 拒绝。
+    @RateLimit(key = "notification_read", limit = 30, period = 60,
+            limitType = RateLimit.LimitType.USER)
     @Operation(summary = "标记单条通知已读")
     public ApiResponse<Void> markAsRead(
             @AuthenticationPrincipal JwtUserDetails currentUser,
@@ -92,7 +96,10 @@ public class NotificationController {
      */
     @AuditLog(module = "通知管理", action = "MARKALLASREAD", description = "通知管理 全部标记已读")
     @PutMapping("/read-all")
-    @RateLimit(key = "notification_read_all", limit = 10, period = 60)
+    // 同 markAsRead：这是用户对自己通知集合的操作，配额必须按用户计，
+    // 否则全局 key 会让两个用户在同一窗口内互相拒。
+    @RateLimit(key = "notification_read_all", limit = 10, period = 60,
+            limitType = RateLimit.LimitType.USER)
     @Operation(summary = "一键标记所有通知已读")
     public ApiResponse<Void> markAllAsRead(
             @AuthenticationPrincipal JwtUserDetails currentUser) {

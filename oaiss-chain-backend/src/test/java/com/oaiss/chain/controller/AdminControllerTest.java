@@ -828,6 +828,50 @@ class AdminControllerTest {
     }
 
     @Test
+    @DisplayName("G-05: 链上对账传 entityType=TRADE / status / keyword 时转发 5 参并返回 filteredTotal")
+    void testReconcileChainForwardsTradeFilters() throws Exception {
+        var result = com.oaiss.chain.service.ChainReconciliationService.ReconciliationResult.builder()
+                .entityType("TRADE")
+                .checkedGlobal(3).checkedPage(1)
+                .matched(2).contentMismatch(1)
+                .details(List.of(java.util.Map.of("reportId", 10, "entityType", "TRADE", "status", "CONTENT_MISMATCH")))
+                .total(3).filteredTotal(1)
+                .build();
+        when(chainReconciliationService.reconcile(1, 10, "TRADE", "CONTENT_MISMATCH", "TX-10"))
+                .thenReturn(result);
+
+        mockMvc.perform(get("/admin/blockchain/reconciliation")
+                        .param("entityType", "TRADE")
+                        .param("status", "CONTENT_MISMATCH")
+                        .param("keyword", "TX-10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.entityType").value("TRADE"))
+                .andExpect(jsonPath("$.data.filteredTotal").value(1))
+                .andExpect(jsonPath("$.data.details[0].status").value("CONTENT_MISMATCH"));
+
+        verify(chainReconciliationService).reconcile(1, 10, "TRADE", "CONTENT_MISMATCH", "TX-10");
+        verify(chainReconciliationService, never()).reconcile(any(), any());
+    }
+
+    @Test
+    @DisplayName("G-05: 链上对账空白过滤参数回落到 2 参 reconcile（兼容默认路径）")
+    void testReconcileChainBlankFiltersFallBackToTwoArgs() throws Exception {
+        var result = com.oaiss.chain.service.ChainReconciliationService.ReconciliationResult.builder()
+                .entityType("REPORT").checkedGlobal(1).checkedPage(1).matched(1)
+                .details(List.of()).total(1).filteredTotal(1).build();
+        when(chainReconciliationService.reconcile(1, 10)).thenReturn(result);
+
+        mockMvc.perform(get("/admin/blockchain/reconciliation")
+                        .param("entityType", "report")
+                        .param("status", "   ")
+                        .param("keyword", ""))
+                .andExpect(status().isOk());
+
+        verify(chainReconciliationService).reconcile(1, 10);
+        verify(chainReconciliationService, never()).reconcile(any(), any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("死信列表-返回分页数据")
     void testListDeadLetters() throws Exception {
         com.oaiss.chain.entity.OutboxMessage dead = com.oaiss.chain.entity.OutboxMessage.builder()
@@ -844,6 +888,47 @@ class AdminControllerTest {
                 .andExpect(jsonPath("$.data.content[0].status").value("DEAD"));
 
         verify(chainReconciliationService).listDeadLetters(1, 10);
+    }
+
+    @Test
+    @DisplayName("G-05: 死信列表 status=ALL 解除 DEAD 死锁并调用 4 参查询")
+    void testListDeadLettersStatusAllCallsFourArg() throws Exception {
+        com.oaiss.chain.entity.OutboxMessage sent = com.oaiss.chain.entity.OutboxMessage.builder()
+                .messageId("m-sent").aggregateType("TRADE").aggregateId(9L)
+                .topic("CreateTradeRecord").payload("{}").status("SENT").retryCount(0).build();
+        sent.setId(9L);
+        when(chainReconciliationService.listDeadLetters(1, 10, null, "ALL"))
+                .thenReturn(new PageImpl<>(List.of(sent)));
+
+        mockMvc.perform(get("/admin/outbox/dead-letters")
+                        .param("status", "ALL"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].status").value("SENT"));
+
+        verify(chainReconciliationService).listDeadLetters(1, 10, null, "ALL");
+        verify(chainReconciliationService, never()).listDeadLetters(any(), any());
+    }
+
+    @Test
+    @DisplayName("G-05: 死信列表空白 status 归一为 ALL，支持 aggregateType 组合查询")
+    void testListDeadLettersBlankAndAggregateTypeRouting() throws Exception {
+        when(chainReconciliationService.listDeadLetters(any(), any(), any(), any()))
+                .thenReturn(Page.empty());
+
+        mockMvc.perform(get("/admin/outbox/dead-letters").param("status", ""))
+                .andExpect(status().isOk());
+        verify(chainReconciliationService).listDeadLetters(1, 10, null, "ALL");
+
+        mockMvc.perform(get("/admin/outbox/dead-letters")
+                        .param("aggregateType", "TRADE")
+                        .param("status", "FAILED"))
+                .andExpect(status().isOk());
+        verify(chainReconciliationService).listDeadLetters(1, 10, "TRADE", "FAILED");
+
+        mockMvc.perform(get("/admin/outbox/dead-letters")
+                        .param("aggregateType", "TRADE"))
+                .andExpect(status().isOk());
+        verify(chainReconciliationService).listDeadLetters(1, 10, "TRADE", "DEAD");
     }
 
     @Test

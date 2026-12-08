@@ -26,6 +26,7 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Set;
@@ -273,6 +274,55 @@ class GlobalExceptionHandlerTest {
         assertFalse(message.contains("登出"), message);
         assertFalse(message.contains("改密"), message);
         assertFalse(message.contains("管理员"), message);
+    }
+
+    // ==================== ResponseStatusException（上游 AI/ML 失败） ====================
+
+    /**
+     * E1 回归：CopilotController.forward 把 ML 的 401/不可达翻成 502 后抛出
+     * ResponseStatusException。处理器若没有这个分支，异常会落进兜底 500 + code 1000，
+     * 前端拿到的文案与「数据库炸了」完全相同，用户以为整页系统故障，
+     * 而实际只是一条非阻塞的 AI 建议没取到。PRO §8.3 的 6000 码此前全仓从未被抛出。
+     */
+    @Test
+    @DisplayName("处理 ResponseStatusException(502) - 归为 6000 ML_SERVICE_UNAVAILABLE，而不是兜底 500/1000")
+    void handleResponseStatusException_BadGateway_MapsToMlServiceUnavailable() {
+        ResponseStatusException ex = new ResponseStatusException(
+                HttpStatus.BAD_GATEWAY, "AI 智囊服务鉴权配置异常，请联系管理员检查 ML_SERVICE_SECRET");
+
+        ResponseEntity<ApiResponse<Void>> response = handler.handleResponseStatusException(ex, request);
+
+        // HTTP 语义保持 502（上游网关失败），业务码必须能被前端识别为「AI 暂不可用」
+        assertEquals(HttpStatus.BAD_GATEWAY, response.getStatusCode());
+        assertEquals(ErrorCode.ML_SERVICE_UNAVAILABLE, response.getBody().getCode());
+        assertNotEquals(ErrorCode.SYSTEM_ERROR, response.getBody().getCode());
+        // 上游原因只进日志：ML_SERVICE_SECRET 这类部署细节不得回给终端用户
+        assertFalse(String.valueOf(response.getBody().getMessage()).contains("ML_SERVICE_SECRET"));
+    }
+
+    @Test
+    @DisplayName("处理 ResponseStatusException(503/504) - 同为 6000，不落兜底 1000")
+    void handleResponseStatusException_OtherGatewayErrors_AlsoMapTo6000() {
+        for (HttpStatus status : new HttpStatus[]{HttpStatus.SERVICE_UNAVAILABLE, HttpStatus.GATEWAY_TIMEOUT}) {
+            ResponseEntity<ApiResponse<Void>> response = handler.handleResponseStatusException(
+                    new ResponseStatusException(status, "upstream down"), request);
+
+            assertEquals(status, response.getStatusCode());
+            assertEquals(ErrorCode.ML_SERVICE_UNAVAILABLE, response.getBody().getCode(), status.name());
+        }
+    }
+
+    @Test
+    @DisplayName("处理 ResponseStatusException(4xx) - 保留声明状态码，不套 6000 也不退回 500")
+    void handleResponseStatusException_ClientError_KeepsDeclaredStatus() {
+        // 把「调用方请求有误」套成 6000 会说成「AI 挂了」；退回 500 会说成「系统故障」。
+        // 两者都会让用户/运维找错方向，所以保留异常自己声明的 4xx。
+        ResponseEntity<ApiResponse<Void>> response = handler.handleResponseStatusException(
+                new ResponseStatusException(HttpStatus.NOT_FOUND, "no such upstream path"), request);
+
+        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
+        assertNotEquals(ErrorCode.ML_SERVICE_UNAVAILABLE, response.getBody().getCode());
+        assertNotEquals(ErrorCode.SYSTEM_ERROR, response.getBody().getCode());
     }
 
     // ==================== Unknown Exception ====================

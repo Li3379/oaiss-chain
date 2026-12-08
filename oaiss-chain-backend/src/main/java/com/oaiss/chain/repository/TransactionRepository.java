@@ -3,11 +3,13 @@ package com.oaiss.chain.repository;
 import com.oaiss.chain.entity.Transaction;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -22,6 +24,16 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
      * 根据交易编号查找
      */
     Optional<Transaction> findByTradeNo(String tradeNo);
+
+    /**
+     * 按主键查询未删除交易
+     */
+    Optional<Transaction> findByIdAndDeletedFalse(Long id);
+
+    /**
+     * 根据交易编号查找未删除交易
+     */
+    Optional<Transaction> findByTradeNoAndDeletedFalse(String tradeNo);
 
     /**
      * 根据卖方ID分页查询
@@ -57,6 +69,16 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
      * {@code HighPendingTrades (oaiss_trade_pending > 50)}。
      */
     long countByStatusAndDeletedFalse(Integer status);
+
+    /**
+     * 统计未删除交易总数
+     */
+    long countByDeletedFalse();
+
+    /**
+     * 统计已写入链上哈希的未删除交易数
+     */
+    long countByBlockchainTxHashIsNotNullAndDeletedFalse();
 
     /**
      * 查询未删除的交易（分页）
@@ -153,7 +175,77 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
             Pageable pageable);
 
     /**
+     * 带关键词及区块链交易哈希的综合搜索（仅 ADMIN / 有效 THIRD_PARTY 可调用）。
+     */
+    @Query("SELECT t FROM Transaction t WHERE t.deleted = false " +
+            "AND (:sellerId IS NULL OR t.sellerId = :sellerId) " +
+            "AND (:buyerId IS NULL OR t.buyerId = :buyerId) " +
+            "AND (:tradeType IS NULL OR t.tradeType = :tradeType) " +
+            "AND (:status IS NULL OR t.status = :status) " +
+            "AND (LOWER(t.tradeNo) LIKE LOWER(CONCAT('%', :keyword, '%')) " +
+            "     OR LOWER(t.blockchainTxHash) LIKE LOWER(CONCAT('%', :keyword, '%')) " +
+            "     OR t.sellerId IN (SELECT e.userId FROM Enterprise e WHERE e.deleted = false " +
+            "         AND (LOWER(e.enterpriseName) LIKE LOWER(CONCAT('%', :keyword, '%')) " +
+            "              OR LOWER(e.creditCode) LIKE LOWER(CONCAT('%', :keyword, '%')))) " +
+            "     OR t.buyerId IN (SELECT e.userId FROM Enterprise e WHERE e.deleted = false " +
+            "         AND (LOWER(e.enterpriseName) LIKE LOWER(CONCAT('%', :keyword, '%')) " +
+            "              OR LOWER(e.creditCode) LIKE LOWER(CONCAT('%', :keyword, '%')))))")
+    Page<Transaction> searchWithKeywordAndTxHash(
+            @Param("keyword") String keyword,
+            @Param("sellerId") Long sellerId,
+            @Param("buyerId") Long buyerId,
+            @Param("tradeType") Integer tradeType,
+            @Param("status") Integer status,
+            Pageable pageable);
+
+    /**
+     * 仅匹配交易编号的综合搜索（绝不查 Enterprise 与 blockchainTxHash，用于 REVIEWER / 未认证路径封堵匿名 Oracle）。
+     */
+    @Query("SELECT t FROM Transaction t WHERE t.deleted = false " +
+            "AND (:sellerId IS NULL OR t.sellerId = :sellerId) " +
+            "AND (:buyerId IS NULL OR t.buyerId = :buyerId) " +
+            "AND (:tradeType IS NULL OR t.tradeType = :tradeType) " +
+            "AND (:status IS NULL OR t.status = :status) " +
+            "AND LOWER(t.tradeNo) LIKE LOWER(CONCAT('%', :keyword, '%'))")
+    Page<Transaction> searchWithTradeNoKeyword(
+            @Param("keyword") String keyword,
+            @Param("sellerId") Long sellerId,
+            @Param("buyerId") Long buyerId,
+            @Param("tradeType") Integer tradeType,
+            @Param("status") Integer status,
+            Pageable pageable);
+
+    /**
+     * ENTERPRISE 租户绑定 + 仅匹配交易编号的综合搜索（绝不查 Enterprise 与 blockchainTxHash）。
+     */
+    @Query("SELECT t FROM Transaction t WHERE t.deleted = false " +
+            "AND (t.sellerId = :userId OR t.buyerId = :userId) " +
+            "AND (:sellerId IS NULL OR t.sellerId = :sellerId) " +
+            "AND (:buyerId IS NULL OR t.buyerId = :buyerId) " +
+            "AND (:tradeType IS NULL OR t.tradeType = :tradeType) " +
+            "AND (:status IS NULL OR t.status = :status) " +
+            "AND LOWER(t.tradeNo) LIKE LOWER(CONCAT('%', :keyword, '%'))")
+    Page<Transaction> searchWithUserBoundAndTradeNoKeyword(
+            @Param("userId") Long userId,
+            @Param("keyword") String keyword,
+            @Param("sellerId") Long sellerId,
+            @Param("buyerId") Long buyerId,
+            @Param("tradeType") Integer tradeType,
+            @Param("status") Integer status,
+            Pageable pageable);
+
+    /**
      * 查询与指定用户相关的交易（作为买方或卖方）
+     *
+     * <p><b>keyword 的口径是「交易对手的企业名 / 统一社会信用代码」。</b>
+     * 早期实现匹配的是 {@code User.realName}（企业注册时填的联系人姓名），
+     * 但 P2P 页把该筛选框标成「交易对手」，用户能拿到的稳定标识只有企业名
+     * 与 18 位信用代码 —— 照看到的名称检索必然空结果，信用代码也永远搜不到。
+     * 语义与 {@link #searchWithKeyword} / {@link #searchWithUserBoundAndKeyword}
+     * 保持一致：名称会变、信用代码不变，两者都要覆盖。</p>
+     *
+     * <p>实现说明：企业通过子查询命中，不 join enterprise 表，避免一交易对多企业
+     * 导致分页计数失真。子查询限定 {@code deleted = false}，已注销企业不参与检索。</p>
      */
     @Query("SELECT t FROM Transaction t WHERE t.deleted = false " +
             "AND (t.sellerId = :userId OR t.buyerId = :userId) " +
@@ -161,16 +253,14 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
             "AND (:tradeType IS NULL OR t.tradeType = :tradeType) " +
             "AND (:tradeNo IS NULL OR t.tradeNo LIKE CONCAT('%', :tradeNo, '%')) " +
             "AND (:keyword IS NULL OR (" +
-            "   (t.sellerId = :userId AND EXISTS (" +
-            "       SELECT 1 FROM User buyer " +
-            "       WHERE buyer.id = t.buyerId " +
-            "       AND LOWER(COALESCE(buyer.realName, '')) LIKE CONCAT('%', LOWER(:keyword), '%')" +
-            "   )) OR " +
-            "   (t.buyerId = :userId AND EXISTS (" +
-            "       SELECT 1 FROM User seller " +
-            "       WHERE seller.id = t.sellerId " +
-            "       AND LOWER(COALESCE(seller.realName, '')) LIKE CONCAT('%', LOWER(:keyword), '%')" +
-            "   ))" +
+            "   (t.sellerId = :userId AND t.buyerId IN (" +
+            "       SELECT e.userId FROM Enterprise e WHERE e.deleted = false " +
+            "       AND (LOWER(e.enterpriseName) LIKE LOWER(CONCAT('%', :keyword, '%')) " +
+            "            OR LOWER(e.creditCode) LIKE LOWER(CONCAT('%', :keyword, '%'))))) OR " +
+            "   (t.buyerId = :userId AND t.sellerId IN (" +
+            "       SELECT e.userId FROM Enterprise e WHERE e.deleted = false " +
+            "       AND (LOWER(e.enterpriseName) LIKE LOWER(CONCAT('%', :keyword, '%')) " +
+            "            OR LOWER(e.creditCode) LIKE LOWER(CONCAT('%', :keyword, '%')))))" +
             ")) " +
             "AND (:identity IS NULL " +
             "   OR (:identity = 'buyer' AND t.buyerId = :userId) " +
@@ -219,6 +309,11 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
      * 按哈希前缀查找（标记历史 Mock 脏数据用）
      */
     java.util.List<Transaction> findByBlockchainTxHashLikeAndDeletedFalse(String prefix);
+
+    /**
+     * 查询所有已上链交易（供 ChainReconciliationService TRADE 分支全量遍历）
+     */
+    List<Transaction> findByBlockchainTxHashIsNotNullAndDeletedFalse(Sort sort);
 
     /**
      * 取最近 N 笔**已成交**交易（供市场预测做日频聚合）。

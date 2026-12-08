@@ -16,10 +16,18 @@ import java.time.LocalDateTime;
  * {@code transaction} 会让这张最高频的表随审核信息持续膨胀，且主表已被
  * 交易结算路径高频读写，不宜再变宽。
  *
+ * <p><b>唯一键 {@code uk_trade_audit_trade_status}（A4）</b>：工单是结算凭据，
+ * 同一笔交易在同一审核态下至多一条工单。两张待审工单各自「通过」就是两次结算，
+ * 钱凭空多出来。键含 {@code is_deleted} 使软删除后位置自然释放（与 V27 的
+ * {@code uk_report_period} 同一手法）；不含 {@code trade_id} 单列是因为一笔交易
+ * 生命周期内本就有「1 条待审 + 1 条裁决」多条工单。
+ *
  * @author OAISS Team
  */
 @Entity
-@Table(name = "trade_audit")
+@Table(name = "trade_audit", uniqueConstraints =
+        @UniqueConstraint(name = "uk_trade_audit_trade_status",
+                columnNames = {"trade_id", "audit_status", "is_deleted"}))
 @Getter
 @Setter
 @NoArgsConstructor

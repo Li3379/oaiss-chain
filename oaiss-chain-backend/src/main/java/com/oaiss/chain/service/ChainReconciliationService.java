@@ -5,10 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.OutboxMessage;
+import com.oaiss.chain.entity.ReportChainRecord;
+import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.OutboxMessageRepository;
+import com.oaiss.chain.repository.ReportChainRecordRepository;
 import com.oaiss.chain.util.EmissionDataValidator;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -22,8 +26,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -46,10 +52,17 @@ import java.util.Map;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+@SuppressFBWarnings(
+        value = "EI_EXPOSE_REP2",
+        justification = "构造器注入的是 Spring 单例协作者与 ObjectMapper，Lombok 持有引用是框架约定。")
 public class ChainReconciliationService {
 
     private static final String STATUS_DEAD = "DEAD";
     private static final String STATUS_PENDING = "PENDING";
+
+    static final String ENTITY_REPORT = "REPORT";
+    static final String ENTITY_TRADE = "TRADE";
+    private static final String TRADE_CREATE_FUNCTION = "CreateTradeRecord";
 
     /** 对账分类常量（与前端 status 文案一一对应） */
     static final String STATUS_MATCHED = "MATCHED";
@@ -80,6 +93,8 @@ public class ChainReconciliationService {
     private final ObjectMapper objectMapper;
     /** 可选：用于暴露「无法判定占比」指标。单测构造可为 null。 */
     private final MetricsService metricsService;
+    /** 链上存证记录仓储：markHistoricalMockData 时同步标记存证记录 */
+    private final ReportChainRecordRepository reportChainRecordRepository;
 
     /**
      * 对账结果。
@@ -95,7 +110,9 @@ public class ChainReconciliationService {
     @Getter
     @Builder
     public static class ReconciliationResult {
-        /** 全库参与对账的报告总数（= 本次遍历条数，含 HISTORICAL_MOCK） */
+        /** 本次对账实体类型（REPORT / TRADE） */
+        private final String entityType;
+        /** 全库参与对账的记录总数（= 本次遍历条数，含 HISTORICAL_MOCK） */
         private final int checkedGlobal;
         /** 当前页条数（仅供前端标注「本页」） */
         private final int checkedPage;
@@ -116,6 +133,12 @@ public class ChainReconciliationService {
         /** 逐条明细（当前页），供管理员定位 */
         private final List<Map<String, Object>> details;
         private final long total;
+        /** 经 statusFilter / keyword 过滤后的总条数（分页组件消费） */
+        private final long filteredTotal;
+
+        public List<Map<String, Object>> getDetails() {
+            return details == null ? List.of() : Collections.unmodifiableList(details);
+        }
     }
 
     /**
@@ -129,38 +152,80 @@ public class ChainReconciliationService {
 
     /** 参与内容比对的 11 个字段（v2 快照）。v1 只有 6 个 legacy 字段，不做内容比对。 */
     private static final int MIN_COMPARABLE_FIELDS = 4;
+    /** 交易内容比对的最小可比对字段数 */
+    private static final int MIN_TRADE_COMPARABLE_FIELDS = 3;
 
     /**
-     * 执行对账：逐条比对本地已上链报告与链上快照。
-     *
-     * <p><b>单次全量遍历是唯一数据源</b>：7 类计数与明细都从同一次遍历产出，
-     * 明细按 offset 切片得到当前页。这样 {@code sum(7类) == checkedGlobal}
-     * 由构造保证，而不是「两个查询碰巧相等」。</p>
-     *
-     * <p>遍历需要 N 次链调用（N = 全库有 txHash 的报告数）。当前 N≈29 时可接受；
-     * N &gt; 500 应改为增量/缓存，届时需重新评估本方法的实现。</p>
+     * 执行对账（默认对碳报告对账，无过滤条件）。
      *
      * @param page 页码（从1开始）
      * @param size 每页数量（上限 200，防止同步阻塞入口被放大）
      */
     @Transactional(readOnly = true)
     public ReconciliationResult reconcile(Integer page, Integer size) {
+        return reconcile(page, size, ENTITY_REPORT, null, null);
+    }
+
+    /**
+     * 执行对账：逐条比对本地已上链报告或交易与链上存证。
+     *
+     * <p><b>单次全量遍历是唯一数据源</b>：7 类计数与明细都从同一次遍历产出，
+     * 先统计全量 7 类计数，再按 {@code statusFilter}/{@code keyword} 过滤并按 offset 切片，
+     * 保证 {@code sum(7类) == checkedGlobal} 与 {@code filteredTotal} 口径各自精确。</p>
+     *
+     * @param page         页码（从1开始）
+     * @param size         每页数量（上限 200）
+     * @param entityType   对账实体类型（REPORT / TRADE，缺省 REPORT）
+     * @param statusFilter 分类状态过滤（可空或 ALL）
+     * @param keyword      关键词过滤（忽略大小写匹配 reportNo / dbTxHash / chainTxHash）
+     */
+    @Transactional(readOnly = true)
+    public ReconciliationResult reconcile(
+            Integer page,
+            Integer size,
+            String entityType,
+            String statusFilter,
+            String keyword) {
         int pageNum = Math.max(page == null ? 1 : page, 1);
         int pageSize = Math.min(size == null || size < 1 ? 10 : size, MAX_PAGE_SIZE);
 
-        // 全量遍历（含排序，保证分页可复现）
-        List<CarbonReport> all = carbonReportRepository
-                .findByBlockchainTxHashIsNotNullAndDeletedFalse(Sort.by(Sort.Direction.ASC, "id"));
+        String normEntityType = ENTITY_TRADE.equalsIgnoreCase(trimToNull(entityType))
+                ? ENTITY_TRADE
+                : ENTITY_REPORT;
+        String normStatus = trimToNull(statusFilter);
+        if ("ALL".equalsIgnoreCase(normStatus)) {
+            normStatus = null;
+        }
+        String normKeyword = trimToNull(keyword);
+        String lowerKeyword = normKeyword == null ? null : normKeyword.toLowerCase(Locale.ROOT);
 
-        int matched = 0, insufficient = 0, historicalV1 = 0;
-        int missing = 0, mismatch = 0, unverifiable = 0, historicalMock = 0;
-        List<Map<String, Object>> details = new ArrayList<>();
+        List<RowOutcome> outcomes;
+        if (ENTITY_TRADE.equals(normEntityType)) {
+            List<Transaction> allTrades = transactionRepository
+                    .findByBlockchainTxHashIsNotNullAndDeletedFalse(Sort.by(Sort.Direction.ASC, "id"));
+            outcomes = new ArrayList<>(allTrades.size());
+            for (Transaction trade : allTrades) {
+                outcomes.add(judgeTrade(trade));
+            }
+        } else {
+            List<CarbonReport> allReports = carbonReportRepository
+                    .findByBlockchainTxHashIsNotNullAndDeletedFalse(Sort.by(Sort.Direction.ASC, "id"));
+            outcomes = new ArrayList<>(allReports.size());
+            for (CarbonReport report : allReports) {
+                outcomes.add(judge(report));
+            }
+        }
 
-        int from = Math.min((pageNum - 1) * pageSize, all.size());
-        int to = Math.min(from + pageSize, all.size());
+        int matched = 0;
+        int insufficient = 0;
+        int historicalV1 = 0;
+        int missing = 0;
+        int mismatch = 0;
+        int unverifiable = 0;
+        int historicalMock = 0;
+        List<Map<String, Object>> filtered = new ArrayList<>();
 
-        for (int i = 0; i < all.size(); i++) {
-            RowOutcome outcome = judge(all.get(i));
+        for (RowOutcome outcome : outcomes) {
             switch (outcome.category()) {
                 case STATUS_HISTORICAL_MOCK -> historicalMock++;
                 case STATUS_UNVERIFIABLE -> unverifiable++;
@@ -171,17 +236,24 @@ public class ChainReconciliationService {
                 case STATUS_MATCHED -> matched++;
                 default -> throw new IllegalStateException("未知对账分类: " + outcome.category());
             }
-            if (i >= from && i < to) {
-                details.add(outcome.detail());
+            if ((normStatus == null || normStatus.equalsIgnoreCase(outcome.category()))
+                    && matchesReconciliationKeyword(outcome.detail(), lowerKeyword)) {
+                filtered.add(outcome.detail());
             }
         }
 
-        if (metricsService != null) {
-            metricsService.recordReconciliation(insufficient + unverifiable, all.size());
+        int totalSize = outcomes.size();
+        int from = Math.min((pageNum - 1) * pageSize, filtered.size());
+        int to = Math.min(from + pageSize, filtered.size());
+        List<Map<String, Object>> details = new ArrayList<>(filtered.subList(from, to));
+
+        if (metricsService != null && ENTITY_REPORT.equals(normEntityType)) {
+            metricsService.recordReconciliation(insufficient + unverifiable, totalSize);
         }
 
         return ReconciliationResult.builder()
-                .checkedGlobal(all.size())
+                .entityType(normEntityType)
+                .checkedGlobal(totalSize)
                 .checkedPage(details.size())
                 .matched(matched)
                 .insufficientData(insufficient)
@@ -191,12 +263,13 @@ public class ChainReconciliationService {
                 .unverifiable(unverifiable)
                 .historicalMock(historicalMock)
                 .details(details)
-                .total(all.size())
+                .total(totalSize)
+                .filteredTotal(filtered.size())
                 .build();
     }
 
     /**
-     * 单条记录判定，严格按 9 行判定优先级表（前一条命中即终止）。
+     * 单条报告判定，严格按判定优先级表（前一条命中即终止）。
      *
      * <p><b>步骤 0（前置计算）</b>：取到快照后立即验哈希，产出 {@code txHashVerified}。
      * 该值是计算值，贯穿后续各行，<b>不在任何行硬编码</b>——
@@ -206,15 +279,32 @@ public class ChainReconciliationService {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("reportId", report.getId());
         row.put("reportNo", report.getReportNo());
+        row.put("entityType", ENTITY_REPORT);
         row.put("dbTxHash", report.getBlockchainTxHash());
 
         // 1. 已标记的历史 Mock 欠账：不查链（必然失败的往返），也不重复告警
-        if (report.getChainMark() != null) {
+        if (MARK_HISTORICAL_MOCK.equals(report.getChainMark())) {
             row.put("status", report.getChainMark());
             row.put("chainMark", report.getChainMark());
             row.put("reason", report.getChainMarkReason());
             row.put("txHashVerified", null);
             return new RowOutcome(report.getId(), STATUS_HISTORICAL_MOCK, null, row);
+        }
+
+        // 1.5 本地无链上哈希 → MISSING_ON_CHAIN
+        if (report.getBlockchainTxHash() == null || report.getBlockchainTxHash().isBlank()) {
+            row.put("status", STATUS_MISSING);
+            row.put("reason", "本地未记录链上交易哈希");
+            row.put("txHashVerified", false);
+            return new RowOutcome(report.getId(), STATUS_MISSING, false, row);
+        }
+
+        // 1.8 Mock 模式无真实账本 → UNVERIFIABLE（严禁把 Mock 假空结果报为链上缺失）
+        if (blockchainService.isMockMode()) {
+            row.put("status", STATUS_UNVERIFIABLE);
+            row.put("reason", "当前为 Mock 模式（无真实 Fabric 账本），无法核验");
+            row.put("txHashVerified", null);
+            return new RowOutcome(report.getId(), STATUS_UNVERIFIABLE, null, row);
         }
 
         // 2. 链不可达 / 快照或 txHash 解析失败 / txHash 字段缺失
@@ -316,6 +406,188 @@ public class ChainReconciliationService {
     }
 
     /**
+     * 单条交易对账判定（严格 7 步判据）。
+     */
+    private RowOutcome judgeTrade(Transaction trade) {
+        String dbTxHash = trade.getBlockchainTxHash();
+        String dbTotalStr = trade.getTotalAmount() == null ? null : trade.getTotalAmount().toPlainString();
+
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("reportId", trade.getId());
+        row.put("reportNo", trade.getTradeNo());
+        row.put("entityType", ENTITY_TRADE);
+        row.put("dbTxHash", dbTxHash);
+        row.put("chainTxHash", null);
+        row.put("dbTotalEmission", dbTotalStr);
+        row.put("chainTotalEmission", null);
+        row.put("mismatchFields", List.of());
+        row.put("reason", null);
+
+        // 1. 已标记的历史 Mock 欠账
+        if (MARK_HISTORICAL_MOCK.equals(trade.getChainMark())) {
+            row.put("status", STATUS_HISTORICAL_MOCK);
+            row.put("chainMark", trade.getChainMark());
+            row.put("reason", trade.getChainMarkReason());
+            row.put("txHashVerified", null);
+            return new RowOutcome(trade.getId(), STATUS_HISTORICAL_MOCK, null, row);
+        }
+
+        // 2. 空哈希 → MISSING_ON_CHAIN
+        if (dbTxHash == null || dbTxHash.isBlank()) {
+            row.put("status", STATUS_MISSING);
+            row.put("reason", "本地未记录链上交易哈希");
+            row.put("txHashVerified", false);
+            return new RowOutcome(trade.getId(), STATUS_MISSING, false, row);
+        }
+
+        // 3. Mock 模式无真实账本 → UNVERIFIABLE
+        if (blockchainService.isMockMode()) {
+            row.put("status", STATUS_UNVERIFIABLE);
+            row.put("reason", "当前为 Mock 模式（无真实 Fabric 账本），无法核验");
+            row.put("txHashVerified", null);
+            return new RowOutcome(trade.getId(), STATUS_UNVERIFIABLE, null, row);
+        }
+
+        // 4. 查询链上交易详情并校验有效性
+        Map<String, Object> tx;
+        try {
+            tx = blockchainService.queryTransactionByHash(dbTxHash);
+        } catch (Exception e) {
+            row.put("status", STATUS_UNVERIFIABLE);
+            row.put("reason", e.getMessage());
+            row.put("txHashVerified", null);
+            return new RowOutcome(trade.getId(), STATUS_UNVERIFIABLE, null, row);
+        }
+        if (tx == null || !isTransactionValidOnChain(tx)) {
+            row.put("status", STATUS_MISSING);
+            row.put("reason", tx == null ? "链上查无该交易存证记录" : "链上交易校验无效，未生效上链");
+            row.put("txHashVerified", false);
+            return new RowOutcome(trade.getId(), STATUS_MISSING, false, row);
+        }
+
+        boolean hasTxHashKey = tx.containsKey("txHash") || tx.containsKey("txId");
+        String chainTxHash = hasTxHashKey
+                ? trimToNull(stringOrNull(tx.containsKey("txHash") ? tx.get("txHash") : tx.get("txId")))
+                : dbTxHash;
+        boolean txHashMatches = chainTxHash != null && chainTxHash.equals(dbTxHash);
+        row.put("chainTxHash", chainTxHash);
+        row.put("txHashVerified", txHashMatches);
+
+        // 5. 前置函数校验：必须为 CreateTradeRecord
+        Object fnObj = tx.get("function");
+        if (!TRADE_CREATE_FUNCTION.equals(fnObj)) {
+            row.put("status", STATUS_MISMATCH);
+            row.put("txHashVerified", txHashMatches);
+            row.put("mismatchFields", List.of("function"));
+            row.put("reason", "链上交易函数为 " + fnObj + "，非 CreateTradeRecord");
+            return new RowOutcome(trade.getId(), STATUS_MISMATCH, txHashMatches, row);
+        }
+
+        // 6. 解析 args[2] JSON 并判定可比性
+        Object argsObj = tx.get("args");
+        if (!(argsObj instanceof List<?> args) || args.size() < 3 || args.get(2) == null) {
+            row.put("status", STATUS_INSUFFICIENT);
+            row.put("txHashVerified", txHashMatches);
+            row.put("reason", "链上交易参数不足，缺少 args[2] 业务载荷");
+            return new RowOutcome(trade.getId(), STATUS_INSUFFICIENT, txHashMatches, row);
+        }
+        String payloadJson = String.valueOf(args.get(2));
+        if (payloadJson.isBlank()) {
+            row.put("status", STATUS_INSUFFICIENT);
+            row.put("txHashVerified", txHashMatches);
+            row.put("reason", "链上交易 args[2] 载荷为空");
+            return new RowOutcome(trade.getId(), STATUS_INSUFFICIENT, txHashMatches, row);
+        }
+
+        JsonNode chain;
+        try {
+            chain = objectMapper.readTree(payloadJson);
+        } catch (Exception e) {
+            row.put("status", STATUS_INSUFFICIENT);
+            row.put("txHashVerified", txHashMatches);
+            row.put("reason", "链上交易载荷 JSON 不可解析: " + e.getMessage());
+            return new RowOutcome(trade.getId(), STATUS_INSUFFICIENT, txHashMatches, row);
+        }
+        if (chain == null || !chain.isObject()) {
+            row.put("status", STATUS_INSUFFICIENT);
+            row.put("txHashVerified", txHashMatches);
+            row.put("reason", "链上交易载荷非 JSON 对象");
+            return new RowOutcome(trade.getId(), STATUS_INSUFFICIENT, txHashMatches, row);
+        }
+
+        String chainTradeNo = text(chain, "tradeNo");
+        Long chainSellerId = longVal(chain, "sellerId");
+        Long chainBuyerId = longVal(chain, "buyerId");
+        BigDecimal chainQuantity = decimal(chain, "quantity");
+        BigDecimal chainUnitPrice = decimal(chain, "unitPrice");
+        BigDecimal chainTotalAmount = decimal(chain, "totalAmount");
+        row.put("chainTotalEmission", chainTotalAmount == null ? null : chainTotalAmount.toPlainString());
+
+        List<String> diffs = new ArrayList<>();
+        checkText(diffs, "tradeNo", trade.getTradeNo(), chainTradeNo);
+        checkLong(diffs, "sellerId", trade.getSellerId(), chainSellerId);
+        checkLong(diffs, "buyerId", trade.getBuyerId(), chainBuyerId);
+        checkTradeDecimal(diffs, "quantity", trade.getQuantity(), chainQuantity);
+        checkTradeDecimal(diffs, "unitPrice", trade.getUnitPrice(), chainUnitPrice);
+        checkTradeDecimal(diffs, "totalAmount", trade.getTotalAmount(), chainTotalAmount);
+
+        int comparable = 0;
+        if (bothTextPresent(trade.getTradeNo(), chainTradeNo)) {
+            comparable++;
+        }
+        if (trade.getSellerId() != null && chainSellerId != null) {
+            comparable++;
+        }
+        if (trade.getBuyerId() != null && chainBuyerId != null) {
+            comparable++;
+        }
+        if (bothPresent(trade.getQuantity(), chainQuantity)) {
+            comparable++;
+        }
+        if (bothPresent(trade.getUnitPrice(), chainUnitPrice)) {
+            comparable++;
+        }
+        if (bothPresent(trade.getTotalAmount(), chainTotalAmount)) {
+            comparable++;
+        }
+
+        if (chainTotalAmount == null) {
+            row.put("status", STATUS_INSUFFICIENT);
+            row.put("txHashVerified", txHashMatches);
+            row.put("mismatchFields", diffs);
+            row.put("reason", "链上 totalAmount 为空，无法比对交易金额");
+            return new RowOutcome(trade.getId(), STATUS_INSUFFICIENT, txHashMatches, row);
+        }
+        if (comparable < MIN_TRADE_COMPARABLE_FIELDS) {
+            row.put("status", STATUS_INSUFFICIENT);
+            row.put("txHashVerified", txHashMatches);
+            row.put("mismatchFields", diffs);
+            row.put("reason", "可比对字段数 " + comparable + " 少于下限 " + MIN_TRADE_COMPARABLE_FIELDS);
+            return new RowOutcome(trade.getId(), STATUS_INSUFFICIENT, txHashMatches, row);
+        }
+
+        // 7. 字段逐项比对与 txHash 校验
+        if (!diffs.isEmpty()) {
+            row.put("status", STATUS_MISMATCH);
+            row.put("txHashVerified", txHashMatches);
+            row.put("mismatchFields", diffs);
+            row.put("reason", "链上交易内容与本地记录不一致");
+            return new RowOutcome(trade.getId(), STATUS_MISMATCH, txHashMatches, row);
+        }
+        if (!txHashMatches) {
+            row.put("status", STATUS_MISMATCH);
+            row.put("txHashVerified", false);
+            row.put("mismatchFields", List.of("txHash"));
+            row.put("reason", "链上内容一致，但 txHash 与本地记录不符");
+            return new RowOutcome(trade.getId(), STATUS_MISMATCH, false, row);
+        }
+
+        row.put("status", STATUS_MATCHED);
+        row.put("txHashVerified", true);
+        return new RowOutcome(trade.getId(), STATUS_MATCHED, true, row);
+    }
+
+    /**
      * 标记历史 Mock 脏数据：把 {@code tx_mock_*} 哈希的记录标注为「链上不存在，已确认」。
      *
      * <p>只加标记，<b>不改动</b> {@code blockchainTxHash} / {@code status} / {@code onChainAt}：
@@ -347,7 +619,7 @@ public class ChainReconciliationService {
             r.setChainMarkedBy(operatorId);
         });
 
-        List<com.oaiss.chain.entity.Transaction> trades = transactionRepository
+        List<Transaction> trades = transactionRepository
                 .findByBlockchainTxHashLikeAndDeletedFalse(likePrefix).stream()
                 .filter(t -> t.getChainMark() == null)
                 .toList();
@@ -360,33 +632,112 @@ public class ChainReconciliationService {
 
         if (!reports.isEmpty()) {
             carbonReportRepository.saveAll(reports);
+            if (reportChainRecordRepository != null) {
+                for (CarbonReport r : reports) {
+                    upsertHistoricalMockChainRecord(
+                            ReportChainRecord.ENTITY_TYPE_REPORT,
+                            r.getId(),
+                            r.getBlockchainTxHash(),
+                            now,
+                            operatorId);
+                }
+            }
         }
         if (!trades.isEmpty()) {
             transactionRepository.saveAll(trades);
+            if (reportChainRecordRepository != null) {
+                for (Transaction t : trades) {
+                    upsertHistoricalMockChainRecord(
+                            ReportChainRecord.ENTITY_TYPE_TRADE,
+                            t.getId(),
+                            t.getBlockchainTxHash(),
+                            now,
+                            operatorId);
+                }
+            }
         }
 
         int total = reports.size() + trades.size();
-        log.info("[CHAIN-MARK] Marked {} historical mock records (reports={}, trades={})",
-                total, reports.size(), trades.size());
+        if (log.isInfoEnabled()) {
+            log.info("[CHAIN-MARK] Marked {} historical mock records (reports={}, trades={})",
+                    total, reports.size(), trades.size());
+        }
         return total;
     }
 
+    private void upsertHistoricalMockChainRecord(
+            String entityType,
+            Long entityId,
+            String txHash,
+            java.time.LocalDateTime now,
+            Long operatorId) {
+        ReportChainRecord record = reportChainRecordRepository
+                .findByEntityTypeAndEntityIdAndDeletedFalse(entityType, entityId)
+                .orElseGet(() -> ReportChainRecord.builder()
+                        .entityType(entityType)
+                        .entityId(entityId)
+                        .build());
+        record.setTxHash(txHash);
+        record.setChainMark(MARK_HISTORICAL_MOCK);
+        record.setChainMarkReason(MOCK_MARK_REASON);
+        record.setMarkedAt(now);
+        record.setMarkedBy(operatorId);
+        reportChainRecordRepository.save(record);
+    }
+
     /**
-     * 查询死信队列。
+     * 查询死信队列（默认仅 DEAD 状态）。
      *
      * @param page 页码（从1开始）
      * @param size 每页数量
      */
     @Transactional(readOnly = true)
     public Page<OutboxMessage> listDeadLetters(Integer page, Integer size) {
-        Pageable pageable = PageRequest.of(Math.max(page == null ? 1 : page, 1) - 1, size == null || size < 1 ? 10 : size);
-        return outboxMessageRepository.findByStatusAndDeletedFalseOrderByCreatedAtDesc(STATUS_DEAD, pageable);
+        return listDeadLetters(page, size, null, STATUS_DEAD);
+    }
+
+    /**
+     * 查询发件箱消息（支持 aggregateType 与 status，status=ALL 查全部未删消息）。
+     *
+     * @param page          页码（从1开始）
+     * @param size          每页数量（上限 MAX_PAGE_SIZE=200）
+     * @param aggregateType 聚合类型（REPORT / TRADE，可空）
+     * @param status        状态（DEAD / FAILED / PENDING / SENT / ALL，可空等价 ALL）
+     */
+    @Transactional(readOnly = true)
+    public Page<OutboxMessage> listDeadLetters(Integer page, Integer size, String aggregateType, String status) {
+        int safePage = Math.max(page == null ? 1 : page, 1);
+        int safeSize = Math.min(size == null || size < 1 ? 10 : size, MAX_PAGE_SIZE);
+        Pageable pageable = PageRequest.of(safePage - 1, safeSize);
+
+        String normType = trimToNull(aggregateType);
+        if ("ALL".equalsIgnoreCase(normType)) {
+            normType = null;
+        }
+        String normStatus = trimToNull(status);
+        boolean allStatus = normStatus == null || "ALL".equalsIgnoreCase(normStatus);
+
+        if (normType != null) {
+            String upperType = normType.toUpperCase(Locale.ROOT);
+            if (allStatus) {
+                return outboxMessageRepository.findByAggregateTypeAndDeletedFalseOrderByCreatedAtDesc(
+                        upperType, pageable);
+            }
+            return outboxMessageRepository.findByAggregateTypeAndStatusAndDeletedFalseOrderByCreatedAtDesc(
+                    upperType, normStatus.toUpperCase(Locale.ROOT), pageable);
+        }
+
+        if (allStatus) {
+            return outboxMessageRepository.findByDeletedFalseOrderByCreatedAtDesc(pageable);
+        }
+        return outboxMessageRepository.findByStatusAndDeletedFalseOrderByCreatedAtDesc(
+                normStatus.toUpperCase(Locale.ROOT), pageable);
     }
 
     /**
      * 重放一条死信：复位为 PENDING 并清零重试计数，交给后台调度器重新投递。
      *
-     * <p>只接受 DEAD 状态。PENDING/FAILED/SENT 的消息重放会导致同一笔业务
+     * <p>只接受未删除的 DEAD 状态。PENDING/FAILED/SENT 的消息重放会导致同一笔业务
      * 被提交两次——链码对已存在的 key 会报错，但重复提交本身就是事故。</p>
      *
      * @param id 发件箱消息主键
@@ -396,6 +747,9 @@ public class ChainReconciliationService {
         OutboxMessage message = outboxMessageRepository.findById(id)
                 .orElseThrow(() -> BusinessException.notFound("error.outbox.notFound"));
 
+        if (Boolean.TRUE.equals(message.getDeleted())) {
+            throw BusinessException.notFound("error.outbox.notFound");
+        }
         if (!STATUS_DEAD.equals(message.getStatus())) {
             throw BusinessException.of(ErrorCode.PARAM_ERROR, "error.outbox.notDead");
         }
@@ -406,8 +760,10 @@ public class ChainReconciliationService {
         message.setErrorMessage(null);
         outboxMessageRepository.save(message);
 
-        log.info("[OUTBOX-REPLAY] Dead letter re-queued: id={}, aggregate={}#{}",
-                id, message.getAggregateType(), message.getAggregateId());
+        if (log.isInfoEnabled()) {
+            log.info("[OUTBOX-REPLAY] Dead letter re-queued: id={}, aggregate={}#{}",
+                    id, message.getAggregateType(), message.getAggregateId());
+        }
         return message;
     }
 
@@ -474,28 +830,54 @@ public class ChainReconciliationService {
     /** 可参与比对的字段数（两侧均非空）。 */
     private int comparableFieldCount(CarbonReport report, JsonNode chain) {
         int n = 0;
-        if (bothPresent(report.getTotalEmission(), decimal(chain, "totalEmission"))) n++;
-        if (bothPresent(report.getScope1Emission(), decimal(chain, "scope1Emission"))) n++;
-        if (bothPresent(report.getScope2Emission(), decimal(chain, "scope2Emission"))) n++;
-        if (bothPresent(report.getScope3Emission(), decimal(chain, "scope3Emission"))) n++;
+        if (bothPresent(report.getTotalEmission(), decimal(chain, "totalEmission"))) {
+            n++;
+        }
+        if (bothPresent(report.getScope1Emission(), decimal(chain, "scope1Emission"))) {
+            n++;
+        }
+        if (bothPresent(report.getScope2Emission(), decimal(chain, "scope2Emission"))) {
+            n++;
+        }
+        if (bothPresent(report.getScope3Emission(), decimal(chain, "scope3Emission"))) {
+            n++;
+        }
 
         BigDecimal[] process = EmissionDataValidator.parseProcessEmissions(
                 report.getEmissionData(), objectMapper);
-        if (bothPresent(process[0], decimal(chain, "desulfEmission"))) n++;
-        if (bothPresent(process[1], decimal(chain, "transmissionLossEmission"))) n++;
-        if (bothPresent(process[2], decimal(chain, "sf6Emission"))) n++;
+        if (bothPresent(process[0], decimal(chain, "desulfEmission"))) {
+            n++;
+        }
+        if (bothPresent(process[1], decimal(chain, "transmissionLossEmission"))) {
+            n++;
+        }
+        if (bothPresent(process[2], decimal(chain, "sf6Emission"))) {
+            n++;
+        }
 
-        if (bothTextPresent(report.getReportNo(), text(chain, "reportNo"))) n++;
-        if (bothTextPresent(report.getAccountingPeriod(), text(chain, "accountingPeriod"))) n++;
-        if (bothTextPresent(report.getSignatureData(), text(chain, "signature"))) n++;
+        if (bothTextPresent(report.getReportNo(), text(chain, "reportNo"))) {
+            n++;
+        }
+        if (bothTextPresent(report.getAccountingPeriod(), text(chain, "accountingPeriod"))) {
+            n++;
+        }
+        if (bothTextPresent(report.getSignatureData(), text(chain, "signature"))) {
+            n++;
+        }
         if (bothTextPresent(report.getEnterpriseId() == null ? null : report.getEnterpriseId().toString(),
-                text(chain, "enterpriseId"))) n++;
-        if (bothTextPresent(report.getEmissionData(), text(chain, "data"))) n++;
+                text(chain, "enterpriseId"))) {
+            n++;
+        }
+        if (bothTextPresent(report.getEmissionData(), text(chain, "data"))) {
+            n++;
+        }
         return n;
     }
 
     private void checkDecimal(List<String> diffs, String field, BigDecimal db, BigDecimal chain) {
-        if (db == null && chain == null) return;
+        if (db == null && chain == null) {
+            return;
+        }
         // 历史 v2 快照的「未申报」编码（Phase 21 之前的 writer）：
         // 那时 parseProcessEmissions 对缺失键返回 BigDecimal.ZERO，stringify 出来是 "0"，
         // 所以 2026-11-20 之前上链的**每一份**快照，过程排放三项都是 "0" 而不是 ""。
@@ -504,21 +886,29 @@ public class ChainReconciliationService {
         // CONTENT_MISMATCH（「链上内容与本地记录不一致」），等于凭空指控未被触碰的审计记录。
         // 判据必须限定「库侧 null 且链侧恰为 0」：反向（库侧 0 / 链侧 null）以及
         // 「库侧 null / 链侧非 0」仍然如实记为差异。
-        if (db == null && chain != null && chain.signum() == 0) return;
+        if (db == null && chain != null && chain.signum() == 0) {
+            return;
+        }
         if (db == null || chain == null) {
             diffs.add(field); // 仅一侧非空 → 视为差异
             return;
         }
-        if (db.compareTo(chain) != 0) diffs.add(field);
+        if (db.compareTo(chain) != 0) {
+            diffs.add(field);
+        }
     }
 
     private void checkText(List<String> diffs, String field, String db, String chain) {
-        if ((db == null || db.isBlank()) && (chain == null || chain.isBlank())) return;
+        if ((db == null || db.isBlank()) && (chain == null || chain.isBlank())) {
+            return;
+        }
         if (db == null || chain == null) {
             diffs.add(field);
             return;
         }
-        if (!db.trim().equals(chain.trim())) diffs.add(field);
+        if (!db.trim().equals(chain.trim())) {
+            diffs.add(field);
+        }
     }
 
     private boolean bothPresent(BigDecimal a, BigDecimal b) {
@@ -532,19 +922,116 @@ public class ChainReconciliationService {
     /** 从链上 JSON 取文本字段（缺失/null/空串统一返回 null）。 */
     private String text(JsonNode node, String field) {
         JsonNode v = node.get(field);
-        if (v == null || v.isNull()) return null;
+        if (v == null || v.isNull()) {
+            return null;
+        }
         String s = v.asText();
         return s == null || s.isBlank() ? null : s;
     }
 
     /** 从链上 JSON 取数值字段（缺失/空串/非法统一返回 null）。 */
     private BigDecimal decimal(JsonNode node, String field) {
-        String raw = text(node, field);
-        if (raw == null) return null;
+        JsonNode v = node.get(field);
+        if (v == null || v.isNull()) {
+            return null;
+        }
+        if (v.isNumber()) {
+            return v.decimalValue();
+        }
+        String raw = v.asText();
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
         try {
             return new BigDecimal(raw.trim());
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /** 从链上 JSON 取长整型字段（缺失/空串/非整型统一返回 null）。 */
+    private Long longVal(JsonNode node, String field) {
+        JsonNode v = node.get(field);
+        if (v == null || v.isNull()) {
+            return null;
+        }
+        if (v.isIntegralNumber()) {
+            return v.longValue();
+        }
+        String raw = v.asText();
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Long.valueOf(raw.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private void checkLong(List<String> diffs, String field, Long db, Long chain) {
+        if (db == null && chain == null) {
+            return;
+        }
+        if (db == null || chain == null || !db.equals(chain)) {
+            diffs.add(field);
+        }
+    }
+
+    private void checkTradeDecimal(List<String> diffs, String field, BigDecimal db, BigDecimal chain) {
+        if (db == null && chain == null) {
+            return;
+        }
+        if (db == null || chain == null) {
+            diffs.add(field);
+            return;
+        }
+        if (db.compareTo(chain) != 0) {
+            diffs.add(field);
+        }
+    }
+
+    private static boolean isTransactionValidOnChain(Map<String, Object> tx) {
+        Object vcObj = tx.get("validationCode");
+        if (vcObj != null) {
+            if (vcObj instanceof Number n) {
+                return n.intValue() == 0;
+            }
+            try {
+                return Integer.parseInt(String.valueOf(vcObj).trim()) == 0;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        String status = stringOrNull(tx.get("status"));
+        return status == null || "VALID".equalsIgnoreCase(status);
+    }
+
+    private static boolean matchesReconciliationKeyword(Map<String, Object> detail, String lowerKeyword) {
+        if (lowerKeyword == null) {
+            return true;
+        }
+        return containsIgnoreCase(detail.get("reportNo"), lowerKeyword)
+                || containsIgnoreCase(detail.get("dbTxHash"), lowerKeyword)
+                || containsIgnoreCase(detail.get("chainTxHash"), lowerKeyword);
+    }
+
+    private static boolean containsIgnoreCase(Object value, String lowerKeyword) {
+        if (value == null) {
+            return false;
+        }
+        return String.valueOf(value).toLowerCase(Locale.ROOT).contains(lowerKeyword);
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String stringOrNull(Object value) {
+        return value == null ? null : String.valueOf(value);
     }
 }

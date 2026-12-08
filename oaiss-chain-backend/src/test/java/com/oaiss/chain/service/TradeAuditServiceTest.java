@@ -344,6 +344,53 @@ class TradeAuditServiceTest {
     }
 
     @Test
+    @DisplayName("A4 回归：同一笔交易已有待审工单时，再次建单必须被拒（不得静默产生第二张工单）")
+    void createPendingAudit_secondPendingForSameTrade_isRejected() {
+        TradeAudit existing = TradeAudit.builder()
+                .tradeId(100L)
+                .auditStatus(TradeAudit.AUDIT_PENDING)
+                .riskReasons("[\"LARGE_AMOUNT(1500>=1000)\"]")
+                .build();
+        existing.setId(900L);
+        when(tradeAuditRepository.findFirstByTradeIdAndAuditStatusAndDeletedFalse(
+                eq(100L), eq(TradeAudit.AUDIT_PENDING)))
+                .thenReturn(java.util.Optional.of(existing));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> auditService.createPendingAudit(100L,
+                        java.util.List.of(TradeRiskAssessor.REASON_PRICE_DEVIATION)));
+
+        // 两张待审工单各自被「通过」= 两次结算，钱凭空多出来。
+        // 因此重复建单必须显式失败，而不是幂等返回旧单——
+        // 幂等返回会让调用方以为「这笔工单是我刚建的」，掩盖状态机的漏判。
+        assertTrue(ex.getMessage().contains("待审") || ex.getMessage().contains("审核"),
+                "错误信息应说明该交易已在待审中，实际: " + ex.getMessage());
+        verify(tradeAuditRepository, never()).save(any(TradeAudit.class));
+    }
+
+    @Test
+    @DisplayName("A4 回归：唯一索引兜底触发时转业务错误，不把 DataIntegrityViolation 抛给调用方")
+    void createPendingAudit_uniqueViolation_becomesBusinessError() {
+        // 前置查重没看到（并发下另一个事务尚未提交），落库时被 uk_trade_audit_trade_status 拒绝。
+        // 库层是最后一道闸；它命中时必须转成可解释的业务错误，否则前端只看到「系统异常」。
+        when(tradeAuditRepository.findFirstByTradeIdAndAuditStatusAndDeletedFalse(
+                eq(100L), eq(TradeAudit.AUDIT_PENDING)))
+                .thenReturn(java.util.Optional.empty());
+        when(tradeAuditRepository.save(any(TradeAudit.class)))
+                .thenThrow(new org.springframework.dao.DataIntegrityViolationException(
+                        "Duplicate entry '100-1' for key 'trade_audit.uk_trade_audit_trade_status'"));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> auditService.createPendingAudit(100L,
+                        java.util.List.of(TradeRiskAssessor.REASON_LARGE_AMOUNT)));
+
+        assertEquals(ErrorCode.ORDER_ALREADY_EXISTS, ex.getCode(),
+                "唯一键冲突必须落成「该工单已存在」的业务错误码");
+        // 保留 cause：日志里要能看出是唯一键冲突还是别的完整性违规
+        assertNotNull(ex.getCause(), "必须保留原始异常作为 cause");
+    }
+
+    @Test
     @DisplayName("BUG-06 回归增强：双向拍卖审核通过，买方扣冻结与退差价、卖方入账货款并完成配额交割 (对齐自动撮合结算)")
     void approve_auctionTrade_mirrorsAutoSettle() {
         // 挂 200 吨 @60 锁 12000；成交价 55 => 应付 11000，应退 1000

@@ -6,14 +6,18 @@ import com.oaiss.chain.dto.CarbonReportSnapshot;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.OutboxMessage;
 import com.oaiss.chain.entity.ReportChainRecord;
+import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.enums.ReportStatusEnum;
+import com.oaiss.chain.exception.BlockchainException;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.OutboxMessageRepository;
 import com.oaiss.chain.repository.ReportChainRecordRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.util.EmissionDataValidator;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -34,6 +38,9 @@ import java.util.UUID;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+@SuppressFBWarnings(
+        value = "EI_EXPOSE_REP2",
+        justification = "构造器注入的是 Spring 单例 Bean 与 ObjectMapper，Lombok 持有引用是框架约定。")
 public class OutboxService {
 
     public static final String AGGREGATE_REPORT = "REPORT";
@@ -54,6 +61,8 @@ public class OutboxService {
     private final ObjectMapper objectMapper;
     /** 链上存证记录：补救上链路径同样必须双写（REQ-D4-04） */
     private final ReportChainRecordRepository reportChainRecordRepository;
+    /** 延迟注入自身代理，解决定时扫描自调用绕过 @Transactional AOP 代理问题 */
+    private final ObjectProvider<OutboxService> selfProvider;
 
     /**
      * 在业务本地事务中保存待上链发件箱消息
@@ -72,8 +81,10 @@ public class OutboxService {
                 .build();
 
         message = outboxMessageRepository.save(message);
-        log.info("[OUTBOX] Stored pending outbox message: id={}, aggregate={}:{}",
-                message.getId(), aggregateType, aggregateId);
+        if (log.isInfoEnabled()) {
+            log.info("[OUTBOX] Stored pending outbox message: id={}, aggregate={}:{}",
+                    message.getId(), aggregateType, aggregateId);
+        }
         return message;
     }
 
@@ -87,8 +98,10 @@ public class OutboxService {
             return false;
         }
 
-        log.info("[OUTBOX] Processing outbox message id={}, type={}, aggId={}, retry={}",
-                message.getId(), message.getAggregateType(), message.getAggregateId(), message.getRetryCount());
+        if (log.isInfoEnabled()) {
+            log.info("[OUTBOX] Processing outbox message id={}, type={}, aggId={}, retry={}",
+                    message.getId(), message.getAggregateType(), message.getAggregateId(), message.getRetryCount());
+        }
 
         try {
             String txHash;
@@ -100,11 +113,26 @@ public class OutboxService {
                 // 任何人触发就能把草稿「存证」上链。
                 txHash = commitReportViaSnapshot(message.getAggregateId());
             } else if (AGGREGATE_TRADE.equalsIgnoreCase(message.getAggregateType())) {
-                txHash = blockchainService.commitTradeToChain(message.getAggregateId(), message.getPayload());
-                transactionRepository.findById(message.getAggregateId()).ifPresent(trade -> {
+                Transaction trade = transactionRepository.findByIdAndDeletedFalse(message.getAggregateId())
+                        .orElseThrow(() -> new IllegalArgumentException(
+                                "交易不存在或已删除: " + message.getAggregateId()));
+                if (trade.getBlockchainTxHash() != null && !trade.getBlockchainTxHash().isBlank()) {
+                    if (log.isInfoEnabled()) {
+                        log.info("[OUTBOX] Trade {} already on chain, skip duplicate commit", trade.getId());
+                    }
+                    txHash = trade.getBlockchainTxHash();
+                    upsertChainRecord(ReportChainRecord.ENTITY_TYPE_TRADE, trade.getId(), txHash);
+                } else {
+                    txHash = blockchainService.commitTradeToChain(message.getAggregateId(), message.getPayload());
+                    if (txHash == null || txHash.isBlank()) {
+                        throw BlockchainException.txCommitFailed(
+                                String.valueOf(message.getAggregateId()),
+                                "上链未返回有效交易哈希");
+                    }
                     trade.setBlockchainTxHash(txHash);
+                    upsertChainRecord(ReportChainRecord.ENTITY_TYPE_TRADE, trade.getId(), txHash);
                     transactionRepository.save(trade);
-                });
+                }
             } else {
                 throw new IllegalArgumentException("Unknown aggregate type: " + message.getAggregateType());
             }
@@ -112,7 +140,9 @@ public class OutboxService {
             message.setStatus(STATUS_SENT);
             message.setErrorMessage(null);
             outboxMessageRepository.save(message);
-            log.info("[OUTBOX] Outbox message committed successfully: id={}, txHash={}", message.getId(), txHash);
+            if (log.isInfoEnabled()) {
+                log.info("[OUTBOX] Outbox message committed successfully: id={}, txHash={}", message.getId(), txHash);
+            }
             return true;
 
         } catch (Exception e) {
@@ -133,8 +163,10 @@ public class OutboxService {
             // 所以改为查**业务侧事实**：目标记录的哈希是否已落库。
             // 已落库 = 这笔上链确实成功过，本消息的目的已达成。
             if (isTargetAlreadyOnChain(message)) {
-                log.warn("[OUTBOX] Message {} target already has a chain hash (concurrent replay); "
-                        + "marking SENT instead of retry: {}", message.getId(), e.getMessage());
+                if (log.isWarnEnabled()) {
+                    log.warn("[OUTBOX] Message {} target already has a chain hash (concurrent replay); "
+                            + "marking SENT instead of retry: {}", message.getId(), e.getMessage());
+                }
                 message.setStatus(STATUS_SENT);
                 message.setErrorMessage(null);
                 outboxMessageRepository.save(message);
@@ -148,15 +180,19 @@ public class OutboxService {
             if (retries >= MAX_RETRIES) {
                 message.setStatus(STATUS_DEAD);
                 message.setNextRetryAt(null);
-                log.error("[OUTBOX-DEAD] Outbox message exceeded max retries and moved to DEAD-LETTER: id={}, aggId={}",
-                        message.getId(), message.getAggregateId(), e);
+                if (log.isErrorEnabled()) {
+                    log.error("[OUTBOX-DEAD] Outbox message exceeded max retries and moved to DEAD-LETTER: id={}, aggId={}",
+                            message.getId(), message.getAggregateId(), e);
+                }
             } else {
                 message.setStatus(STATUS_FAILED);
                 // 指数退避: 2^retries 秒
                 long backoffSeconds = (long) Math.pow(2, retries);
                 message.setNextRetryAt(LocalDateTime.now().plusSeconds(backoffSeconds));
-                log.warn("[OUTBOX-RETRY] Outbox commit failed, scheduled retry #{} in {}s: id={}",
-                        retries, backoffSeconds, message.getId());
+                if (log.isWarnEnabled()) {
+                    log.warn("[OUTBOX-RETRY] Outbox commit failed, scheduled retry #{} in {}s: id={}",
+                            retries, backoffSeconds, message.getId());
+                }
             }
 
             outboxMessageRepository.save(message);
@@ -168,7 +204,7 @@ public class OutboxService {
      * 周期性后台补偿调度器：扫描未上链或达到重试时隙的发件箱记录
      */
     @Scheduled(fixedDelay = 10000)
-    @DistributedLock(key = "'outbox:retry:scanner'", expireTime = 10, waitTime = 0)
+    @DistributedLock(key = "'outbox:retry:scanner'", expireTime = 60, waitTime = 0)
     public void scheduleRetryPendingMessages() {
         List<OutboxMessage> retryableMessages = outboxMessageRepository.findPendingOrRetryableMessages(
                 LocalDateTime.now(), PageRequest.of(0, 50));
@@ -177,12 +213,17 @@ public class OutboxService {
             return;
         }
 
-        log.info("[OUTBOX-SCHEDULER] Found {} pending/retryable outbox messages to process", retryableMessages.size());
+        OutboxService self = selfProvider != null ? selfProvider.getIfAvailable(() -> this) : this;
+        if (log.isInfoEnabled()) {
+            log.info("[OUTBOX-SCHEDULER] Found {} pending/retryable outbox messages to process", retryableMessages.size());
+        }
         for (OutboxMessage msg : retryableMessages) {
             try {
-                processMessage(msg.getId());
+                self.processMessage(msg.getId());
             } catch (Exception e) {
-                log.error("[OUTBOX-SCHEDULER] Error processing message id={}: {}", msg.getId(), e.getMessage());
+                if (log.isErrorEnabled()) {
+                    log.error("[OUTBOX-SCHEDULER] Error processing message id={}: {}", msg.getId(), e.getMessage());
+                }
             }
         }
     }
@@ -203,7 +244,7 @@ public class OutboxService {
     private boolean isTargetAlreadyOnChain(OutboxMessage message) {
         try {
             if (AGGREGATE_TRADE.equalsIgnoreCase(message.getAggregateType())) {
-                return transactionRepository.findById(message.getAggregateId())
+                return transactionRepository.findByIdAndDeletedFalse(message.getAggregateId())
                         .map(t -> t.getBlockchainTxHash() != null && !t.getBlockchainTxHash().isBlank())
                         .orElse(false);
             }
@@ -263,7 +304,7 @@ public class OutboxService {
         // 与 CarbonService#applyApprovedReportSideEffects 的主路径同一步骤、同一语义：
         // 哈希赋值后立刻 upsert 存证记录，两者同生。本方法在 processMessage 的
         // @Transactional 内执行，故与 carbonReportRepository.save 天然同事务。
-        upsertChainRecord(report.getId(), txHash);
+        upsertChainRecord(ReportChainRecord.ENTITY_TYPE_REPORT, report.getId(), txHash);
         if (Objects.equals(report.getStatus(), ReportStatusEnum.APPROVED.getCode())) {
             report.setStatus(ReportStatusEnum.ON_CHAIN.getCode());
         }
@@ -278,20 +319,23 @@ public class OutboxService {
      * 两者都按 {@code uk_entity} 「先查后改」，任何一处改成裸
      * {@code save(ReportChainRecord.builder()...)} 都会在重复上链时撞唯一键。
      *
-     * <p>刻意不写 {@code chainMark} / {@code chainMarkReason} / {@code blockNumber}：
-     * 那三个字段归 {@code ChainReconciliationService} 的对账任务，正常上链不知道块高。
+     * <p>重新上链成功时显式清零 {@code chainMark} 与 {@code chainMarkReason}，
+     * 防止历史 {@code CERTIFY_REJECTED} 或 {@code HISTORICAL_MOCK} 脏标残留。</p>
      *
-     * @param reportId 碳报告主键
-     * @param txHash   链上交易哈希
+     * @param entityType 存证实体类型（REPORT / TRADE）
+     * @param entityId   实体主键
+     * @param txHash     链上交易哈希
      */
-    private void upsertChainRecord(Long reportId, String txHash) {
+    private void upsertChainRecord(String entityType, Long entityId, String txHash) {
         ReportChainRecord record = reportChainRecordRepository
-                .findByEntityTypeAndEntityIdAndDeletedFalse(ReportChainRecord.ENTITY_TYPE_REPORT, reportId)
+                .findByEntityTypeAndEntityIdAndDeletedFalse(entityType, entityId)
                 .orElseGet(() -> ReportChainRecord.builder()
-                        .entityType(ReportChainRecord.ENTITY_TYPE_REPORT)
-                        .entityId(reportId)
+                        .entityType(entityType)
+                        .entityId(entityId)
                         .build());
         record.setTxHash(txHash);
+        record.setChainMark(null);
+        record.setChainMarkReason(null);
         record.setMarkedAt(LocalDateTime.now());
         // markedBy 留 null：发件箱重试由定时任务驱动，没有操作人上下文。
         // marked_by 在 V1 中可空且外键为 ON DELETE SET NULL，null 合法。

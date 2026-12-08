@@ -60,6 +60,25 @@ public class RegulatoryFindingService {
     private final EnterpriseRepository enterpriseRepository;
     /** 缺口判定改为按报告：配额 = 产量×基准值 只在报告上，不在企业余额上 */
     private final com.oaiss.chain.repository.CarbonReportRepository carbonReportRepository;
+    /** 第 5 类线索（AI_COMPLIANCE_RISK）的判定来源：与显式生成路径同一套推断，不另造判据 */
+    private final com.oaiss.chain.service.ml.EnterpriseInferenceService enterpriseInferenceService;
+
+    /**
+     * 系统核查主体：定时扫描没有登录用户，而 {@code EnterpriseInferenceService#inferEnterprise}
+     * 有角色纵深防御（非监管/管理员抛 2004）。
+     *
+     * <p><b>为什么构造主体而不是放宽那个检查：</b>放宽会让任何内部调用都能绕过 2004，
+     * 那是把一道真实防线拆掉。这里给的是「监管只读」这个真实语义——定时核查确实是
+     * 监管职责的自动化，userId=0 表明它不是某个具体自然人。</p>
+     */
+    private static final com.oaiss.chain.security.JwtUserDetails SYSTEM_REGULATOR =
+            com.oaiss.chain.security.JwtUserDetails.builder()
+                    .userId(0L)
+                    .username("system:regulatory-inspection")
+                    .userType(3)
+                    .roles(List.of("THIRD_PARTY"))
+                    .enabled(true)
+                    .build();
 
     /**
      * 扫描单个企业，产出（通过幂等判据后）新的线索。
@@ -127,8 +146,9 @@ public class RegulatoryFindingService {
         List<com.oaiss.chain.entity.CreditEvent> recentEvents =
                 creditEventRepository.findByEnterpriseIdAndTriggeredAtAfterAndDeletedFalse(enterpriseId, plungeSince);
         if (recentEvents != null && !recentEvents.isEmpty()) {
+            int majorViolationCode = com.oaiss.chain.enums.CreditEventTypeEnum.MAJOR_VIOLATION.getCode();
             boolean hasMajor = recentEvents.stream().anyMatch(e ->
-                    Integer.valueOf(com.oaiss.chain.enums.CreditEventTypeEnum.MAJOR_VIOLATION.getCode()).equals(e.getEventType())
+                    (e.getEventType() != null && e.getEventType() == majorViolationCode)
                             || (e.getPointsChanged() != null && e.getPointsChanged() <= -30));
             int totalDeduct = recentEvents.stream()
                     .filter(e -> e.getPointsChanged() != null && e.getPointsChanged() < 0)
@@ -148,6 +168,25 @@ public class RegulatoryFindingService {
             addIfAbsent(produced, enterpriseId, RegulatoryFinding.RULE_WASH_TRADING_BLOCKED,
                     RegulatoryFinding.SEVERITY_HIGH,
                     String.format("近 7 日检测到自成交/洗售交易阻断 %d 次", washCount));
+        }
+
+        // 规则 5：AI 识别的高偏离度排放异常（REQ-QUERY-02 第 5 类）
+        //
+        // 此前这条只在「ADMIN 手动点开推断」时落库，定时核查永远产出不了它——
+        // 需求要求的是规则引擎自动捕捉 5 类，缺一类就是没做到。
+        //
+        // 判据不在这里重写：复用 recordFromInference（降级排除 / verdict 裁决 /
+        // severity / 周期去重全在其中），否则两条路径必然漂移。
+        // 推断失败（ML 不可达、企业无权威报告 3004）只跳过本规则：
+        // 其余 4 条已算出的线索不应因一条规则失败而丢弃。
+        try {
+            com.oaiss.chain.dto.EnterpriseInferenceResponse inference =
+                    enterpriseInferenceService.inferEnterprise(enterpriseId, SYSTEM_REGULATOR);
+            recordFromInference(enterpriseId, inference, java.time.LocalDate.now().getYear())
+                    .ifPresent(produced::add);
+        } catch (Exception ex) {
+            log.info("AI 合规推断未产出线索，跳过第 5 类规则: enterprise={}, reason={}",
+                    enterpriseId, ex.getMessage());
         }
 
         for (RegulatoryFinding f : produced) {
@@ -187,15 +226,82 @@ public class RegulatoryFindingService {
 
     /**
      * 分页查询未处置线索（监管工作台主视图）。
+     *
+     * <p><b>名称回填</b>：线索表只存 {@code enterpriseId}，监管看到一串数字
+     * 无法判断是哪家企业。这里按页批量取企业（一次 {@code findAllById}，
+     * ID 去重）回填 {@code enterpriseName}——逐行 {@code findById} 在单页
+     * 最多 200 行时会退化成 N+1。范式同
+     * {@code ThirdPartyService#queryCarbonReports} 对 {@code CarbonReport} 的补名。</p>
      */
     @Transactional(readOnly = true)
     public org.springframework.data.domain.Page<RegulatoryFinding> listUnresolved(
             Integer page, Integer size) {
+        return listFindings(page, size, null, false);
+    }
+
+    /**
+     * 分页查询线索（默认只看未处置；可回看已处置）。
+     *
+     * <p><b>为什么需要处置状态过滤（T2）：</b>只查 {@code resolved=false} 时，
+     * 监管点下「标记已处置」后那条线索就彻底消失了——审计要回答
+     * 「这条是谁在什么时候处理的」时没有任何入口，处置闭环只有前半段。
+     * REQ-QUERY-02 要求的是「处置闭环留痕」。</p>
+     *
+     * <p><b>默认口径不变：</b>{@code resolved} 为 null 时仍只返回待处置，
+     * 否则工作台会被历史线索淹没，监管看不到真正待办的那几条。</p>
+     *
+     * @param resolved {@code true}=仅已处置，{@code false}=仅待处置，{@code null}=按 {@code all} 决定
+     * @param all      true 时返回全部（含已处置），仅当 {@code resolved} 为 null 生效
+     */
+    @Transactional(readOnly = true)
+    public org.springframework.data.domain.Page<RegulatoryFinding> listFindings(
+            Integer page, Integer size, Boolean resolved, boolean all) {
         int safePage = page == null || page < 1 ? 1 : page;
         int safeSize = size == null || size < 1 ? 20 : Math.min(size, 200);
         org.springframework.data.domain.Pageable pageable =
                 org.springframework.data.domain.PageRequest.of(safePage - 1, safeSize);
-        return findingRepository.findByResolvedFalseAndDeletedFalseOrderByCreatedAtDesc(pageable);
+
+        org.springframework.data.domain.Page<RegulatoryFinding> findings;
+        if (resolved != null) {
+            findings = resolved
+                    ? findingRepository.findByResolvedTrueAndDeletedFalseOrderByCreatedAtDesc(pageable)
+                    : findingRepository.findByResolvedFalseAndDeletedFalseOrderByCreatedAtDesc(pageable);
+        } else if (all) {
+            findings = findingRepository.findByDeletedFalseOrderByCreatedAtDesc(pageable);
+        } else {
+            findings = findingRepository.findByResolvedFalseAndDeletedFalseOrderByCreatedAtDesc(pageable);
+        }
+        fillEnterpriseNames(findings.getContent());
+        return findings;
+    }
+
+    /**
+     * 批量回填线索的企业名称（不落库：{@code enterpriseName} 是 {@code @Transient}）。
+     *
+     * <p>企业已不存在或已逻辑删除时保持 null——前端可退回显示企业ID，
+     * 而不是把「查不到」伪装成某个名字。</p>
+     */
+    private void fillEnterpriseNames(List<RegulatoryFinding> findings) {
+        if (findings == null || findings.isEmpty()) {
+            return;
+        }
+        List<Long> enterpriseIds = findings.stream()
+                .map(RegulatoryFinding::getEnterpriseId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (enterpriseIds.isEmpty()) {
+            return;
+        }
+        Map<Long, String> nameById = new java.util.HashMap<>();
+        for (Enterprise enterprise : enterpriseRepository.findAllById(enterpriseIds)) {
+            if (enterprise != null && !Boolean.TRUE.equals(enterprise.getDeleted())) {
+                nameById.put(enterprise.getId(), enterprise.getEnterpriseName());
+            }
+        }
+        for (RegulatoryFinding finding : findings) {
+            finding.setEnterpriseName(nameById.get(finding.getEnterpriseId()));
+        }
     }
 
     /**

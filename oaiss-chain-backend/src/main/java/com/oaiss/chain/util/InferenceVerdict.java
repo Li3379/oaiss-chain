@@ -27,6 +27,7 @@ import java.util.Set;
  * <table border="1">
  *   <caption>优先级自上而下，不可调换</caption>
  *   <tr><th>verdict</th><th>判据</th><th>风险</th><th>严重级</th></tr>
+ *   <tr><td>{@code unknown}</td><td>dataCompleteness = partial（关键特征多数取默认值）</td><td>否</td><td>—</td></tr>
  *   <tr><td>{@code unknown}</td><td>modelVersion ∈ {fallback, unknown, n/a, 空}</td><td>否</td><td>—</td></tr>
  *   <tr><td>{@code non_compliant}</td><td>status = non_compliant</td><td>是</td><td>CRITICAL</td></tr>
  *   <tr><td>{@code at_risk}</td><td>status = at_risk</td><td>是</td><td>HIGH</td></tr>
@@ -35,10 +36,14 @@ import java.util.Set;
  *   <tr><td>{@code unknown}</td><td>status 为空/非法 且 isAnomaly ≠ true</td><td>否</td><td>—</td></tr>
  * </table>
  *
- * <h2>三条不可调换的顺序约束</h2>
+ * <h2>四条不可调换的顺序约束</h2>
  *
  * <ol>
- *   <li><b>降级最先</b>：熔断响应（{@code modelVersion=fallback}）必须压过一切，
+ *   <li><b>数据不全最先</b>：关键特征（信誉分 / 排放评级 / 距上次报告）多数取默认值时，
+ *       模型输出是常量推出来的。此时任何 {@code at_risk} / {@code non_compliant}
+ *       都不能采信，否则「几乎没有数据的企业」会拿到与真实数据同形的结论甚至
+ *       CRITICAL 级线索。</li>
+ *   <li><b>降级其次</b>：熔断响应（{@code modelVersion=fallback}）必须压过一切，
  *       否则熔断时会把所有企业判成风险（T-12-38）。</li>
  *   <li><b>异常判定先于「非法 status → unknown」兜底</b>：既有实现的风险判据是
  *       {@code risky = anomaly || at_risk || non_compliant}，因此
@@ -93,6 +98,32 @@ public final class InferenceVerdict {
      * @return 五个状态之一，永不为 null
      */
     public static String of(String modelVersion, String complianceStatus, Boolean isAnomaly) {
+        return of(modelVersion, complianceStatus, isAnomaly, null);
+    }
+
+    /**
+     * 由模型原始字段 + 输入数据完整度推导唯一结论。
+     *
+     * <p><b>为什么数据不全必须压过模型输出（结果真实性）：</b>信誉分 / 排放评级 /
+     * 距上次报告三个关键特征多数缺失时，服务层会填默认值喂给模型。模型仍然会给出
+     * {@code compliant} / {@code at_risk}——那是**常量推出来的**结论，与真实数据算出的
+     * 结论同形。若照原样展示，监管会以为这家企业被评估过。唯一诚实的处理是
+     * 判 {@code unknown}（无法判定），同时在响应上保留 {@code dataCompleteness=partial}
+     * 与取默认值的特征名，让人知道该去补哪份数据。</p>
+     *
+     * @param modelVersion     模型版本（降级标记优先判定）
+     * @param complianceStatus 分类结果，大小写与空白会被归一
+     * @param isAnomaly        异常检测结果，{@code Boolean.TRUE} 才算异常
+     * @param dataCompleteness {@link InferenceDataQuality} 的完整度标记；null 视为完整
+     * @return 五个状态之一，永不为 null
+     */
+    public static String of(String modelVersion, String complianceStatus, Boolean isAnomaly,
+                            String dataCompleteness) {
+        // 0) 数据不全最先：结论由默认值推出，不能给它任何等级
+        if (InferenceDataQuality.isPartial(dataCompleteness)) {
+            return UNKNOWN;
+        }
+
         // 1) 降级最先：熔断不得产出任何结论
         String version = modelVersion == null
                 ? "" : modelVersion.trim().toLowerCase(Locale.ROOT);
@@ -136,7 +167,8 @@ public final class InferenceVerdict {
         if (inference == null) {
             return UNKNOWN;
         }
-        return of(inference.getModelVersion(), inference.getComplianceStatus(), inference.getIsAnomaly());
+        return of(inference.getModelVersion(), inference.getComplianceStatus(), inference.getIsAnomaly(),
+                inference.getDataCompleteness());
     }
 
     /**

@@ -1,23 +1,47 @@
 package com.oaiss.chain.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import com.oaiss.chain.config.FabricProperties;
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.exception.BlockchainException;
 import io.grpc.CallOptions;
+import io.grpc.Status;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.operator.ContentSigner;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.hyperledger.fabric.client.BlockEventsRequest;
 import org.hyperledger.fabric.client.CloseableIterator;
 import org.hyperledger.fabric.client.Contract;
 import org.hyperledger.fabric.client.EndorseException;
+import org.hyperledger.fabric.client.GatewayException;
 import org.hyperledger.fabric.client.Network;
 import org.hyperledger.fabric.protos.common.Block;
 import org.hyperledger.fabric.protos.common.BlockData;
 import org.hyperledger.fabric.protos.common.BlockHeader;
+import org.hyperledger.fabric.protos.common.BlockMetadata;
+import org.hyperledger.fabric.protos.common.BlockMetadataIndex;
+import org.hyperledger.fabric.protos.common.BlockchainInfo;
 import org.hyperledger.fabric.protos.common.ChannelHeader;
 import org.hyperledger.fabric.protos.common.Envelope;
 import org.hyperledger.fabric.protos.common.Header;
+import org.hyperledger.fabric.protos.common.HeaderType;
 import org.hyperledger.fabric.protos.common.Payload;
+import org.hyperledger.fabric.protos.gateway.ErrorDetail;
+import org.hyperledger.fabric.protos.ledger.rwset.NsReadWriteSet;
+import org.hyperledger.fabric.protos.ledger.rwset.TxReadWriteSet;
+import org.hyperledger.fabric.protos.ledger.rwset.kvrwset.KVRead;
+import org.hyperledger.fabric.protos.ledger.rwset.kvrwset.KVRWSet;
+import org.hyperledger.fabric.protos.ledger.rwset.kvrwset.KVWrite;
+import org.hyperledger.fabric.protos.ledger.rwset.kvrwset.Version;
+import org.hyperledger.fabric.protos.peer.ChaincodeAction;
+import org.hyperledger.fabric.protos.peer.ProposalResponsePayload;
+import org.hyperledger.fabric.protos.peer.Response;
+import org.hyperledger.fabric.protos.peer.Transaction;
+import org.hyperledger.fabric.protos.peer.TxValidationCode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -26,9 +50,19 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
 
+import java.io.ByteArrayInputStream;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Base64;
+import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.UnaryOperator;
@@ -40,6 +74,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -536,22 +572,24 @@ class FabricBlockchainServiceTest {
     // ==================== Additional branch coverage tests ====================
 
     @Test
-    void listTransactions_whenExceptionThrown_shouldReturnEmptyPage() {
+    @DisplayName("G-01：listTransactions 遇到非超时通道异常必须抛 BlockchainException(5000)，不得吞成空页")
+    void listTransactions_whenExceptionThrown_shouldThrowBlockchainException() {
         // Force an exception in the block probe by making the iterator throw
         stubIteratorError(new RuntimeException("connection lost"));
 
-        Page<Map<String, Object>> page = service.listTransactions(1, 10);
-
-        assertEquals(0, page.getContent().size());
+        BlockchainException ex = assertThrows(BlockchainException.class,
+                () -> service.listTransactions(1, 10));
+        assertEquals(ErrorCode.BLOCKCHAIN_CONNECTION_FAILED, ex.getCode());
     }
 
     @Test
-    void listLatestBlocks_whenExceptionThrown_shouldReturnEmptyPage() {
+    @DisplayName("G-01：listLatestBlocks 遇到非超时通道异常必须抛 BlockchainException(5000)，不得吞成空页")
+    void listLatestBlocks_whenExceptionThrown_shouldThrowBlockchainException() {
         stubIteratorError(new RuntimeException("connection lost"));
 
-        Page<Map<String, Object>> page = service.listLatestBlocks(1, 10);
-
-        assertEquals(0, page.getContent().size());
+        BlockchainException ex = assertThrows(BlockchainException.class,
+                () -> service.listLatestBlocks(1, 10));
+        assertEquals(ErrorCode.BLOCKCHAIN_CONNECTION_FAILED, ex.getCode());
     }
 
     @Test
@@ -1417,7 +1455,7 @@ class FabricBlockchainServiceTest {
 
         Payload payload = Payload.newBuilder()
                 .setHeader(header)
-                .setData(transactionAction.toByteString())
+                .setData(Transaction.newBuilder().addActions(transactionAction).build().toByteString())
                 .build();
 
         return Envelope.newBuilder().setPayload(payload.toByteString()).build();
@@ -1458,6 +1496,68 @@ class FabricBlockchainServiceTest {
         assertEquals("CreateCarbonReportV2", tx.get("function"));
         assertEquals(java.util.List.of("CreateCarbonReportV2", "7", "EA-1"), tx.get("args"));
         assertEquals("carbon-chaincode", tx.get("chaincodeName"));
+    }
+
+    // ==================== A1：区块详情必须带块内交易（回归）====================
+    //
+    // 棘轮记录（A1，2026-12-01）：
+    //   改前：toBlockRecord 只 put 七个键（blockNumber/blockHash/previousHash/txCount/
+    //        timestamp/blockType/channel），**从不产出 transactions**。前端 Blockchain.vue
+    //        读 blockDetail.transactions 恒 undefined，再渲染成「该区块内没有可解析的业务交易」，
+    //        于是「0 笔」是前端算出来的虚构值，而不是账本事实。
+    //   新判据：区块详情（queryBlock）显式返回 transactions 数组——有交易是实际解析结果，
+    //        没交易是 []（不是缺字段）；列表接口保持轻量，不逐块解析信封。
+
+    @Test
+    @DisplayName("区块详情必须返回块内交易（A1：此前只 put 七个键，transactions 恒缺失）")
+    void queryBlock_shouldIncludeParsedTransactionsOfTheBlock() throws Exception {
+        Block block = blockWithRichEnvelope(5L, "tx-in-block", "Org1MSP", "CreateCarbonReportV2", "7");
+        setChainAtHeight(5L, block);
+
+        JsonNode detail = objectMapper.readTree(service.queryBlock(5L));
+
+        assertTrue(detail.has("transactions"),
+                "区块详情必须带 transactions 字段：缺失会让前端把「没给」渲染成「0 笔」");
+        assertTrue(detail.get("transactions").isArray());
+        assertEquals(1, detail.get("transactions").size());
+        JsonNode tx = detail.get("transactions").get(0);
+        assertEquals("tx-in-block", tx.path("txHash").asText());
+        assertEquals("CreateCarbonReportV2", tx.path("function").asText());
+        assertEquals("Org1MSP", tx.path("senderMsp").asText());
+        assertEquals(5L, tx.path("blockNumber").asLong());
+    }
+
+    @Test
+    @DisplayName("块内确实没有交易时必须显式返回 []，让调用方能与「字段缺失」区分")
+    void queryBlock_emptyBlockShouldExposeEmptyTransactionsArray() throws Exception {
+        Block emptyBlock = Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder()
+                        .setNumber(7L)
+                        .setDataHash(ByteString.copyFromUtf8("hash-7"))
+                        .setPreviousHash(ByteString.EMPTY)
+                        .build())
+                .build();
+
+        setChainAtHeight(7L, emptyBlock);
+
+        JsonNode detail = objectMapper.readTree(service.queryBlock(7L));
+
+        assertTrue(detail.has("transactions"),
+                "确实没有交易时要给 []，不能省略字段——省略等于「不知道」，与「空」是两件事");
+        assertTrue(detail.get("transactions").isArray());
+        assertEquals(0, detail.get("transactions").size());
+    }
+
+    @Test
+    @DisplayName("区块列表不逐块解析信封：transactions 只在详情里给")
+    void listLatestBlocks_shouldNotParseTransactionsPerBlock() {
+        Block block = blockWithRichEnvelope(0L, "tx-list", "Org1MSP", "CreateCarbonReportV2");
+        setChain(block);
+
+        Map<String, Object> record = service.listLatestBlocks(1, 10).getContent().get(0);
+
+        assertFalse(record.containsKey("transactions"),
+                "列表每屏 10~20 个块，逐块解析全部信封会拖慢首屏；块内交易只在单块详情里解析一次");
     }
 
     @Test
@@ -1835,6 +1935,919 @@ class FabricBlockchainServiceTest {
         String serialized = new ObjectMapper().writeValueAsString(versions);
         assertFalse(serialized.contains("LEAKED-HASH-abc123"), "链上哈希值不得进入 DTO 序列化结果");
         assertFalse(serialized.toLowerCase().contains("txhash"));
+    }
+
+    // ==================== G-01：PRO 链端解码、qscc 加速、缓存与异常守卫 ====================
+
+    @Test
+    @DisplayName("G-01：Fabric 模式 isMockMode 返回 false")
+    void isMockMode_shouldReturnFalse() {
+        assertFalse(service.isMockMode());
+    }
+
+    @Test
+    @DisplayName("G-01：创世 CONFIG 信封即使携带合法 Transaction bytes 也按 HeaderType 跳过链码动作解析")
+    void listTransactions_configEnvelopeShouldNotFailAndExposeTypeName() throws Exception {
+        // 刻意填入可被 Transaction.parseFrom 合法解码的字节，确保撤掉 :1125 HeaderType 守卫时
+        // function="EvilConfigFn" 会泄露并立即把断言打红，而非被外层 catch 吞掉形成假绿。
+        Envelope donorEndorser = richActionEnvelope(
+                "donor-tx", "Org1MSP", null, "evil-cc", "1.0",
+                List.of(ByteString.copyFromUtf8("EvilConfigFn"), ByteString.copyFromUtf8("arg1")),
+                null, null);
+        ByteString validTxBytes = Payload.parseFrom(donorEndorser.getPayload()).getData();
+
+        ChannelHeader ch = ChannelHeader.newBuilder()
+                .setChannelId("mychannel")
+                .setTxId("genesis-config-tx")
+                .setType(HeaderType.CONFIG_VALUE)
+                .setTimestamp(Timestamp.newBuilder().setSeconds(1_780_000_000L).build())
+                .build();
+        Header hdr = Header.newBuilder().setChannelHeader(ch.toByteString()).build();
+        Payload pld = Payload.newBuilder()
+                .setHeader(hdr)
+                .setData(validTxBytes)
+                .build();
+        Envelope env = Envelope.newBuilder().setPayload(pld.toByteString()).build();
+
+        Block genesis = Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder()
+                        .setNumber(0L)
+                        .setPreviousHash(ByteString.EMPTY)
+                        .setDataHash(ByteString.copyFromUtf8("gen-hash"))
+                        .build())
+                .setData(BlockData.newBuilder().addData(env.toByteString()).build())
+                .build();
+        setChain(genesis);
+
+        Page<Map<String, Object>> page = service.listTransactions(1, 10);
+        assertEquals(1, page.getTotalElements());
+        Map<String, Object> tx = page.getContent().get(0);
+        assertEquals(HeaderType.CONFIG_VALUE, tx.get("type"));
+        assertEquals("CONFIG", tx.get("typeName"));
+        assertNull(tx.get("function"));
+        assertNull(tx.get("chaincodeName"));
+        assertNull(tx.get("args"));
+        assertEquals("VALID", tx.get("status"));
+    }
+
+    @Test
+    @DisplayName("G-01：_lifecycle 含 0x08/0x12 合法 UTF-8 二进制 tag 与非法 UTF-8 均在 ByteString 层转占位文本")
+    void listTransactions_lifecycleBinaryArgsShouldBeSafelyTaggedBeforeUtf8Conversion() {
+        ByteString protobufTagPayload = ByteString.copyFrom(new byte[]{0x08, 0x01, 0x12, 0x04, 't', 'e', 's', 't'});
+        ByteString invalidUtf8Payload = ByteString.copyFrom(new byte[]{(byte) 0xFF, (byte) 0xFE, 0x01});
+
+        assertTrue(protobufTagPayload.isValidUtf8(), "先决条件：0x08/0x12 在 UTF-8 中合法但属于控制字符");
+        assertFalse(invalidUtf8Payload.isValidUtf8());
+
+        Envelope env = richActionEnvelope(
+                "tx-lifecycle",
+                "Org1MSP",
+                null,
+                "_lifecycle",
+                "1.0",
+                List.of(
+                        ByteString.copyFromUtf8("CommitChaincodeDefinition"),
+                        protobufTagPayload,
+                        invalidUtf8Payload),
+                null,
+                null);
+        setChain(Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder().setNumber(0L).build())
+                .setData(BlockData.newBuilder().addData(env.toByteString()).build())
+                .build());
+
+        Map<String, Object> tx = service.listTransactions(1, 10).getContent().get(0);
+        @SuppressWarnings("unchecked")
+        List<String> args = (List<String>) tx.get("args");
+        assertEquals("CommitChaincodeDefinition", args.get(0));
+        assertEquals("<binary: 8 bytes>", args.get(1));
+        assertEquals("<binary: 3 bytes>", args.get(2));
+        assertFalse(args.get(2).contains("\uFFFD"));
+        // 占位文本不得被 keyword 命中
+        assertEquals(0, service.listTransactions(1, 10, null, null, null, null, "binary").getTotalElements());
+    }
+
+    @Test
+    @DisplayName("G-01：CreateCarbonReportV2 短参数不越界，非空签名脱敏，超长 data 截断，空签名保持原样")
+    void listTransactions_createCarbonReportV2RedactionAndShortArgsSafety() {
+        Block shortBlock = blockWithRichEnvelope(0L, "tx-short", "Org1MSP", "CreateCarbonReportV2", "7");
+
+        String longData = "D".repeat(600);
+        Envelope fullEnv = richActionEnvelope(
+                "tx-full-v2",
+                "Org1MSP",
+                null,
+                "carbon-chaincode",
+                "2.0",
+                List.of(
+                        ByteString.copyFromUtf8("CreateCarbonReportV2"),
+                        ByteString.copyFromUtf8("CR-2026-01"),
+                        ByteString.copyFromUtf8("CR-2026-01"),
+                        ByteString.copyFromUtf8("10"),
+                        ByteString.copyFromUtf8("2026-Q1"),
+                        ByteString.copyFromUtf8("120.5"),
+                        ByteString.copyFromUtf8("50"),
+                        ByteString.copyFromUtf8("40"),
+                        ByteString.copyFromUtf8("30.5"),
+                        ByteString.copyFromUtf8("0"),
+                        ByteString.copyFromUtf8("0"),
+                        ByteString.copyFromUtf8("0"),
+                        ByteString.copyFromUtf8("secret-rsa-signature-value"),
+                        ByteString.copyFromUtf8(longData)
+                ),
+                null,
+                null);
+
+        Envelope emptySigEnv = richActionEnvelope(
+                "tx-empty-sig",
+                "Org1MSP",
+                null,
+                "carbon-chaincode",
+                "2.0",
+                List.of(
+                        ByteString.copyFromUtf8("CreateCarbonReportV2"),
+                        ByteString.copyFromUtf8("CR-2026-02"),
+                        ByteString.copyFromUtf8("CR-2026-02"),
+                        ByteString.copyFromUtf8("10"),
+                        ByteString.copyFromUtf8("2026-Q1"),
+                        ByteString.copyFromUtf8("80"),
+                        ByteString.copyFromUtf8("20"),
+                        ByteString.copyFromUtf8("30"),
+                        ByteString.copyFromUtf8("30"),
+                        ByteString.copyFromUtf8(""),
+                        ByteString.copyFromUtf8(""),
+                        ByteString.copyFromUtf8(""),
+                        ByteString.EMPTY,
+                        ByteString.copyFromUtf8("{\"scope1\":20}")
+                ),
+                null,
+                null);
+
+        Block block1 = Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder().setNumber(1L).build())
+                .setData(BlockData.newBuilder()
+                        .addData(fullEnv.toByteString())
+                        .addData(emptySigEnv.toByteString())
+                        .build())
+                .build();
+        setChain(shortBlock, block1);
+
+        List<Map<String, Object>> all = service.listTransactions(1, 10).getContent();
+        assertEquals(3, all.size());
+
+        Map<String, Object> fullTx = all.stream()
+                .filter(t -> "tx-full-v2".equals(t.get("txHash"))).findFirst().orElseThrow();
+        @SuppressWarnings("unchecked")
+        List<String> fullArgs = (List<String>) fullTx.get("args");
+        assertEquals("[REDACTED: 26 chars]", fullArgs.get(12));
+        assertTrue(fullArgs.get(13).endsWith("..."));
+        assertEquals(515, fullArgs.get(13).length());
+        assertEquals("REPORT", fullTx.get("businessType"));
+        assertEquals("CR-2026-01", fullTx.get("businessNo"));
+
+        Map<String, Object> emptySigTx = all.stream()
+                .filter(t -> "tx-empty-sig".equals(t.get("txHash"))).findFirst().orElseThrow();
+        @SuppressWarnings("unchecked")
+        List<String> emptySigArgs = (List<String>) emptySigTx.get("args");
+        assertEquals("", emptySigArgs.get(12));
+
+        // 脱敏占位文本不被 keyword 匹配
+        assertEquals(0, service.listTransactions(1, 10, null, null, null, null, "REDACTED").getTotalElements());
+    }
+
+    @Test
+    @DisplayName("G-01：Transaction 多动作聚合 endorsers、endorsementDetails、rwSet 与 actions")
+    void listTransactions_multiActionTransactionShouldAggregateActionsAndDetails() throws Exception {
+        X509Certificate cert = selfSignedCertificate("CN=User1@org1.example.com");
+        byte[] certPemBytes = toPem(cert).getBytes(StandardCharsets.UTF_8);
+
+        KVRWSet rw1 = KVRWSet.newBuilder()
+                .addReads(KVRead.newBuilder()
+                        .setKey("CR-OLD")
+                        .setVersion(Version.newBuilder().setBlockNum(2L).setTxNum(1L).build())
+                        .build())
+                .addWrites(KVWrite.newBuilder()
+                        .setKeyBytes(ByteString.copyFrom(
+                                "\u0000enterprise~report\u00001\u0000CR-1\u0000".getBytes(StandardCharsets.UTF_8)))
+                        .setValue(ByteString.copyFrom(new byte[]{0x00}))
+                        .build())
+                .build();
+        TxReadWriteSet txRw1 = TxReadWriteSet.newBuilder()
+                .addNsRwset(NsReadWriteSet.newBuilder()
+                        .setNamespace("carbon-chaincode")
+                        .setRwset(rw1.toByteString())
+                        .build())
+                .build();
+
+        KVRWSet rw2 = KVRWSet.newBuilder()
+                .addWrites(KVWrite.newBuilder()
+                        .setKey("trade~TR-1")
+                        .setValue(ByteString.copyFromUtf8("{\"tradeId\":\"TR-1\",\"data\":\"{\\\"tradeNo\\\":\\\"TR-1\\\",\\\"totalAmount\\\":500}\"}"))
+                        .build())
+                .build();
+        TxReadWriteSet txRw2 = TxReadWriteSet.newBuilder()
+                .addNsRwset(NsReadWriteSet.newBuilder()
+                        .setNamespace("carbon-chaincode")
+                        .setRwset(rw2.toByteString())
+                        .build())
+                .build();
+
+        org.hyperledger.fabric.protos.peer.TransactionAction ta1 = buildTransactionAction(
+                "Org1MSP", certPemBytes, "carbon-chaincode", "2.1",
+                List.of(ByteString.copyFromUtf8("CreateCarbonReportV2"), ByteString.copyFromUtf8("CR-1")),
+                Response.newBuilder().setStatus(200).setMessage("ok").build(),
+                txRw1);
+        org.hyperledger.fabric.protos.peer.TransactionAction ta2 = buildTransactionAction(
+                "Org2MSP", "cert-Org2MSP".getBytes(StandardCharsets.UTF_8), "carbon-chaincode", "2.1",
+                List.of(ByteString.copyFromUtf8("CreateTradeRecord"), ByteString.copyFromUtf8("TR-1"),
+                        ByteString.copyFromUtf8("{\"tradeNo\":\"TR-1\"}")),
+                Response.newBuilder().setStatus(200).build(),
+                txRw2);
+
+        Envelope multiEnv = wrapTransactionActions("tx-multi", "Org1MSP", certPemBytes, List.of(ta1, ta2));
+        Block block = Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder().setNumber(0L).setDataHash(ByteString.copyFromUtf8("h0")).build())
+                .setData(BlockData.newBuilder().addData(multiEnv.toByteString()).build())
+                .build();
+        setChain(block);
+
+        Map<String, Object> tx = service.listTransactions(1, 10).getContent().get(0);
+        assertEquals("CreateCarbonReportV2", tx.get("function"));
+        assertEquals("2.1", tx.get("chaincodeVersion"));
+        assertEquals("User1@org1.example.com", tx.get("senderCertSubjectCn"));
+        assertEquals(List.of("Org1MSP", "Org2MSP"), tx.get("endorsers"));
+        assertEquals(List.of("enterprise~report/1/CR-1", "trade~TR-1"), tx.get("writeKeys"));
+        assertEquals(2, tx.get("actionCount"));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> endorsementDetails = (List<Map<String, Object>>) tx.get("endorsementDetails");
+        assertEquals(2, endorsementDetails.size());
+        assertEquals("User1@org1.example.com", endorsementDetails.get(0).get("certSubjectCn"));
+        assertNotNull(endorsementDetails.get(0).get("signatureSha256"));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rwReads = (List<Map<String, Object>>) tx.get("rwSetReads");
+        assertEquals(1, rwReads.size());
+        assertEquals(2L, rwReads.get(0).get("blockNum"));
+        assertEquals(1L, rwReads.get(0).get("txNum"));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rwWrites = (List<Map<String, Object>>) tx.get("rwSetWrites");
+        assertEquals(2, rwWrites.size());
+        assertEquals("<index-marker: 0x00>", rwWrites.get(0).get("valuePreview"));
+        assertTrue(String.valueOf(rwWrites.get(1).get("valuePreview")).contains("TR-1"));
+    }
+
+    @Test
+    @DisplayName("G-01：KVRWSet 报告写值脱敏 signature 与超长 data，删除写集省略 valuePreview")
+    void listTransactions_rwSetReportRedactionAndDeleteWrite() {
+        String hugeData = "X".repeat(400);
+        String reportJson = "{\"reportId\":\"R-1\",\"schemaVersion\":\"v2\",\"signature\":\"raw-secret-sig\","
+                + "\"data\":\"" + hugeData + "\"}";
+        KVRWSet rw = KVRWSet.newBuilder()
+                .addWrites(KVWrite.newBuilder()
+                        .setKey("R-1")
+                        .setValue(ByteString.copyFromUtf8(reportJson))
+                        .build())
+                .addWrites(KVWrite.newBuilder()
+                        .setKey("OLD-KEY")
+                        .setIsDelete(true)
+                        .build())
+                .build();
+        TxReadWriteSet txRw = TxReadWriteSet.newBuilder()
+                .addNsRwset(NsReadWriteSet.newBuilder()
+                        .setNamespace("carbon-chaincode")
+                        .setRwset(rw.toByteString())
+                        .build())
+                .build();
+
+        Envelope env = richActionEnvelope(
+                "tx-rw-redact",
+                "Org1MSP",
+                null,
+                "carbon-chaincode",
+                "2.0",
+                List.of(ByteString.copyFromUtf8("CreateCarbonReportV2"), ByteString.copyFromUtf8("R-1")),
+                Response.newBuilder().setStatus(200).build(),
+                txRw);
+        setChain(Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder().setNumber(0L).build())
+                .setData(BlockData.newBuilder().addData(env.toByteString()).build())
+                .build());
+
+        Map<String, Object> tx = service.listTransactions(1, 10).getContent().get(0);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rwWrites = (List<Map<String, Object>>) tx.get("rwSetWrites");
+        assertEquals(2, rwWrites.size());
+        String preview = String.valueOf(rwWrites.get(0).get("valuePreview"));
+        assertTrue(preview.contains("[REDACTED: 14 chars]"));
+        assertFalse(preview.contains("raw-secret-sig"));
+        assertFalse(preview.contains(hugeData));
+        assertNull(rwWrites.get(1).get("valuePreview"));
+        assertEquals(true, rwWrites.get(1).get("isDelete"));
+    }
+
+    @Test
+    @DisplayName("G-01：validationCodeAt 无符号转换（>127 不变负）并填充 validationCodeName")
+    void listTransactions_validationCodeShouldBeUnsignedAndMapped() {
+        Envelope env0 = richEnvelope("tx-valid", "Org1MSP", "CreateCarbonReportV2", "1");
+        Envelope env1 = richEnvelope("tx-mvcc", "Org1MSP", "CreateTradeRecord", "2");
+        Envelope env2 = richEnvelope("tx-unsigned-254", "Org1MSP", "CreateTradeRecord", "3");
+        Envelope env3 = richEnvelope("tx-not-validated", "Org1MSP", "CreateTradeRecord", "4");
+
+        byte[] filterBytes = new byte[]{
+                (byte) TxValidationCode.VALID_VALUE,
+                (byte) TxValidationCode.MVCC_READ_CONFLICT_VALUE,
+                (byte) TxValidationCode.NOT_VALIDATED_VALUE,
+                (byte) TxValidationCode.INVALID_OTHER_REASON_VALUE
+        };
+
+        BlockMetadata.Builder meta = BlockMetadata.newBuilder();
+        for (int i = 0; i <= BlockMetadataIndex.TRANSACTIONS_FILTER_VALUE; i++) {
+            meta.addMetadata(i == BlockMetadataIndex.TRANSACTIONS_FILTER_VALUE
+                    ? ByteString.copyFrom(filterBytes)
+                    : ByteString.EMPTY);
+        }
+
+        Block block = Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder().setNumber(0L).build())
+                .setData(BlockData.newBuilder()
+                        .addData(env0.toByteString())
+                        .addData(env1.toByteString())
+                        .addData(env2.toByteString())
+                        .addData(env3.toByteString())
+                        .build())
+                .setMetadata(meta.build())
+                .build();
+        setChain(block);
+
+        List<Map<String, Object>> txs = service.listTransactions(1, 10).getContent();
+        assertEquals(4, txs.size());
+        assertEquals(0, txs.get(0).get("validationCode"));
+        assertEquals("VALID", txs.get(0).get("validationCodeName"));
+        assertEquals("VALID", txs.get(0).get("status"));
+
+        assertEquals(11, txs.get(1).get("validationCode"));
+        assertEquals("MVCC_READ_CONFLICT", txs.get(1).get("validationCodeName"));
+        assertEquals("INVALID", txs.get(1).get("status"));
+
+        assertEquals(254, txs.get(2).get("validationCode"));
+        assertEquals("NOT_VALIDATED", txs.get(2).get("validationCodeName"));
+        assertEquals("INVALID", txs.get(2).get("status"));
+
+        assertEquals(255, txs.get(3).get("validationCode"));
+        assertEquals("INVALID_OTHER_REASON", txs.get(3).get("validationCodeName"));
+        assertEquals("INVALID", txs.get(3).get("status"));
+    }
+
+    @Test
+    @DisplayName("G-01：queryBlock 优先走 qscc.GetBlockByNumber 并正确区分负数/不存在(5003)/断连(5000)")
+    void queryBlock_withQsccShouldQueryAndMapErrors() throws Exception {
+        Contract qscc = mock(Contract.class);
+        when(fabricNetwork.getContract("qscc")).thenReturn(qscc);
+
+        Block block5 = blockWithRichEnvelope(5L, "tx-qscc-5", "Org1MSP", "CreateCarbonReportV2", "CR-5");
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "5"))
+                .thenReturn(block5.toByteArray());
+
+        JsonNode detail = objectMapper.readTree(service.queryBlock(5L));
+        assertEquals(5L, detail.path("blockNumber").asLong());
+        assertEquals("tx-qscc-5", detail.path("transactions").get(0).path("txHash").asText());
+        verify(fabricNetwork, never()).newBlockEventsRequest();
+
+        assertThrows(IllegalArgumentException.class, () -> service.queryBlock(-1L));
+
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "99"))
+                .thenThrow(new GatewayException(
+                        Status.ABORTED.withDescription("Failed to get block: out of range").asRuntimeException()));
+        BlockchainException notFoundEx = assertThrows(BlockchainException.class, () -> service.queryBlock(99L));
+        assertEquals(ErrorCode.BLOCK_QUERY_FAILED, notFoundEx.getCode());
+
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "6"))
+                .thenThrow(new GatewayException(Status.UNAVAILABLE.withDescription("peer down").asRuntimeException()));
+        BlockchainException connEx = assertThrows(BlockchainException.class, () -> service.queryBlock(6L));
+        assertEquals(ErrorCode.BLOCKCHAIN_CONNECTION_FAILED, connEx.getCode());
+
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "7"))
+                .thenReturn(new byte[0]);
+        BlockchainException emptyEx = assertThrows(BlockchainException.class, () -> service.queryBlock(7L));
+        assertEquals(ErrorCode.BLOCK_QUERY_FAILED, emptyEx.getCode());
+    }
+
+    @Test
+    @DisplayName("G-01：queryTransactionByHash 走 qscc.GetBlockByTxID 并区分大小写 Entry not found in index 与断连 5000")
+    void queryTransactionByHash_withQsccShouldHandleFoundNotFoundAndErrors() throws Exception {
+        Contract qscc = mock(Contract.class);
+        when(fabricNetwork.getContract("qscc")).thenReturn(qscc);
+
+        String txHash = "a".repeat(64);
+        Block block = blockWithRichEnvelope(4L, txHash, "Org1MSP", "CreateTradeRecord", "TR-4", "{\"tradeNo\":\"TR-4\"}");
+        when(qscc.evaluateTransaction("GetBlockByTxID", "mychannel", txHash))
+                .thenReturn(block.toByteArray());
+
+        Map<String, Object> found = service.queryTransactionByHash(txHash);
+        assertNotNull(found);
+        assertEquals(txHash, found.get("txHash"));
+        assertEquals("TRADE", found.get("businessType"));
+        assertEquals("TR-4", found.get("businessNo"));
+        assertEquals(4L, found.get("blockNumber"));
+
+        // 首字母大写 "Entry not found in index" -> 返回 null
+        String missing1 = "b".repeat(64);
+        when(qscc.evaluateTransaction("GetBlockByTxID", "mychannel", missing1))
+                .thenThrow(new GatewayException(
+                        Status.ABORTED.withDescription("Entry not found in index").asRuntimeException()));
+        assertNull(service.queryTransactionByHash(missing1));
+
+        // ErrorDetail 内包含 "Entry not found in index" -> 返回 null
+        String missing2 = "c".repeat(64);
+        GatewayException detailEx = mock(GatewayException.class);
+        when(detailEx.getMessage()).thenReturn("ABORTED: endorsement failed");
+        when(detailEx.getDetails()).thenReturn(List.of(
+                ErrorDetail.newBuilder().setMessage("Entry not found in index").build()));
+        when(qscc.evaluateTransaction("GetBlockByTxID", "mychannel", missing2)).thenThrow(detailEx);
+        assertNull(service.queryTransactionByHash(missing2));
+
+        // Status.UNAVAILABLE -> 抛 5000
+        String downHash = "d".repeat(64);
+        when(qscc.evaluateTransaction("GetBlockByTxID", "mychannel", downHash))
+                .thenThrow(new GatewayException(
+                        Status.UNAVAILABLE.withDescription("connection refused").asRuntimeException()));
+        BlockchainException connEx = assertThrows(BlockchainException.class,
+                () -> service.queryTransactionByHash(downHash));
+        assertEquals(ErrorCode.BLOCKCHAIN_CONNECTION_FAILED, connEx.getCode());
+
+        // 不可解析载荷 -> 抛 5001
+        String corruptHash = "e".repeat(64);
+        when(qscc.evaluateTransaction("GetBlockByTxID", "mychannel", corruptHash))
+                .thenReturn("corrupt".getBytes(StandardCharsets.UTF_8));
+        BlockchainException parseEx = assertThrows(BlockchainException.class,
+                () -> service.queryTransactionByHash(corruptHash));
+        assertEquals(ErrorCode.CHAINCODE_INVOKE_FAILED, parseEx.getCode());
+
+        assertNull(service.queryTransactionByHash(null));
+        assertNull(service.queryTransactionByHash("   "));
+    }
+
+    @Test
+    @DisplayName("G-01：queryTransactionByHash 在 qscc 为 null 时回退事件流探针并在断连时抛 5000")
+    void queryTransactionByHash_withoutQsccFallback() {
+        Block block = blockWithRichEnvelope(0L, "tx-fallback-1", "Org1MSP", "CreateCarbonReportV2", "CR-FB");
+        setChain(block);
+
+        Map<String, Object> found = service.queryTransactionByHash("tx-fallback-1");
+        assertNotNull(found);
+        assertEquals("CR-FB", found.get("businessNo"));
+        assertNull(service.queryTransactionByHash("tx-absent"));
+
+        stubIteratorError(new RuntimeException("stream broken"));
+        BlockchainException ex = assertThrows(BlockchainException.class,
+                () -> service.queryTransactionByHash("tx-fallback-1"));
+        assertEquals(ErrorCode.BLOCKCHAIN_CONNECTION_FAILED, ex.getCode());
+    }
+
+    @Test
+    @DisplayName("G-01：listTransactions 精确 64 位 txHash 在双交易块不泄漏旁支且叠加 status/function/blockNumber 过滤")
+    void listTransactions_exact64HexTxHashAppliesCombinedFiltersWithoutSiblingLeak() throws Exception {
+        Contract qscc = mock(Contract.class);
+        when(fabricNetwork.getContract("qscc")).thenReturn(qscc);
+
+        String txA = "1".repeat(64);
+        String txB = "2".repeat(64);
+        Envelope envA = richEnvelope(txA, "Org1MSP", "CreateCarbonReportV2", "CR-A");
+        Envelope envB = richEnvelope(txB, "Org2MSP", "CreateTradeRecord", "TR-B", "{}");
+
+        BlockMetadata.Builder meta = BlockMetadata.newBuilder();
+        for (int i = 0; i <= BlockMetadataIndex.TRANSACTIONS_FILTER_VALUE; i++) {
+            meta.addMetadata(i == BlockMetadataIndex.TRANSACTIONS_FILTER_VALUE
+                    ? ByteString.copyFrom(new byte[]{0, 11})
+                    : ByteString.EMPTY);
+        }
+        Block block4 = Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder().setNumber(4L).build())
+                .setData(BlockData.newBuilder().addData(envA.toByteString()).addData(envB.toByteString()).build())
+                .setMetadata(meta.build())
+                .build();
+
+        when(qscc.evaluateTransaction("GetBlockByTxID", "mychannel", txA))
+                .thenReturn(block4.toByteArray());
+
+        // 命中 txA 时不得泄漏同块旁支 txB
+        Page<Map<String, Object>> onlyA = service.listTransactions(1, 20, txA, null, null, null, null);
+        assertEquals(1, onlyA.getTotalElements());
+        assertEquals(txA, onlyA.getContent().get(0).get("txHash"));
+
+        // 叠加 status=INVALID 时必须被过滤为空，不能忽略组合条件
+        Page<Map<String, Object>> combinedMismatch = service.listTransactions(
+                1, 20, txA, null, null, "INVALID", null);
+        assertEquals(0, combinedMismatch.getTotalElements());
+
+        // 叠加 blockNumber 不匹配也过滤为空
+        Page<Map<String, Object>> blockMismatch = service.listTransactions(
+                1, 20, txA, 99L, null, null, null);
+        assertEquals(0, blockMismatch.getTotalElements());
+
+        // 64 位 txHash 查无时返回空 PageImpl，绝不抛 5004/5000
+        String missing = "f".repeat(64);
+        when(qscc.evaluateTransaction("GetBlockByTxID", "mychannel", missing))
+                .thenThrow(new GatewayException(
+                        Status.ABORTED.withDescription("Entry not found in index").asRuntimeException()));
+        Page<Map<String, Object>> missingPage = service.listTransactions(
+                1, 20, missing, null, null, null, null);
+        assertEquals(0, missingPage.getTotalElements());
+    }
+
+    @Test
+    @DisplayName("G-01：listTransactions 区块号边界防护、块缓存命中与创世/指纹变更失效")
+    void listTransactions_qsccCacheHitInvalidationAndBlockBoundaries() throws Exception {
+        Contract qscc = mock(Contract.class);
+        when(fabricNetwork.getContract("qscc")).thenReturn(qscc);
+
+        Block b0 = blockWithRichEnvelope(0L, "tx-c-0", "Org1MSP", "CreateCarbonReportV2", "CR-0");
+        Block b1 = blockWithRichEnvelope(1L, "tx-c-1", "Org1MSP", "CreateCarbonReportV2", "CR-1");
+        Block b2 = blockWithRichEnvelope(2L, "tx-c-2", "Org1MSP", "CreateTradeRecord", "TR-2", "{}");
+        Block b3 = blockWithRichEnvelope(3L, "tx-c-3", "Org1MSP", "CreateTradeRecord", "TR-3", "{}");
+
+        ByteString h3 = ByteString.copyFromUtf8("tip-hash-3");
+        ByteString h4 = ByteString.copyFromUtf8("tip-hash-4");
+        ByteString h3Reset = ByteString.copyFromUtf8("tip-hash-3-reset");
+
+        when(qscc.evaluateTransaction("GetChainInfo", "mychannel"))
+                .thenReturn(BlockchainInfo.newBuilder().setHeight(3L).setCurrentBlockHash(h3).build().toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "0")).thenReturn(b0.toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "1")).thenReturn(b1.toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "2")).thenReturn(b2.toByteArray());
+
+        // 边界防护：负数或 >= height 直接空页
+        assertEquals(0, service.listTransactions(1, 10, null, -1L, null, null, null).getTotalElements());
+        assertEquals(0, service.listTransactions(1, 10, null, 3L, null, null, null).getTotalElements());
+
+        // 首次全量读取 0,1,2，并将 0,1 (< height-1) 写入缓存
+        assertEquals(3, service.listTransactions(1, 10).getTotalElements());
+        // 第二次相同 currentBlockHash 命中缓存：0,1 不再重复读块
+        assertEquals(3, service.listTransactions(1, 10).getTotalElements());
+        verify(qscc, times(1)).evaluateTransaction("GetBlockByNumber", "mychannel", "0");
+        verify(qscc, times(1)).evaluateTransaction("GetBlockByNumber", "mychannel", "1");
+        verify(qscc, times(2)).evaluateTransaction("GetBlockByNumber", "mychannel", "2");
+
+        // 新出 1 块且 previousBlockHash 匹配 -> 缓存保留，只新读 b2, b3
+        when(qscc.evaluateTransaction("GetChainInfo", "mychannel"))
+                .thenReturn(BlockchainInfo.newBuilder()
+                        .setHeight(4L).setCurrentBlockHash(h4).setPreviousBlockHash(h3).build().toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "3")).thenReturn(b3.toByteArray());
+        assertEquals(4, service.listTransactions(1, 10).getTotalElements());
+        verify(qscc, times(1)).evaluateTransaction("GetBlockByNumber", "mychannel", "0");
+        verify(qscc, times(1)).evaluateTransaction("GetBlockByNumber", "mychannel", "1");
+
+        // 同高度但 currentBlockHash 变更（重建链） -> 缓存清空，重读 block 0
+        when(qscc.evaluateTransaction("GetChainInfo", "mychannel"))
+                .thenReturn(BlockchainInfo.newBuilder().setHeight(4L).setCurrentBlockHash(h3Reset).build().toByteArray());
+        assertEquals(4, service.listTransactions(1, 10).getTotalElements());
+        verify(qscc, times(2)).evaluateTransaction("GetBlockByNumber", "mychannel", "0");
+    }
+
+    @Test
+    @DisplayName("G-01：listLatestBlocks 与 getChainLedgerCounts 走 qscc 精确汇总且无 null key")
+    void listLatestBlocksAndLedgerCounts_withQsccAndFallback() throws Exception {
+        Contract qscc = mock(Contract.class);
+        when(fabricNetwork.getContract("qscc")).thenReturn(qscc);
+
+        ChannelHeader cfgHeader = ChannelHeader.newBuilder()
+                .setChannelId("mychannel")
+                .setTxId("cfg-0")
+                .setType(HeaderType.CONFIG_VALUE)
+                .build();
+        Envelope cfgEnv = Envelope.newBuilder()
+                .setPayload(Payload.newBuilder()
+                        .setHeader(Header.newBuilder().setChannelHeader(cfgHeader.toByteString()).build())
+                        .build()
+                        .toByteString())
+                .build();
+        Block b0 = Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder().setNumber(0L).setDataHash(ByteString.copyFromUtf8("h0")).build())
+                .setData(BlockData.newBuilder().addData(cfgEnv.toByteString()).build())
+                .build();
+
+        Envelope lcEnv = richActionEnvelope("tx-lc", "Org1MSP", null, "_lifecycle", "1.0",
+                List.of(ByteString.copyFromUtf8("ApproveChaincodeDefinitionForMyOrg"),
+                        ByteString.copyFrom(new byte[]{0x08, 0x01})),
+                null, null);
+        Envelope rptValid = richEnvelope("tx-r1", "Org1MSP", "CreateCarbonReportV2", "CR-1");
+        Block b1 = Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder().setNumber(1L).setDataHash(ByteString.copyFromUtf8("h1")).build())
+                .setData(BlockData.newBuilder().addData(lcEnv.toByteString()).addData(rptValid.toByteString()).build())
+                .build();
+
+        Envelope rptInvalid = richEnvelope("tx-r2", "Org1MSP", "CreateCarbonReportV2", "CR-2");
+        Envelope trdValid = richEnvelope("tx-t1", "Org1MSP", "CreateTradeRecord", "TR-1", "{}");
+        Envelope trdInvalid = richEnvelope("tx-t2", "Org1MSP", "CreateTradeRecord", "TR-2", "{}");
+        BlockMetadata.Builder meta2 = BlockMetadata.newBuilder();
+        for (int i = 0; i <= BlockMetadataIndex.TRANSACTIONS_FILTER_VALUE; i++) {
+            meta2.addMetadata(i == BlockMetadataIndex.TRANSACTIONS_FILTER_VALUE
+                    ? ByteString.copyFrom(new byte[]{11, 0, 11})
+                    : ByteString.EMPTY);
+        }
+        Block b2 = Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder().setNumber(2L).setDataHash(ByteString.copyFromUtf8("h2")).build())
+                .setData(BlockData.newBuilder()
+                        .addData(rptInvalid.toByteString())
+                        .addData(trdValid.toByteString())
+                        .addData(trdInvalid.toByteString())
+                        .build())
+                .setMetadata(meta2.build())
+                .build();
+
+        ByteString tip = ByteString.copyFromUtf8("tip-2");
+        when(qscc.evaluateTransaction("GetChainInfo", "mychannel"))
+                .thenReturn(BlockchainInfo.newBuilder().setHeight(3L).setCurrentBlockHash(tip).build().toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "0")).thenReturn(b0.toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "1")).thenReturn(b1.toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "2")).thenReturn(b2.toByteArray());
+
+        Page<Map<String, Object>> blockPage = service.listLatestBlocks(1, 2);
+        assertEquals(3L, blockPage.getTotalElements());
+        assertEquals(2, blockPage.getContent().size());
+        assertEquals(2L, ((Number) blockPage.getContent().get(0).get("blockNumber")).longValue());
+        assertEquals(1L, ((Number) blockPage.getContent().get(1).get("blockNumber")).longValue());
+
+        // 筛选 _lifecycle 与 CONFIG 均应命中
+        assertEquals(1, service.listTransactions(1, 10, null, null, "_lifecycle", null, null).getTotalElements());
+        assertEquals(1, service.listTransactions(1, 10, null, null, "CONFIG", null, null).getTotalElements());
+
+        Map<String, Object> counts = service.getChainLedgerCounts();
+        assertEquals(false, counts.get("isMockMode"));
+        assertEquals("mychannel", counts.get("channel"));
+        assertEquals(3L, counts.get("chainBlocksTotal"));
+        assertEquals(6L, counts.get("chainTxsTotal"));
+        assertEquals(4L, counts.get("chainTxsValid"));
+        assertEquals(2L, counts.get("chainTxsInvalid"));
+        assertEquals(1L, counts.get("chainReportTxsValid"));
+        assertEquals(1L, counts.get("chainTradeTxsValid"));
+        @SuppressWarnings("unchecked")
+        Map<String, Long> fnCounts = (Map<String, Long>) counts.get("chainFunctionCounts");
+        assertFalse(fnCounts.containsKey(null));
+        assertEquals(1L, fnCounts.get("CONFIG"));
+        assertEquals(1L, fnCounts.get("_lifecycle"));
+        assertEquals(2L, fnCounts.get("CreateCarbonReportV2"));
+        assertEquals(2L, fnCounts.get("CreateTradeRecord"));
+    }
+
+    @Test
+    @DisplayName("G-01：probeSingleBlock 仅 DEADLINE_EXCEEDED 终止探测，非超时异常向上传播为 5000")
+    @SuppressWarnings("unchecked")
+    void probeSingleBlock_deadlineStopsWhileOtherExceptionPropagates() {
+        Block block0 = blockWithRichEnvelope(0L, "tx-0", "Org1MSP", "CreateCarbonReportV2", "CR-0");
+        CloseableIterator<Block> deadlineIter = mock(CloseableIterator.class);
+        when(deadlineIter.hasNext()).thenThrow(new RuntimeException(Status.DEADLINE_EXCEEDED.asRuntimeException()));
+        when(blockEventsRequest.getEvents(org.mockito.ArgumentMatchers.<UnaryOperator<CallOptions>>any()))
+                .thenAnswer(inv -> {
+                    if (iteratorError != null) {
+                        return blockIterator;
+                    }
+                    return probedHeight.get() == 0L ? singleBlockIterator(block0) : deadlineIter;
+                });
+
+        Map<String, Object> counts = service.getChainLedgerCounts();
+        assertEquals(1L, counts.get("chainBlocksTotal"));
+        assertEquals(1L, counts.get("chainReportTxsValid"));
+
+        stubIteratorError(new RuntimeException(Status.UNAVAILABLE.asRuntimeException()));
+        BlockchainException ex = assertThrows(BlockchainException.class, () -> service.getChainLedgerCounts());
+        assertEquals(ErrorCode.BLOCKCHAIN_CONNECTION_FAILED, ex.getCode());
+    }
+
+    @Test
+    @DisplayName("G-01：补充分支覆盖（NOT_FOUND、height=0、跳块创世校验、链缩容、v1 报告与纯文本写集截断）")
+    void additionalBranchCoverage_qsccEdgeCasesAndV1AndRwSet() throws Exception {
+        Contract qscc = mock(Contract.class);
+        when(fabricNetwork.getContract("qscc")).thenReturn(qscc);
+
+        // 1. queryBlock null & NOT_FOUND
+        assertThrows(IllegalArgumentException.class, () -> service.queryBlock(null));
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "404"))
+                .thenThrow(new GatewayException(Status.NOT_FOUND.asRuntimeException()));
+        BlockchainException blockNf = assertThrows(BlockchainException.class, () -> service.queryBlock(404L));
+        assertEquals(ErrorCode.BLOCK_QUERY_FAILED, blockNf.getCode());
+
+        // 2. queryTransactionByHash NOT_FOUND
+        String nfHash = "9".repeat(64);
+        when(qscc.evaluateTransaction("GetBlockByTxID", "mychannel", nfHash))
+                .thenThrow(new GatewayException(Status.NOT_FOUND.asRuntimeException()));
+        assertNull(service.queryTransactionByHash(nfHash));
+
+        // 3. height == 0
+        when(qscc.evaluateTransaction("GetChainInfo", "mychannel"))
+                .thenReturn(BlockchainInfo.newBuilder().setHeight(0L).build().toByteArray());
+        assertEquals(0L, service.listLatestBlocks(1, 10).getTotalElements());
+        assertEquals(0L, service.listTransactions(1, 10).getTotalElements());
+        assertEquals(0L, service.getChainLedgerCounts().get("chainBlocksTotal"));
+
+        // 4. CreateCarbonReport v1 + plain text > 256 rwSet write + empty ta payload
+        KVRWSet plainRw = KVRWSet.newBuilder()
+                .addWrites(KVWrite.newBuilder()
+                        .setKey("10")
+                        .setValue(ByteString.copyFromUtf8("P".repeat(300)))
+                        .build())
+                .build();
+        TxReadWriteSet txRw = TxReadWriteSet.newBuilder()
+                .addNsRwset(NsReadWriteSet.newBuilder().setNamespace("carbon-chaincode").setRwset(plainRw.toByteString()).build())
+                .build();
+        Envelope v1Env = richActionEnvelope("tx-v1", "Org1MSP", null, "carbon-chaincode", null,
+                List.of(ByteString.copyFromUtf8("CreateCarbonReport"), ByteString.copyFromUtf8("10"), ByteString.copyFromUtf8("{}")),
+                null, txRw);
+
+        Block b0 = Block.newBuilder()
+                .setHeader(BlockHeader.newBuilder().setNumber(0L).setDataHash(ByteString.copyFromUtf8("gen-a")).build())
+                .setData(BlockData.newBuilder().addData(v1Env.toByteString()).build())
+                .build();
+        Block b1 = blockWithRichEnvelope(1L, "tx-1", "Org1MSP", "CreateTradeRecord", "TR-1", "{}");
+        Block b2 = blockWithRichEnvelope(2L, "tx-2", "Org1MSP", "CreateTradeRecord", "TR-2", "{}");
+        Block b3 = blockWithRichEnvelope(3L, "tx-3", "Org1MSP", "CreateTradeRecord", "TR-3", "{}");
+        Block b4 = blockWithRichEnvelope(4L, "tx-4", "Org1MSP", "CreateTradeRecord", "TR-4", "{}");
+
+        when(qscc.evaluateTransaction("GetChainInfo", "mychannel"))
+                .thenReturn(BlockchainInfo.newBuilder().setHeight(3L).setCurrentBlockHash(ByteString.copyFromUtf8("tip-3")).build().toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "0")).thenReturn(b0.toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "1")).thenReturn(b1.toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "2")).thenReturn(b2.toByteArray());
+
+        // 超出高度的页码返回空内容但 totalElements == 3
+        Page<Map<String, Object>> beyondPage = service.listLatestBlocks(5, 10);
+        assertEquals(3L, beyondPage.getTotalElements());
+        assertTrue(beyondPage.getContent().isEmpty());
+
+        Page<Map<String, Object>> txPage = service.listTransactions(1, 10);
+        assertEquals(3L, txPage.getTotalElements());
+        Map<String, Object> v1Tx = txPage.getContent().stream()
+                .filter(t -> "tx-v1".equals(t.get("txHash"))).findFirst().orElseThrow();
+        assertEquals("REPORT", v1Tx.get("businessType"));
+        assertEquals("10", v1Tx.get("businessNo"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> writes = (List<Map<String, Object>>) v1Tx.get("rwSetWrites");
+        assertTrue(String.valueOf(writes.get(0).get("valuePreview")).endsWith("..."));
+
+        // 跳块 (+2) 触发创世比对：创世一致保留缓存 b1（b1 只读 1 次），b0 读第 2 次用于创世校验
+        when(qscc.evaluateTransaction("GetChainInfo", "mychannel"))
+                .thenReturn(BlockchainInfo.newBuilder().setHeight(5L).setCurrentBlockHash(ByteString.copyFromUtf8("tip-5")).build().toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "3")).thenReturn(b3.toByteArray());
+        when(qscc.evaluateTransaction("GetBlockByNumber", "mychannel", "4")).thenReturn(b4.toByteArray());
+        assertEquals(5L, service.listTransactions(1, 10).getTotalElements());
+        verify(qscc, times(1)).evaluateTransaction("GetBlockByNumber", "mychannel", "1");
+
+        // 链缩容 (height < cachedHeight) 触发清空缓存
+        when(qscc.evaluateTransaction("GetChainInfo", "mychannel"))
+                .thenReturn(BlockchainInfo.newBuilder().setHeight(2L).setCurrentBlockHash(ByteString.copyFromUtf8("tip-2")).build().toByteArray());
+        assertEquals(2L, service.listTransactions(1, 10).getTotalElements());
+        verify(qscc, times(2)).evaluateTransaction("GetBlockByNumber", "mychannel", "1");
+
+        // GetChainInfo 返回 null 抛 5000
+        when(qscc.evaluateTransaction("GetChainInfo", "mychannel")).thenReturn(null);
+        BlockchainException nullInfoEx = assertThrows(BlockchainException.class,
+                () -> service.listLatestBlocks(1, 10));
+        assertEquals(ErrorCode.BLOCKCHAIN_CONNECTION_FAILED, nullInfoEx.getCode());
+    }
+
+    private org.hyperledger.fabric.protos.peer.TransactionAction buildTransactionAction(
+            String mspId,
+            byte[] certBytes,
+            String ccName,
+            String ccVersion,
+            List<ByteString> args,
+            Response response,
+            TxReadWriteSet rwSet) {
+        org.hyperledger.fabric.protos.msp.SerializedIdentity identity =
+                org.hyperledger.fabric.protos.msp.SerializedIdentity.newBuilder()
+                        .setMspid(mspId)
+                        .setIdBytes(ByteString.copyFrom(certBytes))
+                        .build();
+
+        org.hyperledger.fabric.protos.peer.ChaincodeID.Builder ccIdBuilder =
+                org.hyperledger.fabric.protos.peer.ChaincodeID.newBuilder().setName(ccName);
+        if (ccVersion != null) {
+            ccIdBuilder.setVersion(ccVersion);
+        }
+
+        org.hyperledger.fabric.protos.peer.ChaincodeInvocationSpec chaincodeSpec =
+                org.hyperledger.fabric.protos.peer.ChaincodeInvocationSpec.newBuilder()
+                        .setChaincodeSpec(org.hyperledger.fabric.protos.peer.ChaincodeSpec.newBuilder()
+                                .setChaincodeId(ccIdBuilder.build())
+                                .setInput(org.hyperledger.fabric.protos.peer.ChaincodeInput.newBuilder()
+                                        .addAllArgs(args)
+                                        .build())
+                                .build())
+                        .build();
+
+        org.hyperledger.fabric.protos.peer.ChaincodeEndorsedAction.Builder endorsedBuilder =
+                org.hyperledger.fabric.protos.peer.ChaincodeEndorsedAction.newBuilder()
+                        .addEndorsements(org.hyperledger.fabric.protos.peer.Endorsement.newBuilder()
+                                .setEndorser(identity.toByteString())
+                                .setSignature(ByteString.copyFromUtf8("sig-" + mspId))
+                                .build());
+
+        if (response != null || rwSet != null) {
+            ChaincodeAction.Builder ccActionBuilder = ChaincodeAction.newBuilder().setChaincodeId(ccIdBuilder.build());
+            if (response != null) {
+                ccActionBuilder.setResponse(response);
+            }
+            if (rwSet != null) {
+                ccActionBuilder.setResults(rwSet.toByteString());
+            }
+            ProposalResponsePayload propResp = ProposalResponsePayload.newBuilder()
+                    .setExtension(ccActionBuilder.build().toByteString())
+                    .build();
+            endorsedBuilder.setProposalResponsePayload(propResp.toByteString());
+        }
+
+        org.hyperledger.fabric.protos.peer.ChaincodeActionPayload actionPayload =
+                org.hyperledger.fabric.protos.peer.ChaincodeActionPayload.newBuilder()
+                        .setChaincodeProposalPayload(
+                                org.hyperledger.fabric.protos.peer.ChaincodeProposalPayload.newBuilder()
+                                        .setInput(chaincodeSpec.toByteString())
+                                        .build()
+                                        .toByteString())
+                        .setAction(endorsedBuilder.build())
+                        .build();
+
+        return org.hyperledger.fabric.protos.peer.TransactionAction.newBuilder()
+                .setPayload(actionPayload.toByteString())
+                .build();
+    }
+
+    private Envelope wrapTransactionActions(
+            String txId,
+            String senderMsp,
+            byte[] senderCertBytes,
+            List<org.hyperledger.fabric.protos.peer.TransactionAction> actions) {
+        org.hyperledger.fabric.protos.msp.SerializedIdentity sender =
+                org.hyperledger.fabric.protos.msp.SerializedIdentity.newBuilder()
+                        .setMspid(senderMsp)
+                        .setIdBytes(ByteString.copyFrom(senderCertBytes))
+                        .build();
+
+        ChannelHeader channelHeader = ChannelHeader.newBuilder()
+                .setChannelId("mychannel")
+                .setTxId(txId)
+                .setType(HeaderType.ENDORSER_TRANSACTION_VALUE)
+                .setTimestamp(Timestamp.newBuilder().setSeconds(1_780_000_000L).build())
+                .build();
+
+        Header header = Header.newBuilder()
+                .setChannelHeader(channelHeader.toByteString())
+                .setSignatureHeader(org.hyperledger.fabric.protos.common.SignatureHeader.newBuilder()
+                        .setCreator(sender.toByteString())
+                        .setNonce(ByteString.copyFromUtf8("nonce"))
+                        .build()
+                        .toByteString())
+                .build();
+
+        Payload payload = Payload.newBuilder()
+                .setHeader(header)
+                .setData(Transaction.newBuilder().addAllActions(actions).build().toByteString())
+                .build();
+
+        return Envelope.newBuilder().setPayload(payload.toByteString()).build();
+    }
+
+    private Envelope richActionEnvelope(
+            String txId,
+            String mspId,
+            byte[] certBytes,
+            String ccName,
+            String ccVersion,
+            List<ByteString> args,
+            Response response,
+            TxReadWriteSet rwSet) {
+        byte[] effectiveCert = certBytes != null ? certBytes : ("cert-" + mspId).getBytes(StandardCharsets.UTF_8);
+        org.hyperledger.fabric.protos.peer.TransactionAction ta = buildTransactionAction(
+                mspId, effectiveCert, ccName, ccVersion, args, response, rwSet);
+        return wrapTransactionActions(txId, mspId, effectiveCert, List.of(ta));
+    }
+
+    private static X509Certificate selfSignedCertificate(String subjectDn) throws Exception {
+        KeyPairGenerator keyGen = KeyPairGenerator.getInstance("RSA");
+        keyGen.initialize(2048);
+        KeyPair keyPair = keyGen.generateKeyPair();
+
+        X500Name subject = new X500Name(subjectDn);
+        Instant now = Instant.now();
+        JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
+                subject,
+                BigInteger.valueOf(now.toEpochMilli()),
+                Date.from(now.minus(1, ChronoUnit.HOURS)),
+                Date.from(now.plus(1, ChronoUnit.HOURS)),
+                subject,
+                keyPair.getPublic());
+        ContentSigner signer = new JcaContentSignerBuilder("SHA256withRSA").build(keyPair.getPrivate());
+        try (var in = new ByteArrayInputStream(builder.build(signer).getEncoded())) {
+            return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
+        }
+    }
+
+    private static String toPem(X509Certificate cert) throws Exception {
+        return "-----BEGIN CERTIFICATE-----\n"
+                + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.UTF_8))
+                        .encodeToString(cert.getEncoded())
+                + "\n-----END CERTIFICATE-----\n";
     }
 
     private Block blockWithRichEnvelope(long blockNumber, String txId, String mspId, String function, String... args) {

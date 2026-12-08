@@ -1185,6 +1185,33 @@ class TradeServiceTest {
     }
 
     @Test
+    @DisplayName("A4 回归：P2P 命中风控后交易必须离开 PENDING，同一笔不得被二次确认重复建单")
+    void testConfirmTradeHitRiskLeavesProcessingSoSecondConfirmIsRejected() {
+        when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));
+        when(enterpriseRepository.findByUserId(1L)).thenReturn(Optional.of(sellerEnterprise));
+        when(enterpriseRepository.findByUserId(2L)).thenReturn(Optional.of(buyerEnterprise));
+        when(transactionRepository.save(any(Transaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        when(tradeRiskAssessor.assess(any(), any(), any(), any(), anyBoolean(), anyBoolean()))
+                .thenReturn(new TradeRiskAssessor.Decision(
+                        true, java.util.List.of(TradeRiskAssessor.REASON_LARGE_AMOUNT)));
+
+        TradeResponse first = tradeService.confirmTrade(1L, 1L);
+
+        // 缺陷复现点：命中风控后只写 auditStatus，status 仍是 PENDING(0)。
+        // 于是 confirmTrade 开头「仅 PENDING 可确认」的闸门对同一笔交易完全不生效，
+        // 第二次点击确认会再走一遍风控分支、再建一张待审工单——
+        // 两张工单各自被「通过」就是两次结算，钱凭空多出来。
+        assertEquals(TradeStatusEnum.PROCESSING.getCode(), first.getStatus(),
+                "命中风控后交易必须进入处理中（待审核），否则状态机挡不住重复确认");
+
+        // 第二次确认必须被状态机拒绝（PENDING 之外的任何状态都不允许再确认）
+        assertThrows(TradeException.class, () -> tradeService.confirmTrade(1L, 1L),
+                "同一笔交易在待审核期间不得被再次确认");
+        verify(tradeAuditService, times(1)).createPendingAudit(eq(1L), any());
+    }
+
+    @Test
     @DisplayName("W3：风控取数失败时降级放行，不阻断成交（与拍卖侧同口径）")
     void testConfirmTradeRiskDataUnavailableDegradesToPass() {
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(testTransaction));

@@ -55,7 +55,7 @@ public class SearchController {
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
             @Parameter(description = "搜索关键字", example = "年度报告") @RequestParam(required = false) String keyword,
             @Parameter(description = "企业ID", example = "1") @RequestParam(required = false) Long enterpriseId,
-            @Parameter(description = "报告状态：0-草稿, 1-待审核, 2-已通过, 3-已驳回", example = "2") @RequestParam(required = false) Integer status,
+            @Parameter(description = "报告状态：0-草稿, 1-已提交, 2-审核中, 3-审核通过, 4-审核拒绝, 5-已上链", example = "3") @RequestParam(required = false) Integer status,
             @Parameter(description = "页码（从1开始）", example = "1") @RequestParam(defaultValue = "1") Integer page,
             @Parameter(description = "每页大小", example = "20") @RequestParam(defaultValue = "20") Integer size) {
         return ApiResponse.success(searchService.searchCarbonReports(currentUser, keyword, enterpriseId, status, page, size));
@@ -79,11 +79,11 @@ public class SearchController {
     @SecurityRequirement(name = "Bearer Authentication")
     public ApiResponse<Page<SearchResponse.TradeSummary>> searchTrades(
             @Parameter(hidden = true) @AuthenticationPrincipal JwtUserDetails currentUser,
-            @Parameter(description = "关键词：匹配交易编号、企业名称、统一社会信用代码", example = "碳能")
+            @Parameter(description = "关键词：企业/审核员仅匹配交易编号；管理员与有效监管支持交易编号、企业名称、统一社会信用代码及交易哈希", example = "碳能")
             @RequestParam(required = false) String keyword,
-            @Parameter(description = "卖方企业ID", example = "1") @RequestParam(required = false) Long sellerId,
-            @Parameter(description = "买方企业ID", example = "2") @RequestParam(required = false) Long buyerId,
-            @Parameter(description = "交易类型：1-P2P, 2-拍卖, 3-挂牌", example = "1") @RequestParam(required = false) Integer tradeType,
+            @Parameter(description = "卖方用户ID", example = "1") @RequestParam(required = false) Long sellerId,
+            @Parameter(description = "买方用户ID", example = "2") @RequestParam(required = false) Long buyerId,
+            @Parameter(description = "交易类型：1-拍卖, 2-P2P, 3-配额分配", example = "1") @RequestParam(required = false) Integer tradeType,
             // 状态口径对齐 TradeStatusEnum（0-待处理 1-处理中 2-已完成 3-已取消 4-失败）。
             // 此前注释写作「0-待付款 1-已完成 2-已取消」，与枚举完全不符，会误导接口调用方。
             @Parameter(description = "交易状态：0-待处理, 1-处理中, 2-已完成, 3-已取消, 4-失败", example = "2") @RequestParam(required = false) Integer status,

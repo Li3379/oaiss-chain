@@ -32,6 +32,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.access.prepost.PreAuthorize;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import com.oaiss.chain.annotation.AuditLog;
@@ -53,6 +54,9 @@ import com.oaiss.chain.annotation.AuditLog;
 @RequiredArgsConstructor
 @Tag(name = "16. 管理后台", description = "管理员后台管理接口，包括用户管理、系统监控、数据统计等")
 @PreAuthorize("hasRole('ADMIN')")
+@SuppressFBWarnings(
+        value = "EI_EXPOSE_REP2",
+        justification = "构造器注入的是 Spring 单例服务与仓储 Bean，Lombok 持有引用是框架约定。")
 public class AdminController {
 
     private final UserRepository userRepository;
@@ -618,11 +622,26 @@ public class AdminController {
      */
     @AuditLog(module = "系统管理", action = "链上对账", description = "系统管理 链上对账")
     @GetMapping("/blockchain/reconciliation")
-    @Operation(summary = "链上对账", description = "比对本地已上链报告与链上快照，输出差异分类与明细")
+    @Operation(summary = "链上对账", description = "比对本地已上链报告或交易与链上快照，输出差异分类与明细")
     public ApiResponse<ChainReconciliationService.ReconciliationResult> reconcileChain(
             @Parameter(description = "页码（从1开始）", example = "1") @RequestParam(defaultValue = "1") Integer page,
-            @Parameter(description = "每页数量", example = "10") @RequestParam(defaultValue = "10") Integer size) {
-        return ApiResponse.success(chainReconciliationService.reconcile(page, size));
+            @Parameter(description = "每页数量", example = "10") @RequestParam(defaultValue = "10") Integer size,
+            @Parameter(description = "对账实体类型（REPORT / TRADE）", example = "REPORT")
+            @RequestParam(required = false, defaultValue = "REPORT") String entityType,
+            @Parameter(description = "对账分类状态筛选", example = "CONTENT_MISMATCH")
+            @RequestParam(required = false) String status,
+            @Parameter(description = "关键词筛选（业务编号 / 交易哈希）")
+            @RequestParam(required = false) String keyword) {
+        String normType = trimToNull(entityType);
+        String normStatus = trimToNull(status);
+        String normKeyword = trimToNull(keyword);
+        if ((normType == null || "REPORT".equalsIgnoreCase(normType))
+                && normStatus == null
+                && normKeyword == null) {
+            return ApiResponse.success(chainReconciliationService.reconcile(page, size));
+        }
+        return ApiResponse.success(
+                chainReconciliationService.reconcile(page, size, normType, normStatus, normKeyword));
     }
 
     /**
@@ -655,11 +674,25 @@ public class AdminController {
      */
     @AuditLog(module = "系统管理", action = "查询死信队列", description = "系统管理 查询死信队列")
     @GetMapping("/outbox/dead-letters")
-    @Operation(summary = "查询死信队列", description = "分页查询状态为 DEAD 的发件箱消息")
+    @Operation(summary = "查询死信队列", description = "分页查询发件箱消息，默认查 DEAD，传 status=ALL 查全部未删除消息")
     public ApiResponse<Page<com.oaiss.chain.entity.OutboxMessage>> listDeadLetters(
             @Parameter(description = "页码（从1开始）", example = "1") @RequestParam(defaultValue = "1") Integer page,
-            @Parameter(description = "每页数量", example = "10") @RequestParam(defaultValue = "10") Integer size) {
-        return ApiResponse.success(chainReconciliationService.listDeadLetters(page, size));
+            @Parameter(description = "每页数量", example = "10") @RequestParam(defaultValue = "10") Integer size,
+            @Parameter(description = "聚合类型筛选（REPORT / TRADE）") @RequestParam(required = false) String aggregateType,
+            @Parameter(description = "状态筛选（DEAD / FAILED / PENDING / SENT / ALL）") @RequestParam(required = false) String status) {
+        String normType = trimToNull(aggregateType);
+        if (status == null && normType == null) {
+            return ApiResponse.success(chainReconciliationService.listDeadLetters(page, size));
+        }
+        String effectiveStatus;
+        if (status == null) {
+            effectiveStatus = "DEAD";
+        } else {
+            String trimmed = trimToNull(status);
+            effectiveStatus = trimmed == null || "ALL".equalsIgnoreCase(trimmed) ? "ALL" : trimmed;
+        }
+        return ApiResponse.success(
+                chainReconciliationService.listDeadLetters(page, size, normType, effectiveStatus));
     }
 
     /**
@@ -745,6 +778,14 @@ public class AdminController {
             @Parameter(description = "基准值主键", required = true, example = "1") @PathVariable Long id) {
         industryBenchmarkService.delete(id);
         return ApiResponse.success(null);
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     // ==================== 配额冲正重试：已于 Phase 18 删除 ====================

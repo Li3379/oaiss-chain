@@ -108,4 +108,17 @@ public class RegulatoryFinding extends BaseEntity {
      */
     @Column(name = "resolve_note", length = 500)
     private String resolveNote;
+
+    /**
+     * 企业名称（非持久化，仅列表展示用）。
+     *
+     * <p>线索表只存 {@code enterpriseId}：企业名称是展示属性，改名后不应留下
+     * 历史快照式的旧名字，也不应为此增加一次表连接。由服务层在查询时回填，
+     * 范式同 {@link CarbonReport#getEnterpriseName()} 与
+     * {@code ThirdPartyService#queryCarbonReports}。</p>
+     *
+     * <p>没有名称时前端仍可退回显示企业ID，因此这里保持可空。</p>
+     */
+    @Transient
+    private String enterpriseName;
 }

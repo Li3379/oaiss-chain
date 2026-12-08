@@ -76,7 +76,7 @@ public class ThirdPartyController {
     public ApiResponse<Page<CarbonReport>> queryCarbonReports(
             @AuthenticationPrincipal JwtUserDetails currentUser,
             @Parameter(description = "企业ID", example = "1") @RequestParam(required = false) Long enterpriseId,
-            @Parameter(description = "报告状态：0-草稿, 1-待审核, 2-已通过, 3-已驳回", example = "1") @RequestParam(required = false) Integer status,
+            @Parameter(description = "报告状态：0-草稿, 1-已提交, 2-审核中, 3-审核通过, 4-审核拒绝, 5-已上链", example = "1") @RequestParam(required = false) Integer status,
             @Parameter(description = "搜索关键字", example = "年度") @RequestParam(required = false) String keyword,
             @Parameter(description = "页码（从1开始）", example = "1") @RequestParam(defaultValue = "1") Integer page,
             @Parameter(description = "每页大小", example = "10") @RequestParam(defaultValue = "10") Integer size) {

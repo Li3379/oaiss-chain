@@ -7,6 +7,7 @@ import com.oaiss.chain.dto.EnterpriseInferenceResponse;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.RegulatoryFindingService;
 import com.oaiss.chain.service.ml.EnterpriseInferenceService;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -47,6 +48,9 @@ import java.time.LocalDate;
 @RequestMapping("/predict/enterprise")
 @RequiredArgsConstructor
 @Tag(name = "20. AI企业推断", description = "企业碳排放趋势推断、合规风险评估、异常检测")
+@SuppressFBWarnings(
+        value = "EI_EXPOSE_REP2",
+        justification = "构造器注入的是 Spring 单例服务 Bean，Lombok 持有引用是框架约定。")
 public class EnterpriseInferenceController {
 
     private final EnterpriseInferenceService enterpriseInferenceService;
@@ -81,7 +85,13 @@ public class EnterpriseInferenceController {
             security = @io.swagger.v3.oas.annotations.security.SecurityRequirement(name = "Bearer Authentication")
     )
     @PreAuthorize("hasAnyRole('THIRD_PARTY', 'ADMIN')")
-    @RateLimit(key = "enterprise-inference", limit = 10, period = 60)
+    // 限流必须按用户，不能落到默认的全局限流：默认 LimitType.DEFAULT 拼出的 key 是
+    // rate_limit:enterprise-inference:global，不含 userId/IP，一处用满即全平台 1010
+    // （实测：预置该 key 为 10 后，ADMIN 的本会话第一次请求也直接被拒）。
+    // 配额与同族 AI 端点（CopilotController 的 policy-qa / report-analysis /
+    // procurement-advice，均 20 次/60 秒、limitType = USER）保持一致。
+    @RateLimit(key = "enterprise-inference", limit = 20, period = 60,
+            limitType = RateLimit.LimitType.USER)
     public ApiResponse<EnterpriseInferenceResponse> inferEnterprise(
             @Parameter(description = "Enterprise 表主键（不是用户主键）", required = true, example = "1")
             @PathVariable Long enterpriseId,

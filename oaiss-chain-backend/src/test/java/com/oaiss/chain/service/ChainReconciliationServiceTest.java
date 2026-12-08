@@ -2,29 +2,43 @@ package com.oaiss.chain.service;
 
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.OutboxMessage;
+import com.oaiss.chain.entity.ReportChainRecord;
+import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.OutboxMessageRepository;
+import com.oaiss.chain.repository.ReportChainRecordRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 
+import java.math.BigDecimal;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -49,6 +63,9 @@ class ChainReconciliationServiceTest {
     @Mock
     private com.oaiss.chain.repository.TransactionRepository transactionRepository;
 
+    @Mock
+    private ReportChainRecordRepository reportChainRecordRepository;
+
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper =
             new com.fasterxml.jackson.databind.ObjectMapper();
 
@@ -58,7 +75,7 @@ class ChainReconciliationServiceTest {
     void wireService() {
         chainReconciliationService = new ChainReconciliationService(
                 carbonReportRepository, blockchainService, outboxMessageRepository,
-                transactionRepository, objectMapper, null);
+                transactionRepository, objectMapper, null, reportChainRecordRepository);
     }
 
     private com.oaiss.chain.entity.Transaction pendingTrade;
@@ -709,5 +726,361 @@ class ChainReconciliationServiceTest {
         assertEquals(Long.valueOf(1L), captor.getValue().reportId());
         assertEquals("CR-001", captor.getValue().reportNo(),
                 "reportNo 必须随请求传下去；漏掉它适配器无法归属链上版本，对账会假报缺失");
+    }
+
+    // ==================== G-05 守卫测试：Mock 模式、TRADE 7步判据、filteredTotal、死信 ALL ====================
+
+    private Transaction sampleTrade(Long id, String tradeNo, String txHash) {
+        Transaction t = Transaction.builder()
+                .tradeNo(tradeNo)
+                .tradeType(2)
+                .sellerId(10L)
+                .buyerId(20L)
+                .quantity(new BigDecimal("10.0000"))
+                .unitPrice(new BigDecimal("50.00"))
+                .totalAmount(new BigDecimal("500.00"))
+                .blockchainTxHash(txHash)
+                .status(2)
+                .build();
+        t.setId(id);
+        return t;
+    }
+
+    private Map<String, Object> chainTradeTx(String txHash, String function, int validationCode, List<String> args) {
+        Map<String, Object> tx = new LinkedHashMap<>();
+        tx.put("txHash", txHash);
+        tx.put("txId", txHash);
+        tx.put("function", function);
+        tx.put("validationCode", validationCode);
+        tx.put("status", validationCode == 0 ? "VALID" : "INVALID");
+        tx.put("args", args);
+        return tx;
+    }
+
+    @Test
+    @DisplayName("G-05: isMockMode()==true 时 REPORT 与 TRADE 均判 UNVERIFIABLE 且不调真实查询")
+    void reconcile_mockModeMarksBothReportAndTradeAsUnverifiable() {
+        when(blockchainService.isMockMode()).thenReturn(true);
+        stubAll(List.of(onChainReport));
+
+        var reportRes = chainReconciliationService.reconcile(1, 10, "REPORT", null, null);
+        assertEquals("REPORT", reportRes.getEntityType());
+        assertEquals(1, reportRes.getUnverifiable());
+        assertEquals(0, reportRes.getMissingOnChain());
+        assertNull(reportRes.getDetails().get(0).get("txHashVerified"));
+        assertTrue(String.valueOf(reportRes.getDetails().get(0).get("reason")).contains("Mock 模式"));
+        verify(blockchainService, never()).queryReportSnapshot(any());
+
+        Transaction trade = sampleTrade(11L, "TX-11", "tx-trade-11");
+        when(transactionRepository.findByBlockchainTxHashIsNotNullAndDeletedFalse(any(Sort.class)))
+                .thenReturn(List.of(trade));
+
+        var tradeRes = chainReconciliationService.reconcile(1, 10, "TRADE", null, null);
+        assertEquals("TRADE", tradeRes.getEntityType());
+        assertEquals(1, tradeRes.getUnverifiable());
+        assertEquals(0, tradeRes.getMissingOnChain());
+        assertNull(tradeRes.getDetails().get(0).get("txHashVerified"));
+        verify(blockchainService, never()).queryTransactionByHash(any());
+    }
+
+    @Test
+    @DisplayName("G-05: REPORT 若 chainMark 非 HISTORICAL_MOCK（如 CERTIFY_REJECTED）仍正常走链上核验")
+    void reconcile_nonHistoricalMockMarkStillQueriesChain() {
+        alignAllFields();
+        onChainReport.setChainMark("CERTIFY_REJECTED");
+        stubAll(List.of(onChainReport));
+        when(blockchainService.queryReportSnapshot(ref(1L, "CR-001"))).thenReturn(v2Snapshot("tx-001"));
+
+        var result = chainReconciliationService.reconcile(1, 10);
+
+        assertEquals(0, result.getHistoricalMock());
+        assertEquals(1, result.getMatched());
+        verify(blockchainService).queryReportSnapshot(ref(1L, "CR-001"));
+    }
+
+    @Test
+    @DisplayName("G-05: judgeTrade 非 CreateTradeRecord（如错绑报告哈希）→ CONTENT_MISMATCH (mismatchFields=[function])")
+    void reconcileTrade_wrongFunctionReturnsContentMismatch() {
+        Transaction trade = sampleTrade(12L, "TX-12", "tx-report-hijack");
+        when(transactionRepository.findByBlockchainTxHashIsNotNullAndDeletedFalse(any(Sort.class)))
+                .thenReturn(List.of(trade));
+        when(blockchainService.queryTransactionByHash("tx-report-hijack"))
+                .thenReturn(chainTradeTx("tx-report-hijack", "CreateCarbonReportV2", 0, List.of("CreateCarbonReportV2", "CR-1")));
+
+        var res = chainReconciliationService.reconcile(1, 10, "TRADE", null, null);
+
+        assertEquals("TRADE", res.getEntityType());
+        assertEquals(1, res.getContentMismatch());
+        Map<String, Object> row = res.getDetails().get(0);
+        assertEquals("CONTENT_MISMATCH", row.get("status"));
+        assertEquals(Boolean.TRUE, row.get("txHashVerified"));
+        assertEquals(List.of("function"), row.get("mismatchFields"));
+        assertTrue(String.valueOf(row.get("reason")).contains("CreateCarbonReportV2"));
+    }
+
+    @Test
+    @DisplayName("G-05: judgeTrade 小数尾零按 compareTo 判 MATCHED，且包含全部 TRADE 行明细字段")
+    void reconcileTrade_matchedWithTrailingZerosAndFullDetailFields() {
+        Transaction trade = sampleTrade(13L, "TX-13", "tx-trade-13");
+        when(transactionRepository.findByBlockchainTxHashIsNotNullAndDeletedFalse(any(Sort.class)))
+                .thenReturn(List.of(trade));
+        String chainJson = "{\"tradeNo\":\"TX-13\",\"sellerId\":10,\"buyerId\":20,\"quantity\":10,\"unitPrice\":50.0,\"totalAmount\":500}";
+        when(blockchainService.queryTransactionByHash("tx-trade-13"))
+                .thenReturn(chainTradeTx("tx-trade-13", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-13", chainJson)));
+
+        var res = chainReconciliationService.reconcile(1, 10, "TRADE", null, null);
+
+        assertEquals(1, res.getMatched());
+        Map<String, Object> row = res.getDetails().get(0);
+        assertEquals(13L, row.get("reportId"));
+        assertEquals("TX-13", row.get("reportNo"));
+        assertEquals("TRADE", row.get("entityType"));
+        assertEquals("tx-trade-13", row.get("dbTxHash"));
+        assertEquals("tx-trade-13", row.get("chainTxHash"));
+        assertEquals("500.00", row.get("dbTotalEmission"));
+        assertEquals("500", row.get("chainTotalEmission"));
+        assertEquals("MATCHED", row.get("status"));
+        assertEquals(Boolean.TRUE, row.get("txHashVerified"));
+        assertTrue(row.containsKey("mismatchFields"));
+        assertTrue(row.containsKey("reason"));
+    }
+
+    @Test
+    @DisplayName("G-05: judgeTrade totalAmount == null 不 NPE（链侧非空报差异，链侧为空报 INSUFFICIENT_DATA）")
+    void reconcileTrade_nullTotalAmountDoesNotNpe() {
+        Transaction tradeNullTotal1 = sampleTrade(14L, "TX-14", "tx-trade-14");
+        tradeNullTotal1.setTotalAmount(null);
+        Transaction tradeNullTotal2 = sampleTrade(15L, "TX-15", "tx-trade-15");
+        tradeNullTotal2.setTotalAmount(null);
+        when(transactionRepository.findByBlockchainTxHashIsNotNullAndDeletedFalse(any(Sort.class)))
+                .thenReturn(List.of(tradeNullTotal1, tradeNullTotal2));
+
+        String chainJsonWithTotal = "{\"tradeNo\":\"TX-14\",\"sellerId\":10,\"buyerId\":20,\"quantity\":10,\"unitPrice\":50,\"totalAmount\":500}";
+        String chainJsonWithoutTotal = "{\"tradeNo\":\"TX-15\",\"sellerId\":10,\"buyerId\":20,\"quantity\":10,\"unitPrice\":50}";
+        when(blockchainService.queryTransactionByHash("tx-trade-14"))
+                .thenReturn(chainTradeTx("tx-trade-14", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-14", chainJsonWithTotal)));
+        when(blockchainService.queryTransactionByHash("tx-trade-15"))
+                .thenReturn(chainTradeTx("tx-trade-15", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-15", chainJsonWithoutTotal)));
+
+        var res = chainReconciliationService.reconcile(1, 10, "TRADE", null, null);
+
+        assertEquals(2, res.getCheckedGlobal());
+        assertEquals(1, res.getContentMismatch());
+        assertEquals(1, res.getInsufficientData());
+        assertNull(res.getDetails().get(0).get("dbTotalEmission"));
+        assertEquals("500", res.getDetails().get(0).get("chainTotalEmission"));
+        assertNull(res.getDetails().get(1).get("dbTotalEmission"));
+        assertNull(res.getDetails().get(1).get("chainTotalEmission"));
+    }
+
+    @Test
+    @DisplayName("G-05: judgeTrade args不足/不可解析JSON/validationCode!=0/txHash不符 各分支精确判定")
+    void reconcileTrade_edgeCasesArgsInvalidValidationAndHashMismatch() {
+        Transaction tShortArgs = sampleTrade(16L, "TX-16", "tx-16");
+        Transaction tBadJson = sampleTrade(17L, "TX-17", "tx-17");
+        Transaction tInvalidCode = sampleTrade(18L, "TX-18", "tx-18");
+        Transaction tHashMismatch = sampleTrade(19L, "TX-19", "tx-19");
+
+        when(transactionRepository.findByBlockchainTxHashIsNotNullAndDeletedFalse(any(Sort.class)))
+                .thenReturn(List.of(tShortArgs, tBadJson, tInvalidCode, tHashMismatch));
+        when(blockchainService.queryTransactionByHash("tx-16"))
+                .thenReturn(chainTradeTx("tx-16", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-16")));
+        when(blockchainService.queryTransactionByHash("tx-17"))
+                .thenReturn(chainTradeTx("tx-17", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-17", "{not-json")));
+        when(blockchainService.queryTransactionByHash("tx-18"))
+                .thenReturn(chainTradeTx("tx-18", "CreateTradeRecord", 11, List.of("CreateTradeRecord", "TX-18", "{}")));
+        String aligned19 = "{\"tradeNo\":\"TX-19\",\"sellerId\":10,\"buyerId\":20,\"quantity\":10,\"unitPrice\":50,\"totalAmount\":500}";
+        when(blockchainService.queryTransactionByHash("tx-19"))
+                .thenReturn(chainTradeTx("tx-other-19", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-19", aligned19)));
+
+        var res = chainReconciliationService.reconcile(1, 10, "TRADE", null, null);
+
+        assertEquals(4, res.getCheckedGlobal());
+        assertEquals(2, res.getInsufficientData());
+        assertEquals(1, res.getMissingOnChain());
+        assertEquals(1, res.getContentMismatch());
+        assertEquals(Boolean.FALSE, res.getDetails().get(3).get("txHashVerified"));
+        assertEquals(List.of("txHash"), res.getDetails().get(3).get("mismatchFields"));
+    }
+
+    @Test
+    @DisplayName("G-05: 按 statusFilter 与 keyword 过滤并剔除单维正交干扰项，返回准确 filteredTotal 与分页切片")
+    void reconcile_filtersByStatusAndKeywordAndSlicesWithFilteredTotal() {
+        Transaction t1 = sampleTrade(21L, "TX-MATCH-A", "tx-21");
+        Transaction t2 = sampleTrade(22L, "TX-MATCH-B", "tx-22");
+        Transaction t3 = sampleTrade(23L, "TX-MISS-C", "tx-23");
+        // 正交干扰项：仅命中 status（不命中 keyword）与仅命中 keyword（不命中 status），防止 `||` 或单条件漏过滤
+        Transaction tStatusOnly = sampleTrade(24L, "TX-OTHER-D", "tx-24");
+        Transaction tKeywordOnly = sampleTrade(25L, "TX-MATCH-MISS-E", "tx-25");
+        when(transactionRepository.findByBlockchainTxHashIsNotNullAndDeletedFalse(any(Sort.class)))
+                .thenReturn(List.of(t1, t2, t3, tStatusOnly, tKeywordOnly));
+
+        String json1 = "{\"tradeNo\":\"TX-MATCH-A\",\"sellerId\":10,\"buyerId\":20,\"quantity\":10,\"unitPrice\":50,\"totalAmount\":500}";
+        String json2 = "{\"tradeNo\":\"TX-MATCH-B\",\"sellerId\":10,\"buyerId\":20,\"quantity\":10,\"unitPrice\":50,\"totalAmount\":500}";
+        String json4 = "{\"tradeNo\":\"TX-OTHER-D\",\"sellerId\":10,\"buyerId\":20,\"quantity\":10,\"unitPrice\":50,\"totalAmount\":500}";
+        when(blockchainService.queryTransactionByHash("tx-21"))
+                .thenReturn(chainTradeTx("tx-21", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-MATCH-A", json1)));
+        when(blockchainService.queryTransactionByHash("tx-22"))
+                .thenReturn(chainTradeTx("tx-22", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-MATCH-B", json2)));
+        when(blockchainService.queryTransactionByHash("tx-23")).thenReturn(null);
+        when(blockchainService.queryTransactionByHash("tx-24"))
+                .thenReturn(chainTradeTx("tx-24", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-OTHER-D", json4)));
+        when(blockchainService.queryTransactionByHash("tx-25")).thenReturn(null);
+
+        var res = chainReconciliationService.reconcile(2, 1, "TRADE", "MATCHED", "tx-match");
+
+        assertEquals(5, res.getCheckedGlobal(), "全局总数应包含全部分支（含正交干扰项）");
+        assertEquals(5L, res.getTotal());
+        assertEquals(3, res.getMatched());
+        assertEquals(2, res.getMissingOnChain());
+        assertEquals(2L, res.getFilteredTotal(), "正交干扰项必须被剔除，过滤后总条数应严格为 2");
+        assertEquals(1, res.getCheckedPage());
+        assertEquals(1, res.getDetails().size());
+        assertEquals("TX-MATCH-B", res.getDetails().get(0).get("reportNo"));
+    }
+
+    @Test
+    @DisplayName("G-05: REPORT 分支按 statusFilter 与哈希 keyword（忽略大小写）正交过滤并准确分页")
+    void reconcile_reportFiltersByStatusAndHashKeyword() {
+        alignAllFields();
+        CarbonReport rHit = CarbonReport.builder()
+                .enterpriseId(10L).reportNo("CR-HIT").accountingPeriod("2026-Q1")
+                .totalEmission(new BigDecimal("100.00")).status(5).blockchainTxHash("0xmiss-hash-1").build();
+        rHit.setId(31L);
+        CarbonReport rStatusOnly = CarbonReport.builder()
+                .enterpriseId(10L).reportNo("CR-STAT-ONLY").accountingPeriod("2026-Q1")
+                .totalEmission(new BigDecimal("100.00")).status(5).blockchainTxHash("0xother-hash-2").build();
+        rStatusOnly.setId(32L);
+        CarbonReport rKeywordOnly = onChainReport;
+        rKeywordOnly.setBlockchainTxHash("0xMISS-HASH-OK");
+
+        stubAll(List.of(rHit, rStatusOnly, rKeywordOnly));
+        when(blockchainService.queryReportSnapshot(ref(31L, "CR-HIT"))).thenReturn(null);
+        when(blockchainService.queryReportSnapshot(ref(32L, "CR-STAT-ONLY"))).thenReturn(null);
+        when(blockchainService.queryReportSnapshot(ref(1L, "CR-001"))).thenReturn(v2Snapshot("0xMISS-HASH-OK"));
+
+        var res = chainReconciliationService.reconcile(1, 10, "REPORT", "MISSING_ON_CHAIN", "0XMISS-HASH");
+
+        assertEquals("REPORT", res.getEntityType());
+        assertEquals(3, res.getCheckedGlobal());
+        assertEquals(2, res.getMissingOnChain());
+        assertEquals(1, res.getMatched());
+        assertEquals(1L, res.getFilteredTotal());
+        assertEquals("CR-HIT", res.getDetails().get(0).get("reportNo"));
+    }
+
+    @Test
+    @DisplayName("G-05: judgeTrade 数值/主体不符、可比字段<3 与链查询异常各分支精确判定")
+    void reconcileTrade_numericMismatchComparableUnder3AndQueryException() {
+        Transaction tMismatch = sampleTrade(26L, "TX-26", "tx-26");
+        Transaction tUnder3 = sampleTrade(27L, "TX-27", "tx-27");
+        Transaction tErr = sampleTrade(28L, "TX-28", "tx-28");
+        when(transactionRepository.findByBlockchainTxHashIsNotNullAndDeletedFalse(any(Sort.class)))
+                .thenReturn(List.of(tMismatch, tUnder3, tErr));
+
+        String jsonMismatch = "{\"tradeNo\":\"TX-26\",\"sellerId\":999,\"buyerId\":888,\"quantity\":12,\"unitPrice\":60,\"totalAmount\":500}";
+        // totalAmount 非空但仅有 2 个可比对字段（< MIN_TRADE_COMPARABLE_FIELDS=3）
+        String jsonUnder3 = "{\"tradeNo\":\"TX-27\",\"totalAmount\":500}";
+        when(blockchainService.queryTransactionByHash("tx-26"))
+                .thenReturn(chainTradeTx("tx-26", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-26", jsonMismatch)));
+        when(blockchainService.queryTransactionByHash("tx-27"))
+                .thenReturn(chainTradeTx("tx-27", "CreateTradeRecord", 0, List.of("CreateTradeRecord", "TX-27", jsonUnder3)));
+        when(blockchainService.queryTransactionByHash("tx-28"))
+                .thenThrow(com.oaiss.chain.exception.BlockchainException.connectionFailed("peer down"));
+
+        var res = chainReconciliationService.reconcile(1, 10, "TRADE", null, null);
+
+        assertEquals(3, res.getCheckedGlobal());
+        assertEquals(1, res.getContentMismatch());
+        assertEquals(1, res.getInsufficientData());
+        assertEquals(1, res.getUnverifiable());
+        assertEquals(List.of("sellerId", "buyerId", "quantity", "unitPrice"), res.getDetails().get(0).get("mismatchFields"));
+        assertEquals("INSUFFICIENT_DATA", res.getDetails().get(1).get("status"));
+        assertNull(res.getDetails().get(2).get("txHashVerified"));
+        assertEquals("UNVERIFIABLE", res.getDetails().get(2).get("status"));
+    }
+
+    @Test
+    @DisplayName("G-05: TRADE 分支对账不污染 REPORT 的 MetricsService 指标")
+    void reconcile_tradeDoesNotPolluteReportMetrics() {
+        MetricsService metricsMock = mock(MetricsService.class);
+        ChainReconciliationService svcWithMetrics = new ChainReconciliationService(
+                carbonReportRepository, blockchainService, outboxMessageRepository,
+                transactionRepository, objectMapper, metricsMock, reportChainRecordRepository);
+        when(transactionRepository.findByBlockchainTxHashIsNotNullAndDeletedFalse(any(Sort.class)))
+                .thenReturn(List.of());
+
+        svcWithMetrics.reconcile(1, 10, "TRADE", null, null);
+        verify(metricsMock, never()).recordReconciliation(anyInt(), anyInt());
+
+        when(carbonReportRepository.findByBlockchainTxHashIsNotNullAndDeletedFalse(any(Sort.class)))
+                .thenReturn(List.of());
+        svcWithMetrics.reconcile(1, 10, "REPORT", null, null);
+        verify(metricsMock, times(1)).recordReconciliation(0, 0);
+    }
+
+    @Test
+    @DisplayName("G-05: markHistoricalMockData 同步 upsert ReportChainRecord 标为 HISTORICAL_MOCK")
+    void markHistoricalMockData_syncsReportChainRecord() {
+        onChainReport.setBlockchainTxHash("tx_mock_r1");
+        when(carbonReportRepository.findByBlockchainTxHashLikeAndDeletedFalse(any()))
+                .thenReturn(List.of(onChainReport));
+        when(transactionRepository.findByBlockchainTxHashLikeAndDeletedFalse(any()))
+                .thenReturn(List.of(pendingTrade));
+
+        int marked = chainReconciliationService.markHistoricalMockData(88L);
+
+        assertEquals(2, marked);
+        ArgumentCaptor<ReportChainRecord> captor = ArgumentCaptor.forClass(ReportChainRecord.class);
+        verify(reportChainRecordRepository, times(2)).save(captor.capture());
+        List<ReportChainRecord> saved = captor.getAllValues();
+        assertEquals(ReportChainRecord.ENTITY_TYPE_REPORT, saved.get(0).getEntityType());
+        assertEquals("HISTORICAL_MOCK", saved.get(0).getChainMark());
+        assertEquals(88L, saved.get(0).getMarkedBy());
+        assertEquals(ReportChainRecord.ENTITY_TYPE_TRADE, saved.get(1).getEntityType());
+        assertEquals("HISTORICAL_MOCK", saved.get(1).getChainMark());
+    }
+
+    @Test
+    @DisplayName("G-05: listDeadLetters 支持 status=ALL 与 aggregateType 筛选，并限制 MAX_PAGE_SIZE=200")
+    void listDeadLetters_supportsStatusAllAggregateTypeAndMaxPageSize() {
+        when(outboxMessageRepository.findByDeletedFalseOrderByCreatedAtDesc(any(Pageable.class)))
+                .thenReturn(Page.empty());
+        when(outboxMessageRepository.findByAggregateTypeAndDeletedFalseOrderByCreatedAtDesc(eq("TRADE"), any(Pageable.class)))
+                .thenReturn(Page.empty());
+        when(outboxMessageRepository.findByAggregateTypeAndStatusAndDeletedFalseOrderByCreatedAtDesc(eq("TRADE"), eq("FAILED"), any(Pageable.class)))
+                .thenReturn(Page.empty());
+
+        chainReconciliationService.listDeadLetters(1, 500, null, "ALL");
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(outboxMessageRepository).findByDeletedFalseOrderByCreatedAtDesc(pageableCaptor.capture());
+        assertEquals(200, pageableCaptor.getValue().getPageSize());
+
+        chainReconciliationService.listDeadLetters(1, 10, "trade", "ALL");
+        verify(outboxMessageRepository).findByAggregateTypeAndDeletedFalseOrderByCreatedAtDesc(eq("TRADE"), any(Pageable.class));
+
+        chainReconciliationService.listDeadLetters(1, 10, "TRADE", "failed");
+        verify(outboxMessageRepository).findByAggregateTypeAndStatusAndDeletedFalseOrderByCreatedAtDesc(eq("TRADE"), eq("FAILED"), any(Pageable.class));
+    }
+
+    @Test
+    @DisplayName("G-05: replayDeadLetter 拒绝已逻辑删除的消息")
+    void replayDeadLetter_rejectsDeletedMessage() {
+        OutboxMessage deletedDead = OutboxMessage.builder()
+                .messageId("m-del")
+                .aggregateType("REPORT")
+                .aggregateId(99L)
+                .topic("CreateCarbonReportV2")
+                .payload("{}")
+                .status("DEAD")
+                .retryCount(5)
+                .build();
+        deletedDead.setId(99L);
+        deletedDead.setDeleted(true);
+        when(outboxMessageRepository.findById(99L)).thenReturn(Optional.of(deletedDead));
+
+        assertThrows(com.oaiss.chain.exception.BusinessException.class,
+                () -> chainReconciliationService.replayDeadLetter(99L));
+        verify(outboxMessageRepository, never()).save(any());
     }
 }

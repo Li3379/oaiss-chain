@@ -17,6 +17,10 @@ public class SearchResponse {
 
     /**
      * 碳报告摘要
+     *
+     * <p>{@code enterpriseName} 与 {@code enterpriseId} 成对返回：检索条件只能按企业 ID 精确等值，
+     * 而管理员端报告列表从不显示 ID，界面上无从得知该填什么。名称由服务层按页批量解析
+     * （一次 {@code findAllById}），不是逐条查询。</p>
      */
     @Data
     @Builder
@@ -26,10 +30,20 @@ public class SearchResponse {
         private Long id;
         private String reportNo;
         private Long enterpriseId;
+        /** 企业名称；企业已不存在或已逻辑删除时为 null */
+        private String enterpriseName;
+        /** 统一社会信用代码（仅管理员与启用第三方监管可见，其余角色为 null） */
+        private String creditCode;
         private String title;
         private String accountingPeriod;
         private BigDecimal totalEmission;
         private Integer status;
+        /** 区块链交易哈希（仅管理员与启用第三方监管可见，其余角色为 null） */
+        private String blockchainTxHash;
+        /** 上链时间（仅管理员与启用第三方监管可见，其余角色为 null） */
+        private LocalDateTime onChainAt;
+        /** 链上存证标记（如 HISTORICAL_MOCK；仅管理员与启用第三方监管可见，其余角色为 null） */
+        private String chainMark;
         private LocalDateTime createdAt;
     }
 
@@ -50,13 +64,23 @@ public class SearchResponse {
         private Long sellerId;
         /** 卖方名称：脱敏别名或真实名称（按查询角色决定） */
         private String sellerName;
+        /** 卖方统一社会信用代码（仅管理员与启用第三方监管可见，其余角色为 null） */
+        private String sellerCreditCode;
         private Long buyerId;
         /** 买方名称：脱敏别名、真实名称或「待定」 */
         private String buyerName;
+        /** 买方统一社会信用代码（仅管理员与启用第三方监管可见，其余角色为 null） */
+        private String buyerCreditCode;
         private BigDecimal quantity;
         private BigDecimal unitPrice;
         private BigDecimal totalAmount;
+        /** 关联碳报告 ID（企业视角仅保留本企业报告 ID，对手方报告 ID 裁剪为 null） */
+        private Long reportId;
         private Integer status;
+        /** 区块链交易哈希（仅管理员与启用第三方监管可见，其余角色为 null） */
+        private String blockchainTxHash;
+        /** 链上存证标记（仅管理员与启用第三方监管可见，其余角色为 null） */
+        private String chainMark;
         private LocalDateTime createdAt;
     }
 

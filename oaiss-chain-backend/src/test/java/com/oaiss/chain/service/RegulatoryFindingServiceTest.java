@@ -43,6 +43,7 @@ class RegulatoryFindingServiceTest {
     private CreditEventRepository creditEventRepository;
     private EnterpriseRepository enterpriseRepository;
     private com.oaiss.chain.repository.CarbonReportRepository carbonReportRepository;
+    private com.oaiss.chain.service.ml.EnterpriseInferenceService enterpriseInferenceService;
     private RegulatoryFindingService service;
 
     private Enterprise enterprise;
@@ -54,8 +55,10 @@ class RegulatoryFindingServiceTest {
         creditEventRepository = mock(CreditEventRepository.class);
         enterpriseRepository = mock(EnterpriseRepository.class);
         carbonReportRepository = mock(com.oaiss.chain.repository.CarbonReportRepository.class);
+        enterpriseInferenceService = mock(com.oaiss.chain.service.ml.EnterpriseInferenceService.class);
         service = new RegulatoryFindingService(findingRepository, tradeAuditRepository,
-                creditEventRepository, enterpriseRepository, carbonReportRepository);
+                creditEventRepository, enterpriseRepository, carbonReportRepository,
+                enterpriseInferenceService);
 
         enterprise = new Enterprise();
         enterprise.setId(10L);
@@ -77,6 +80,17 @@ class RegulatoryFindingServiceTest {
                 .thenReturn(0L);
         when(creditEventRepository.findByEnterpriseIdAndTriggeredAtAfterAndDeletedFalse(anyLong(), any(LocalDateTime.class)))
                 .thenReturn(List.of());
+        // 线索列表的三种分页查询默认返回空页：不设默认值时未 stub 的仓库方法
+        // 在 Mockito 下返回 null，用例会以 NPE 失败——那是「测试写漏了」的噪声，
+        // 而不是「口径不对」的信号。设空页后失败会落在断言本身上。
+        org.springframework.data.domain.Page<RegulatoryFinding> emptyPage =
+                new org.springframework.data.domain.PageImpl<>(List.of());
+        lenient().when(findingRepository.findByResolvedFalseAndDeletedFalseOrderByCreatedAtDesc(
+                any(org.springframework.data.domain.Pageable.class))).thenReturn(emptyPage);
+        lenient().when(findingRepository.findByResolvedTrueAndDeletedFalseOrderByCreatedAtDesc(
+                any(org.springframework.data.domain.Pageable.class))).thenReturn(emptyPage);
+        lenient().when(findingRepository.findByDeletedFalseOrderByCreatedAtDesc(
+                any(org.springframework.data.domain.Pageable.class))).thenReturn(emptyPage);
     }
 
     @Test
@@ -643,6 +657,96 @@ class RegulatoryFindingServiceTest {
         assertTrue(f.getEvidence().contains("2"), "依据中应体现拦截次数: " + f.getEvidence());
     }
 
+    // ==================== 线索列表的企业名称回填（T1） ====================
+
+    /**
+     * 回归（T1）：监管工作台线索列表必须带企业名称。
+     *
+     * <p><b>缺陷</b>：{@code RegulatoryFinding} 只有 {@code enterpriseId}，
+     * {@code listUnresolved} 原样返回实体，前端列头只能写死「企业ID」——
+     * 监管看到一串数字，无法判断是哪家企业出了问题。
+     * 同页报告链路（{@code ThirdPartyService#queryCarbonReports} 回填
+     * {@code CarbonReport.enterpriseName}）已是既有范式。</p>
+     *
+     * <p>本条锁定「每一行都带名称」这一可观测结果，而不是某个 setter 被调用。</p>
+     */
+    @Test
+    @DisplayName("T1: 未处置线索列表逐行回填 enterpriseName（监管不再只能看到企业ID）")
+    void listUnresolved_fillsEnterpriseNameForEachRow() {
+        RegulatoryFinding f1 = RegulatoryFinding.builder()
+                .enterpriseId(10L)
+                .ruleCode(RegulatoryFinding.RULE_REPEATED_REJECTION)
+                .severity(RegulatoryFinding.SEVERITY_HIGH)
+                .evidence("近 7 日成交被驳回 5 次（阈值 3 次）")
+                .resolved(false)
+                .build();
+        RegulatoryFinding f2 = RegulatoryFinding.builder()
+                .enterpriseId(20L)
+                .ruleCode(RegulatoryFinding.RULE_QUOTA_SHORTFALL)
+                .severity(RegulatoryFinding.SEVERITY_CRITICAL)
+                .evidence("1 份报告排放超出配额，累计缺口 50.00 吨")
+                .resolved(false)
+                .build();
+
+        Enterprise other = new Enterprise();
+        other.setId(20L);
+        other.setEnterpriseName("测试企业B");
+
+        when(findingRepository.findByResolvedFalseAndDeletedFalseOrderByCreatedAtDesc(
+                any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(f1, f2)));
+        when(enterpriseRepository.findAllById(any()))
+                .thenReturn(List.of(enterprise, other));
+
+        var page = service.listUnresolved(1, 20);
+
+        assertEquals("测试企业A", page.getContent().get(0).getEnterpriseName(),
+                "第一行应显示企业 10 的名称");
+        assertEquals("测试企业B", page.getContent().get(1).getEnterpriseName(),
+                "第二行应显示企业 20 的名称");
+    }
+
+    /**
+     * 回归（T1）：名称回填必须批量取企业，不得逐行查询。
+     *
+     * <p>线索是分页列表（单页可达 200 行），逐行 {@code findById} 是典型 N+1；
+     * 监管页面每翻一页都会放大成数百次查询。因此断言「一次 findAllById，
+     * 且 id 去重」——而不是只看结果对不对。</p>
+     */
+    @Test
+    @DisplayName("T1: 名称回填只做一次批量查询，且企业ID已去重（避免 N+1）")
+    void listUnresolved_batchesEnterpriseLookup() {
+        RegulatoryFinding f1 = RegulatoryFinding.builder()
+                .enterpriseId(10L)
+                .ruleCode(RegulatoryFinding.RULE_REPEATED_REJECTION)
+                .severity(RegulatoryFinding.SEVERITY_HIGH)
+                .resolved(false)
+                .build();
+        // 同一企业的第二条线索：id 必须去重，否则批量查询参数里出现重复主键
+        RegulatoryFinding f2 = RegulatoryFinding.builder()
+                .enterpriseId(10L)
+                .ruleCode(RegulatoryFinding.RULE_CREDIT_PLUNGE)
+                .severity(RegulatoryFinding.SEVERITY_HIGH)
+                .resolved(false)
+                .build();
+
+        when(findingRepository.findByResolvedFalseAndDeletedFalseOrderByCreatedAtDesc(
+                any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(f1, f2)));
+        when(enterpriseRepository.findAllById(any())).thenReturn(List.of(enterprise));
+
+        service.listUnresolved(1, 20);
+
+        verify(enterpriseRepository, times(1)).findAllById(argThat(ids -> {
+            List<Long> collected = new java.util.ArrayList<>();
+            ids.forEach(collected::add);
+            return collected.size() == 1 && collected.contains(10L);
+        }));
+        verify(enterpriseRepository, never()).findById(anyLong());
+        assertEquals("测试企业A", f2.getEnterpriseName(),
+                "同一企业的多条线索都应拿到名称");
+    }
+
     // ==================== 线索处置闭环（resolve）工作流 ====================
 
     @Test
@@ -701,5 +805,215 @@ class RegulatoryFindingServiceTest {
 
         assertEquals(com.oaiss.chain.constant.ErrorCode.RESOURCE_NOT_FOUND, ex.getCode());
         verify(findingRepository, never()).save(any());
+    }
+
+    // ==================== T2：系统扫描补齐第 5 类 AI_COMPLIANCE_RISK ====================
+
+    /**
+     * 回归（T2 / REQ-QUERY-02）：规则引擎自动扫描必须覆盖全部 5 类线索。
+     *
+     * <p><b>缺陷</b>：{@code scanEnterprise} 只实现了 4 条规则，第 5 类
+     * {@code AI_COMPLIANCE_RISK} 只存在于「ADMIN 手动点开推断」这条显式路径
+     * （{@code recordFromInference}）。于是「系统定期核查」这条需求里，
+     * AI 识别的高偏离度排放异常<b>永远不会自己长出来</b>——监管不点就不会有。</p>
+     *
+     * <p><b>为什么断言 {@code scanEnterprise} 而不是 {@code recordFromInference}：</b>
+     * 后者的行为早已被本文件 12 条用例锁定；漏的是「扫描入口也要产出这一类」。
+     * 若有人把推断调用只接在 Controller 上，这条立刻红。</p>
+     *
+     * <p><b>与显式路径同源</b>：扫描不得自造判据，必须复用
+     * {@code recordFromInference}（含降级排除、severity 裁决、周期去重），
+     * 因此这里用 {@code verify} 锁调用关系。</p>
+     */
+    @Test
+    @DisplayName("T2: scanEnterprise 命中 AI 风险时产出第 5 类 AI_COMPLIANCE_RISK 线索")
+    void scanEnterprise_aiRisk_producesAiComplianceRiskFinding() {
+        // 4 条既有规则全部静默，把断言逼到第 5 类上
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class)))
+                .thenReturn(0L);
+        when(tradeAuditRepository.countWashTradingSince(anyLong(), any(LocalDateTime.class)))
+                .thenReturn(0L);
+        when(carbonReportRepository.findByEnterpriseIdAndDeletedFalse(10L)).thenReturn(List.of());
+
+        var risk = com.oaiss.chain.dto.EnterpriseInferenceResponse.builder()
+                .enterpriseId(10L)
+                .complianceStatus("at_risk")
+                .isAnomaly(false)
+                .riskFactors(List.of("credit_score_low"))
+                .modelVersion("1.0.0")
+                .build();
+        when(enterpriseInferenceService.inferEnterprise(eq(10L), any())).thenReturn(risk);
+
+        RegulatoryFinding produced = RegulatoryFinding.builder()
+                .enterpriseId(10L)
+                .ruleCode(RegulatoryFinding.RULE_AI_COMPLIANCE_RISK)
+                .severity(RegulatoryFinding.SEVERITY_HIGH)
+                .evidence("[AI_INFERENCE period=" + java.time.LocalDate.now().getYear() + "] complianceStatus=at_risk")
+                .resolved(false)
+                .build();
+        when(findingRepository.findByEnterpriseIdAndRuleCodeAndDeletedFalseOrderByCreatedAtDesc(
+                eq(10L), eq(RegulatoryFinding.RULE_AI_COMPLIANCE_RISK))).thenReturn(List.of());
+        when(findingRepository.save(argThat(f -> f != null
+                && RegulatoryFinding.RULE_AI_COMPLIANCE_RISK.equals(f.getRuleCode()))))
+                .thenReturn(produced);
+
+        List<RegulatoryFinding> findings = service.scanEnterprise(10L);
+
+        assertTrue(findings.stream().anyMatch(f ->
+                        RegulatoryFinding.RULE_AI_COMPLIANCE_RISK.equals(f.getRuleCode())),
+                "REQ-QUERY-02 要求 5 类线索全部由规则引擎自动捕捉，实际产出: "
+                        + findings.stream().map(RegulatoryFinding::getRuleCode).toList());
+        // 复用显式路径的判据，而不是在扫描里另写一套（否则两条路必然漂移）
+        verify(enterpriseInferenceService).inferEnterprise(eq(10L), any());
+    }
+
+    /**
+     * 回归（T2）：AI 推断降级/合规时扫描<b>不得</b>产出第 5 类线索。
+     *
+     * <p>防的是「为了让 5 类都出现」而把推断异常兜成风险：ML 服务熔断时
+     * {@code modelVersion=fallback}，若扫描把异常当命中，会在熔断期间给全平台企业
+     * 各造一条假线索。降级排除口径由 {@code InferenceVerdict} 唯一持有。</p>
+     */
+    @Test
+    @DisplayName("T2: 扫描时 AI 推断降级/合规不产出 AI_COMPLIANCE_RISK（熔断不得造线索）")
+    void scanEnterprise_aiDegradedOrCompliant_producesNoAiFinding() {
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class)))
+                .thenReturn(0L);
+        when(tradeAuditRepository.countWashTradingSince(anyLong(), any(LocalDateTime.class)))
+                .thenReturn(0L);
+        when(carbonReportRepository.findByEnterpriseIdAndDeletedFalse(10L)).thenReturn(List.of());
+        when(findingRepository.findByEnterpriseIdAndRuleCodeAndDeletedFalseOrderByCreatedAtDesc(
+                anyLong(), anyString())).thenReturn(List.of());
+
+        for (var response : List.of(
+                com.oaiss.chain.dto.EnterpriseInferenceResponse.builder()
+                        .enterpriseId(10L).complianceStatus("unknown").isAnomaly(false)
+                        .modelVersion("fallback").build(),
+                com.oaiss.chain.dto.EnterpriseInferenceResponse.builder()
+                        .enterpriseId(10L).complianceStatus("compliant").isAnomaly(false)
+                        .modelVersion("1.0.0").build())) {
+            when(enterpriseInferenceService.inferEnterprise(eq(10L), any())).thenReturn(response);
+
+            List<RegulatoryFinding> findings = service.scanEnterprise(10L);
+
+            assertTrue(findings.stream().noneMatch(f ->
+                            RegulatoryFinding.RULE_AI_COMPLIANCE_RISK.equals(f.getRuleCode())),
+                    "modelVersion=" + response.getModelVersion()
+                            + ", status=" + response.getComplianceStatus() + " 不得产出 AI 线索");
+        }
+        verify(findingRepository, never()).save(argThat(f -> f != null
+                && RegulatoryFinding.RULE_AI_COMPLIANCE_RISK.equals(f.getRuleCode())));
+    }
+
+    /**
+     * 回归（T2）：推断本身失败（ML 不可达且未降级、企业无权威报告 3004 等）
+     * 不得让整轮扫描失败——扫描要返回其余 4 条规则的结果。
+     *
+     * <p>{@code scanAll} 虽有 per-enterprise try/catch，但若把推断调用写在
+     * {@code scanEnterprise} 的最前面且不隔离，一个企业的推断异常会连带吞掉
+     * 同一企业的驳回/缺口/信誉/洗售线索——那些线索本已算出来了。</p>
+     */
+    @Test
+    @DisplayName("T2: AI 推断抛异常时仍返回其余 4 类线索（单规则失败不拖垮整次扫描）")
+    void scanEnterprise_aiInferenceThrows_otherRulesStillProduced() {
+        when(tradeAuditRepository.countRejectedSince(anyLong(), anyInt(), any(LocalDateTime.class)))
+                .thenReturn(5L);
+        when(tradeAuditRepository.countWashTradingSince(anyLong(), any(LocalDateTime.class)))
+                .thenReturn(0L);
+        when(carbonReportRepository.findByEnterpriseIdAndDeletedFalse(10L)).thenReturn(List.of());
+        when(enterpriseInferenceService.inferEnterprise(eq(10L), any()))
+                .thenThrow(new com.oaiss.chain.exception.BusinessException(3004, "暂无已审核通过的碳排放报告"));
+
+        List<RegulatoryFinding> findings = service.scanEnterprise(10L);
+
+        assertTrue(findings.stream().anyMatch(f ->
+                        RegulatoryFinding.RULE_REPEATED_REJECTION.equals(f.getRuleCode())),
+                "推断失败不应吞掉已算出的驳回线索，实际: "
+                        + findings.stream().map(RegulatoryFinding::getRuleCode).toList());
+        assertTrue(findings.stream().noneMatch(f ->
+                RegulatoryFinding.RULE_AI_COMPLIANCE_RISK.equals(f.getRuleCode())));
+    }
+
+    // ==================== T2：线索列表支持「已处置可回看」 ====================
+
+    /**
+     * 回归（T2）：处置后的线索必须还能查到，不能凭空消失。
+     *
+     * <p><b>缺陷</b>：列表只查 {@code resolved=false}，监管点「标记已处置」后
+     * 那条线索从系统里彻底不可见——审计要回答「这条谁在什么时候处理的」
+     * 时没有任何入口。REQ-QUERY-02 要求「线索处置闭环留痕」。</p>
+     *
+     * <p>口径：{@code resolved=null}（不传）时保持既有行为（只看待处置），
+     * 传 {@code true} / {@code false} 才按状态过滤；{@code all=true} 返回全部。
+     * 这样既有调用方与测试零改动。</p>
+     */
+    @Test
+    @DisplayName("T2: listFindings 可按处置状态查询，已处置线索可回看（不再凭空消失）")
+    void listFindings_canQueryResolvedHistory() {
+        RegulatoryFinding resolvedRow = RegulatoryFinding.builder()
+                .enterpriseId(10L)
+                .ruleCode(RegulatoryFinding.RULE_REPEATED_REJECTION)
+                .severity(RegulatoryFinding.SEVERITY_HIGH)
+                .evidence("近 7 日成交被驳回 5 次（阈值 3 次）")
+                .resolved(true)
+                .resolvedBy(88L)
+                .resolvedAt(LocalDateTime.now().minusHours(1))
+                .resolveNote("已核实并归档")
+                .build();
+        when(findingRepository.findByResolvedTrueAndDeletedFalseOrderByCreatedAtDesc(
+                any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(resolvedRow)));
+        when(enterpriseRepository.findAllById(any())).thenReturn(List.of(enterprise));
+
+        var page = service.listFindings(1, 20, Boolean.TRUE, false);
+
+        assertEquals(1, page.getContent().size(), "已处置线索必须可查（否则处置后无留痕）");
+        assertTrue(page.getContent().get(0).getResolved());
+        assertEquals("已核实并归档", page.getContent().get(0).getResolveNote());
+        assertEquals("测试企业A", page.getContent().get(0).getEnterpriseName(),
+                "回看历史同样要回填企业名称");
+        verify(findingRepository).findByResolvedTrueAndDeletedFalseOrderByCreatedAtDesc(
+                any(org.springframework.data.domain.Pageable.class));
+        verify(findingRepository, never())
+                .findByResolvedFalseAndDeletedFalseOrderByCreatedAtDesc(any());
+    }
+
+    /**
+     * 回归（T2）：不传 resolved 时仍只返回待处置线索（默认行为不变）。
+     *
+     * <p>这条防的是「为了支持回看而把默认列表改成全量」——那会让工作台
+     * 被历史线索淹没，监管看不到真正待办的那几条。</p>
+     */
+    @Test
+    @DisplayName("T2: 不传处置状态时默认只查待处置（工作台不被历史淹没）")
+    void listFindings_defaultStillPendingOnly() {
+        when(findingRepository.findByResolvedFalseAndDeletedFalseOrderByCreatedAtDesc(
+                any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of()));
+        when(enterpriseRepository.findAllById(any())).thenReturn(List.of());
+
+        service.listFindings(1, 20, null, false);
+
+        verify(findingRepository).findByResolvedFalseAndDeletedFalseOrderByCreatedAtDesc(any());
+        verify(findingRepository, never()).findByResolvedTrueAndDeletedFalseOrderByCreatedAtDesc(any());
+    }
+
+    /**
+     * 回归（T2）：{@code all=true} 时返回全部线索（含已处置）。
+     *
+     * <p>与上一条的分工：上一条锁默认口径，本条锁「显式要全量」这一条路径。
+     * 两条各自锚定不同分支，删任一条都会留下未覆盖的分支。</p>
+     */
+    @Test
+    @DisplayName("T2: all=true 时返回全部线索（含已处置），用于处置台账回看")
+    void listFindings_allFlagReturnsEverything() {
+        when(findingRepository.findByDeletedFalseOrderByCreatedAtDesc(
+                any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of()));
+        when(enterpriseRepository.findAllById(any())).thenReturn(List.of());
+
+        service.listFindings(1, 20, null, true);
+
+        verify(findingRepository).findByDeletedFalseOrderByCreatedAtDesc(any());
     }
 }

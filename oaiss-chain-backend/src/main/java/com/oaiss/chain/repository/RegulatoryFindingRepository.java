@@ -32,6 +32,19 @@ public interface RegulatoryFindingRepository extends JpaRepository<RegulatoryFin
      */
     Page<RegulatoryFinding> findByResolvedFalseAndDeletedFalseOrderByCreatedAtDesc(Pageable pageable);
 
+    /**
+     * 已处置线索分页（处置台账回看，T2）。
+     *
+     * <p>存在理由：只查未处置时，监管处置完一条线索它就彻底消失——
+     * 「这条是谁在什么时候处理的」没有入口，处置闭环只有前半段。</p>
+     */
+    Page<RegulatoryFinding> findByResolvedTrueAndDeletedFalseOrderByCreatedAtDesc(Pageable pageable);
+
+    /**
+     * 全部线索分页（含已处置），用于完整的处置台账。
+     */
+    Page<RegulatoryFinding> findByDeletedFalseOrderByCreatedAtDesc(Pageable pageable);
+
     Page<RegulatoryFinding> findByResolvedFalseAndDeletedFalseOrderBySeverityAscCreatedAtDesc(
             Pageable pageable);
 

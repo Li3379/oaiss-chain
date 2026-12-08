@@ -91,5 +91,38 @@ public interface BlockchainServicePort {
 
     Page<Map<String, Object>> listTransactions(Integer page, Integer size);
 
+    /**
+     * 当前实现是否为 Mock 模式（无真实 Fabric 账本）。
+     * 真实实现与 Mockito 默认桩均为 false，仅 {@link MockBlockchainService} 覆写为 true。
+     */
+    default boolean isMockMode() {
+        return false;
+    }
+
+    /**
+     * 带多维过滤条件的链上交易分页查询。
+     */
+    default Page<Map<String, Object>> listTransactions(
+            Integer page,
+            Integer size,
+            String txHash,
+            Long blockNumber,
+            String functionName,
+            String status,
+            String keyword) {
+        return listTransactions(page, size);
+    }
+
+    /**
+     * 按交易哈希查询链上单笔交易详情（查无返回 {@code null}；Mock 模式返回 {@code null}；
+     * 通道断连或不可解析时抛 {@link com.oaiss.chain.exception.BlockchainException}）。
+     */
+    Map<String, Object> queryTransactionByHash(String txHash);
+
+    /**
+     * 统计链上账本各维度计数（区块总数、交易总数、有效/无效交易数、按函数分类计数等）。
+     */
+    Map<String, Object> getChainLedgerCounts();
+
     Page<Map<String, Object>> listLatestBlocks(Integer page, Integer size);
 }

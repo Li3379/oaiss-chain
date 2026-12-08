@@ -1,7 +1,9 @@
 package com.oaiss.chain.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.dto.SearchResponse;
+import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.service.SearchService;
 import org.junit.jupiter.api.BeforeEach;
@@ -211,5 +213,38 @@ class SearchControllerTest {
         var overviewMethod = SearchController.class.getMethod("getMarketOverview");
         org.junit.jupiter.api.Assertions.assertFalse(
                 overviewMethod.isAnnotationPresent(org.springframework.security.access.prepost.PreAuthorize.class));
+    }
+
+    @Test
+    @DisplayName("搜索交易记录-传入非空 keyword 转发到 searchTradesWithKeyword")
+    void testSearchTradesWithKeywordForwards() throws Exception {
+        Page<SearchResponse.TradeSummary> page = new PageImpl<>(List.of(tradeSummary));
+        when(searchService.searchTradesWithKeyword(any(), eq("TRD-2024"), isNull(), isNull(), isNull(), isNull(), eq(1), eq(20)))
+                .thenReturn(page);
+
+        mockMvc.perform(get("/search/trades").param("keyword", "TRD-2024"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.content[0].tradeNo").value("TRD-2024-001"));
+
+        verify(searchService).searchTradesWithKeyword(any(), eq("TRD-2024"), isNull(), isNull(), isNull(), isNull(), eq(1), eq(20));
+        verify(searchService, never()).searchTrades(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("停用第三方监管（status==0）访问 /search/reports 与 /search/trades 返回 HTTP 403")
+    void testDeactivatedThirdPartyReturns403() throws Exception {
+        when(searchService.searchCarbonReports(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new BusinessException(ErrorCode.PERMISSION_DENIED, "机构已被禁用"));
+        when(searchService.searchTrades(any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new BusinessException(ErrorCode.PERMISSION_DENIED, "机构已被禁用"));
+
+        mockMvc.perform(get("/search/reports"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(ErrorCode.PERMISSION_DENIED));
+
+        mockMvc.perform(get("/search/trades"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(ErrorCode.PERMISSION_DENIED));
     }
 }

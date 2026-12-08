@@ -104,8 +104,10 @@ public class MockBlockchainService implements BlockchainServicePort {
      */
     @Override
     public String commitReportSnapshot(CarbonReportSnapshot snapshot) {
-        log.info("[MOCK] Committing report snapshot v2: reportId={}, enterpriseId={}",
-                snapshot.getReportId(), snapshot.getEnterpriseId());
+        if (log.isInfoEnabled()) {
+            log.info("[MOCK] Committing report snapshot v2: reportId={}, enterpriseId={}",
+                    snapshot.getReportId(), snapshot.getEnterpriseId());
+        }
 
         String payload = String.join("|",
                 String.valueOf(snapshot.getReportId()),
@@ -127,7 +129,9 @@ public class MockBlockchainService implements BlockchainServicePort {
 
         // txHash 恒为 null（见 invokeChaincode 的说明）。这里显式记录「未上链」，
         // 避免日志出现 "txHash=null" 被误读成实现缺陷。
-        log.warn("[MOCK] 快照未上链（Mock 模式不产出存证）: reportId={}", snapshot.getReportId());
+        if (log.isWarnEnabled()) {
+            log.warn("[MOCK] 快照未上链（Mock 模式不产出存证）: reportId={}", snapshot.getReportId());
+        }
         return txHash;
     }
 
@@ -140,7 +144,9 @@ public class MockBlockchainService implements BlockchainServicePort {
      */
     @Override
     public String commitTradeToChain(Long tradeId, String tradeData) {
-        log.info("[MOCK] Committing trade to chain: tradeId={}", tradeId);
+        if (log.isInfoEnabled()) {
+            log.info("[MOCK] Committing trade to chain: tradeId={}", tradeId);
+        }
 
         String txHash = invokeChaincode(
                 "carbon-channel",
@@ -150,20 +156,29 @@ public class MockBlockchainService implements BlockchainServicePort {
                 tradeData
         );
 
-        log.warn("[MOCK] 交易未上链（Mock 模式不产出存证）: tradeId={}", tradeId);
+        if (log.isWarnEnabled()) {
+            log.warn("[MOCK] 交易未上链（Mock 模式不产出存证）: tradeId={}", tradeId);
+        }
         return txHash;
     }
 
     /**
      * 查询区块信息
      *
+     * <p><b>不给出交易数。</b>Mock 模式没有账本，任何 {@code txCount} 都是编造值。
+     * 此前这里恒返回 {@code "txCount":1}，前端把它当账本事实展示，与「后端没给」
+     * 在界面上完全同形。只回区块号与时间戳，让消费方据「字段缺失」走
+     * 「未能加载，不代表没有」的分支，而不是把 1 笔当成真实存证。</p>
+     *
      * @param blockNumber 区块号
      * @return 区块信息（JSON）
      */
     @Override
     public String queryBlock(Long blockNumber) {
-        log.info("[MOCK] Querying block: {}", blockNumber);
-        return String.format("{\"blockNumber\":%d,\"txCount\":1,\"timestamp\":\"%s\"}", 
+        if (log.isInfoEnabled()) {
+            log.info("[MOCK] Querying block: {}", blockNumber);
+        }
+        return String.format("{\"blockNumber\":%d,\"timestamp\":\"%s\"}",
                 blockNumber, LocalDateTime.now());
     }
 
@@ -180,8 +195,10 @@ public class MockBlockchainService implements BlockchainServicePort {
      */
     @Override
     public String queryReportSnapshot(ReportLedgerRef ref) {
-        log.info("[MOCK] Query report snapshot: reportId={}, reportNo={} (mock keeps no ledger)",
-                ref.reportId(), ref.reportNo());
+        if (log.isInfoEnabled()) {
+            log.info("[MOCK] Query report snapshot: reportId={}, reportNo={} (mock keeps no ledger)",
+                    ref.reportId(), ref.reportNo());
+        }
         return null;
     }
 
@@ -197,8 +214,10 @@ public class MockBlockchainService implements BlockchainServicePort {
      */
     @Override
     public List<ChainReportVersionDto> queryReportHistory(ReportLedgerRef ref) {
-        log.info("[MOCK] Query report history: reportId={}, reportNo={} (mock keeps no ledger, hence no version)",
-                ref.reportId(), ref.reportNo());
+        if (log.isInfoEnabled()) {
+            log.info("[MOCK] Query report history: reportId={}, reportNo={} (mock keeps no ledger, hence no version)",
+                    ref.reportId(), ref.reportNo());
+        }
         return List.of();
     }
 
@@ -212,9 +231,29 @@ public class MockBlockchainService implements BlockchainServicePort {
      */
     @Override
     public boolean verifySignature(String data, String signature, String publicKey) {
-        log.info("[MOCK] Verifying signature for data length: {}", data.length());
+        if (log.isInfoEnabled()) {
+            log.info("[MOCK] Verifying signature for data length: {}", data.length());
+        }
         // Mock环境默认验证通过
         return true;
+    }
+
+    @Override
+    public boolean isMockMode() {
+        return true;
+    }
+
+    @Override
+    public Map<String, Object> queryTransactionByHash(String txHash) {
+        if (log.isInfoEnabled()) {
+            log.info("[MOCK] Query transaction by hash: txHash={} (mock keeps no ledger)", txHash);
+        }
+        return null;
+    }
+
+    @Override
+    public Map<String, Object> getChainLedgerCounts() {
+        return Map.of("isMockMode", true, "channel", "carbon-channel");
     }
 
     /**
@@ -230,6 +269,8 @@ public class MockBlockchainService implements BlockchainServicePort {
         status.put("peers", 2);
         status.put("orderers", 1);
         status.put("mode", "MOCK");
+        status.put("mspId", "MockMSP");
+        status.put("chaincode", "carbon-chaincode");
         status.put("caEnabled", false);
         status.put("timestamp", LocalDateTime.now().toString());
         return status;
@@ -247,12 +288,30 @@ public class MockBlockchainService implements BlockchainServicePort {
         // 返回空页而非编造的 tx_mock_ 流水。
         // 区块链浏览器在 Mock 模式下应当显示「无链上交易」，而不是一屏假交易——
         // 后者会被演示现场当作真实存证来核对。
-        log.warn("[MOCK] 拒绝伪造链上交易列表: page={}, size={} — Mock 模式无链上数据", page, size);
-        return new PageImpl<>(List.of(), PageRequest.of(Math.max(page - 1, 0), size), 0);
+        int safePage = Math.max(page == null ? 1 : page, 1);
+        int safeSize = Math.max(size == null ? 10 : size, 1);
+        log.warn("[MOCK] 拒绝伪造链上交易列表: page={}, size={} — Mock 模式无链上数据", safePage, safeSize);
+        return new PageImpl<>(List.of(), PageRequest.of(safePage - 1, safeSize), 0);
+    }
+
+    @Override
+    public Page<Map<String, Object>> listTransactions(
+            Integer page,
+            Integer size,
+            String txHash,
+            Long blockNumber,
+            String functionName,
+            String status,
+            String keyword) {
+        return listTransactions(page, size);
     }
 
     /**
      * 获取最新区块列表
+     *
+     * <p><b>不给出每个块的交易数。</b>Mock 模式没有账本，逐块随机的 {@code txCount}
+     * 会被演示现场当成真实存证来核对。区块号与哈希仍是 Mock 形态的占位值，
+     * 但「块内几笔交易」这个业务结论不编造——字段缺失，前端据此显示「未能加载」。</p>
      *
      * @param page 页码
      * @param size 每页大小
@@ -260,20 +319,26 @@ public class MockBlockchainService implements BlockchainServicePort {
      */
     @Override
     public Page<Map<String, Object>> listLatestBlocks(Integer page, Integer size) {
-        log.info("[MOCK] Listing latest blocks: page={}, size={}", page, size);
+        int safePage = Math.max(page == null ? 1 : page, 1);
+        int safeSize = Math.max(size == null ? 10 : size, 1);
+        log.info("[MOCK] Listing latest blocks: page={}, size={}", safePage, safeSize);
 
         List<Map<String, Object>> blocks = new ArrayList<>();
-        long baseBlock = 10000 - (long) (page - 1) * size;
-        for (int i = 0; i < size && baseBlock - i >= 0; i++) {
+        long baseBlock = 10000L - (long) (safePage - 1) * safeSize;
+        for (int i = 0; i < safeSize && baseBlock - i >= 0; i++) {
+            long blockNum = baseBlock - i;
             Map<String, Object> block = new HashMap<>();
-            block.put("blockNumber", baseBlock - i);
+            block.put("blockNumber", blockNum);
             block.put("blockHash", "0x" + UUID.randomUUID().toString().replace("-", "").substring(0, 32));
-            block.put("txCount", java.util.concurrent.ThreadLocalRandom.current().nextInt(1, 11));
-            block.put("timestamp", LocalDateTime.now().minusMinutes(i * 5).toString());
-            block.put("blockType", i == 0 ? "GENESIS" : "REGULAR");
+            block.put("previousHash", blockNum == 0L
+                    ? ""
+                    : "0x" + UUID.randomUUID().toString().replace("-", "").substring(0, 32));
+            block.put("timestamp", LocalDateTime.now().minusMinutes(i * 5L).toString());
+            block.put("blockType", blockNum == 0L ? "GENESIS" : "REGULAR");
+            block.put("channel", "carbon-channel");
             blocks.add(block);
         }
 
-        return new PageImpl<>(blocks, PageRequest.of(page - 1, size), 10000);
+        return new PageImpl<>(blocks, PageRequest.of(safePage - 1, safeSize), 10000);
     }
 }

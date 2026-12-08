@@ -43,11 +43,21 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p><b>为什么用 {@code TransactionTemplate(REQUIRES_NEW)}：</b>worker 必须各自持有
  * 独立事务，悲观锁才会真正互斥。若被外层事务合并，两个线程共享同一连接，
  * 锁退化为同一事务内的重入，测试会假绿。
+ *
+ * <p><b>为什么 mock {@code EnterpriseInferenceService}：</b>本守卫测的是线索落库的
+ * 并发去重，与「AI 推断结果从哪来」无关。{@code @DataJpaTest} 只装配 JPA 切片，
+ * 不会创建这个依赖 ML 的 bean；不 mock 它，上下文起不来，测的就不再是去重而是容器装配。
+ * 真实推断链路由 {@code RegulatoryFindingServiceTest} 与 {@code EnterpriseInferenceService}
+ * 自身的测试覆盖，此处不需要。
  */
 @DataJpaTest
 @ActiveProfiles("test")
 @Import({RegulatoryFindingService.class, com.oaiss.chain.config.JpaAuditingConfiguration.class})
 class RegulatoryFindingDedupeConcurrencyTest {
+
+    /** 仅为让容器装配得起来；本测试不断言推断结果 */
+    @org.springframework.boot.test.mock.mockito.MockBean
+    private com.oaiss.chain.service.ml.EnterpriseInferenceService enterpriseInferenceService;
 
     @Autowired
     private EnterpriseRepository enterpriseRepository;

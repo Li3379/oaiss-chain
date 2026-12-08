@@ -23,6 +23,7 @@ import com.oaiss.chain.service.CarbonService;
 import com.oaiss.chain.service.CarbonTemplateService;
 import com.oaiss.chain.service.PowerGenerationFormulaService;
 import com.oaiss.chain.service.PowerGridFormulaService;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -72,6 +73,9 @@ import java.nio.charset.StandardCharsets;
 @RequestMapping("/carbon")
 @RequiredArgsConstructor
 @Tag(name = "03. Carbon Accounting", description = "Carbon report submission, review, certification, and formula calculations")
+@SuppressFBWarnings(
+        value = "EI_EXPOSE_REP2",
+        justification = "构造器注入的是 Spring 单例服务 Bean，Lombok 持有引用是框架约定。")
 public class CarbonController {
 
     /** xlsx 精确 MIME 类型：下载响应不得回退为 octet-stream 或由浏览器自行猜测。 */

@@ -92,30 +92,30 @@ class FlywayV3MigrationOnCleanDatabaseTest {
     }
 
     @Test
-    void flywayAppliesExactlyFourMigrations() {
+    void flywayAppliesExactlyFiveMigrations() {
         assertThat(migrateResult.migrationsExecuted)
-                .as("空库上必须执行 V1、V2、V3、V4 四条迁移")
-                .isEqualTo(4);
+                .as("空库上必须执行 V1、V2、V3、V4、V5 五条迁移")
+                .isEqualTo(5);
 
         Set<String> versions = new LinkedHashSet<>();
         for (MigrateOutput output : migrateResult.migrations) {
             versions.add(output.version == null ? "null" : output.version);
         }
         assertThat(versions)
-                .as("执行的版本集合必须恰为 {1,2,3,4}")
-                .containsExactly("1", "2", "3", "4");
+                .as("执行的版本集合必须恰为 {1,2,3,4,5}")
+                .containsExactly("1", "2", "3", "4", "5");
     }
 
     @Test
-    void schemaHistoryHoldsExactlyFourSuccessfulRows() throws Exception {
+    void schemaHistoryHoldsExactlyFiveSuccessfulRows() throws Exception {
         try (Connection conn = connect();
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
                      "SELECT COUNT(*) FROM flyway_schema_history")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getInt(1))
-                    .as("flyway_schema_history 必须恰 4 行")
-                    .isEqualTo(4);
+                    .as("flyway_schema_history 必须恰 5 行")
+                    .isEqualTo(5);
         }
 
         try (Connection conn = connect();
@@ -125,8 +125,8 @@ class FlywayV3MigrationOnCleanDatabaseTest {
                              + "FROM flyway_schema_history")) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getString(1))
-                    .as("version 集合必须为 1,2,3,4")
-                    .isEqualTo("1,2,3,4");
+                    .as("version 集合必须为 1,2,3,4,5")
+                    .isEqualTo("1,2,3,4,5");
         }
 
         try (Connection conn = connect();
@@ -231,6 +231,41 @@ class FlywayV3MigrationOnCleanDatabaseTest {
             assertThat(rs.getInt(1))
                     .as("V1 的 27 张 + V3 重建的 report_review_history = 28 张业务表")
                     .isEqualTo(EXPECTED_BUSINESS_TABLES);
+        }
+    }
+
+    @Test
+    @DisplayName("V5 真的建出 uk_trade_audit_trade_status（列序 trade_id,audit_status,is_deleted 且为唯一）")
+    void v5AddsTradeAuditUniqueKey() throws Exception {
+        // 只断言「执行了 5 条」证明不了 V5 真的生效——迁移可能写了个空操作。
+        // A4 的核心是「库层最后一道闸」，所以必须读 information_schema 看键本身：
+        // 存在、唯一（non_unique=0）、列序与实体 @UniqueConstraint 一致。
+        try (Connection conn = connect();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index) "
+                             + "FROM information_schema.statistics "
+                             + "WHERE table_schema = DATABASE() AND table_name = 'trade_audit' "
+                             + "AND index_name = 'uk_trade_audit_trade_status' AND non_unique = 0")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1))
+                    .as("唯一键必须存在、唯一，且列序为 trade_id,audit_status,is_deleted"
+                            + "——同一笔交易同一审核态至多一条工单，重复建单由数据库拒绝")
+                    .isEqualTo("trade_id,audit_status,is_deleted");
+        }
+
+        // 外键列索引 idx_trade_audit_trade 必须仍在场（FK20 的显式命名索引，T-17-19）。
+        // 新唯一键的最左列是 trade_id，但删掉它会让 verify-db-baseline 的逐名断言失守。
+        try (Connection conn = connect();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics "
+                             + "WHERE table_schema = DATABASE() AND table_name = 'trade_audit' "
+                             + "AND index_name = 'idx_trade_audit_trade'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1))
+                    .as("idx_trade_audit_trade 必须保留：它是 fk_ta_trade 的显式命名列索引")
+                    .isEqualTo(1);
         }
     }
 

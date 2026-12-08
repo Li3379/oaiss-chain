@@ -21,6 +21,7 @@ import com.oaiss.chain.repository.EmissionRatingRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.TransactionRepository;
 import com.oaiss.chain.security.JwtUserDetails;
+import com.oaiss.chain.util.InferenceDataQuality;
 import com.oaiss.chain.util.InferenceVerdict;
 
 import lombok.RequiredArgsConstructor;
@@ -101,8 +102,15 @@ public class EnterpriseInferenceService {
 
         if (reports.isEmpty()) {
             // 空数据不是故障：前端据此渲染「先填报再推理」的空态引导，而不是报错弹窗。
+            //
+            // 但**错误码属于 AI 域**（REQ-AI-03：历史样本周期不足无法提供可信预测 →
+            // 6003 INSUFFICIENT_DATA）。历史实现借用碳核算模块的 3004 DATA_MISSING，
+            // 同一个「样本不足」在 AI 能力里被拆成两个码：市场预测抛 6003、
+            // 企业推断抛 3004，前端按码分流时必然分裂（PRO §8.3 把 6003 定义为
+            // 「历史数据样本不足无法提供可信预测」，3004 属 3xxx 碳核算模块）。
             throw new BusinessException(
-                    3004, "该企业暂无已审核通过的碳排放报告，无法生成 AI 合规推理，请先完成填报与审核");
+                    com.oaiss.chain.constant.ErrorCode.INSUFFICIENT_DATA,
+                    "该企业暂无已审核通过的碳排放报告，无法生成 AI 合规推理，请先完成填报与审核");
         }
 
         // Compute features from reports
@@ -113,36 +121,59 @@ public class EnterpriseInferenceService {
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .doubleValue();
         double avgEmissionPerReport = totalEmissions / reportCount;
-        long daysSinceLastReport = reports.stream()
+
+        // 取默认值的**关键**特征名（结果真实性）。
+        // 默认值本身是必要的（模型不接受空值），但它们与真实值在请求体里长得一样，
+        // 因此必须逐项记下来，并随响应回传——否则「几乎没有数据的企业」会得到一个
+        // 与真实数据算出的结论完全同形的专业结论。
+        java.util.List<String> defaultedFeatures = new java.util.ArrayList<>(3);
+
+        java.util.Optional<LocalDateTime> lastReportAt = reports.stream()
                 .map(CarbonReport::getCreatedAt)
                 .filter(java.util.Objects::nonNull)
-                .max(LocalDateTime::compareTo)
+                .max(LocalDateTime::compareTo);
+        if (lastReportAt.isEmpty()) {
+            defaultedFeatures.add(InferenceDataQuality.FEATURE_DAYS_SINCE_LAST_REPORT);
+        }
+        long daysSinceLastReport = lastReportAt
                 .map(last -> ChronoUnit.DAYS.between(last, LocalDateTime.now()))
                 .orElse(365L);
 
         // Credit score from CreditScore entity (default 50 if not found)
-        double creditScore = creditScoreRepository.findByEnterpriseIdAndDeletedFalse(enterprise.getId())
+        java.util.Optional<Double> realCreditScore = creditScoreRepository
+                .findByEnterpriseIdAndDeletedFalse(enterprise.getId())
                 .map(CreditScore::getScore)
-                .map(Integer::doubleValue)
-                .orElse(50.0);
+                .map(Integer::doubleValue);
+        if (realCreditScore.isEmpty()) {
+            defaultedFeatures.add(InferenceDataQuality.FEATURE_CREDIT_SCORE);
+        }
+        double creditScore = realCreditScore.orElse(50.0);
 
         // Emission rating: use latest EmissionRating ratingScore / 20 as proxy
-        double emissionRating = emissionRatingRepository
+        java.util.Optional<Double> realEmissionRating = emissionRatingRepository
                 .findByEnterpriseIdAndDeletedFalseOrderByRatingYearDesc(enterprise.getId())
                 .stream()
                 .findFirst()
                 .map(EmissionRating::getRatingScore)
                 .map(Integer::doubleValue)
-                .map(score -> score / 20.0)
-                .orElse(3.0);
+                .map(score -> score / 20.0);
+        if (realEmissionRating.isEmpty()) {
+            defaultedFeatures.add(InferenceDataQuality.FEATURE_EMISSION_RATING);
+        }
+        double emissionRating = realEmissionRating.orElse(3.0);
 
         // Transaction volume: count transactions where the enterprise's USER is buyer or seller
         long transactionVolume = transactionRepository.countByUserIdRelated(enterprise.getUserId());
 
-        // Compliance flags: count reports with REJECTED status
-        int complianceFlags = (int) reports.stream()
-                .filter(r -> r.getStatus() != null && r.getStatus() == REPORT_STATUS_REJECTED)
-                .count();
+        // Compliance flags：被驳回的报告数。
+        //
+        // 历史实现在**权威报告列表**里数 status=4，而该列表的条件是 status ∈ {3,5}——
+        // 两个集合不相交，于是这里恒为 0：企业被驳回得越多，喂给模型的「违规标记」
+        // 反而越干净，模型规则 compliance_flags >= 3 成了死规则（结果比现实好看）。
+        // 驳回报告必须单独查，且**不计入**报告数/排放量（它们不是既成事实）。
+        int complianceFlags = (int) carbonReportRepository
+                .countByEnterpriseIdAndStatusInAndDeletedFalse(
+                        enterprise.getId(), java.util.List.of(REPORT_STATUS_REJECTED));
 
         // Build ML request
         EnterpriseInferenceRequest mlRequest = EnterpriseInferenceRequest.builder()
@@ -157,19 +188,32 @@ public class EnterpriseInferenceService {
                 .daysSinceLastReport((int) daysSinceLastReport)
                 .build();
 
-        log.info("Enterprise inference request built for enterpriseId={} (userId={}), reportCount={}, totalEmissions={}",
-                enterprise.getId(), enterprise.getUserId(), reportCount, totalEmissions);
+        log.info("Enterprise inference request built for enterpriseId={} (userId={}), reportCount={}, totalEmissions={}, defaultedFeatures={}",
+                enterprise.getId(), enterprise.getUserId(), reportCount, totalEmissions, defaultedFeatures);
 
         EnterpriseInferenceResponse response = mlServiceClient.inferEnterprise(mlRequest);
 
+        // 数据完整度必须**在**推导 verdict 之前落到响应上：
+        // InferenceVerdict.of(response) 会读它，把「多数关键特征是默认值」收口为 unknown。
+        response.setDefaultedFeatures(java.util.List.copyOf(defaultedFeatures));
+        response.setDataCompleteness(InferenceDataQuality.evaluate(defaultedFeatures));
+
         // 唯一权威结论（G-12-3）：complianceStatus 与 isAnomaly 来自不同模型，可能互不一致。
         // verdict 是二者的收口，也是「是否风险 / 线索严重级」的唯一来源。
-        // 原始字段保持不动——它们是可追溯的模型事实。
+        // 原始字段保持不动——它们是可追溯的模型事实（数据不全时也一样：
+        // verdict=unknown 表达「无法判定」，complianceStatus 仍保留模型原话）。
         response.setVerdict(InferenceVerdict.of(response));
 
-        log.info("Enterprise inference result: enterpriseId={}, status={}, confidence={}, anomaly={}, verdict={}",
+        // 推断时刻（监管闭环凭证）：THIRD_PARTY 不能生成线索（写权限仅 ADMIN，D-02），
+        // 它的闭环出口是把这一屏作为「向管理员提请处置」的凭证。凭证必须能回答
+        // 「这是几时的推断」——审计追问的第一项。放在编排层而不是 Controller：
+        // Controller 只透传，不承载业务事实。
+        response.setInferredAt(LocalDateTime.now());
+
+        log.info("Enterprise inference result: enterpriseId={}, status={}, confidence={}, anomaly={}, verdict={}, dataCompleteness={}, defaultedFeatures={}",
                 response.getEnterpriseId(), response.getComplianceStatus(),
-                response.getConfidence(), response.getIsAnomaly(), response.getVerdict());
+                response.getConfidence(), response.getIsAnomaly(), response.getVerdict(),
+                response.getDataCompleteness(), response.getDefaultedFeatures());
 
         return response;
     }

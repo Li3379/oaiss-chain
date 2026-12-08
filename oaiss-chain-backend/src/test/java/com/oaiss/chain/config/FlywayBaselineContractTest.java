@@ -22,8 +22,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>它固化的六件事（每一条都对应一个曾经真实发生或极易发生的静默失败）：
  * <ol>
- *   <li>{@code db/migration} 下恰好只剩 V1、V2、V3 与 V4（{@code signature_key_id}，
- *       AC-1）—— 否则旧迁移会被继续执行；多一个少一个都说明有人改了执行面；</li>
+ *   <li>{@code db/migration} 下恰好只剩 V1、V2、V3、V4 与 V5（{@code signature_key_id}，
+ *       AC-1；{@code trade_audit} 唯一键，A4）—— 否则旧迁移会被继续执行；
+ *       多一个少一个都说明有人改了执行面；</li>
  *   <li>归档目录是 {@code db/migration} 的<strong>兄弟</strong>目录而非子目录 ——
  *       实测子目录会被 Flyway 递归扫描并执行（resolved=28, executed=28）；</li>
  *   <li>归档集合包含最后两个文件（V29_1、V30）—— 防止「搬漏最后两个」；</li>
@@ -46,15 +47,16 @@ class FlywayBaselineContractTest {
     private static final String BASELINE_V2 = "V2__seed_data.sql";
     private static final String BASELINE_V3 = "V3__report_review_history.sql";
     private static final String BASELINE_V4 = "V4__add_signature_key_id.sql";
+    private static final String BASELINE_V5 = "V5__add_trade_audit_unique.sql";
 
     @Test
-    void migrationDirectoryContainsOnlyTheFourBaselineScripts() throws IOException {
+    void migrationDirectoryContainsOnlyTheFiveBaselineScripts() throws IOException {
         Set<String> sqlFiles = sqlFileNames(MIGRATION_DIR);
 
         assertThat(sqlFiles)
                 .as("db/migration 下必须恰好是 V1 基线 + V2 种子 + V3 审核事件表 + "
-                        + "V4 签名密钥归属列；任何其他迁移都会被 Flyway 执行")
-                .containsExactlyInAnyOrder(BASELINE_V1, BASELINE_V2, BASELINE_V3, BASELINE_V4);
+                        + "V4 签名密钥归属列 + V5 审核工单唯一键；任何其他迁移都会被 Flyway 执行")
+                .containsExactlyInAnyOrder(BASELINE_V1, BASELINE_V2, BASELINE_V3, BASELINE_V4, BASELINE_V5);
     }
 
     @Test

@@ -34,6 +34,18 @@ public interface TradeAuditRepository extends JpaRepository<TradeAudit, Long> {
     Optional<TradeAudit> findFirstByTradeIdAndDeletedFalseOrderByCreatedAtDesc(Long tradeId);
 
     /**
+     * 某交易在指定审核态下的工单（A4 幂等前置查重）。
+     *
+     * <p>为什么按「交易 + 审核态」而不是只按交易查：一笔交易的生命周期里本来就会
+     * 有多条工单——1 条 PENDING 加上通过/驳回各 1 条裁决行。只按 tradeId 查会把
+     * 「历史上裁决过」误判成「已有待审工单」，把正常重审拒之门外。</p>
+     *
+     * <p>本方法只是快路径；并发下两个事务可能都查到 empty，最终由
+     * {@code uk_trade_audit_trade_status} 唯一索引拒绝第二次插入。</p>
+     */
+    Optional<TradeAudit> findFirstByTradeIdAndAuditStatusAndDeletedFalse(Long tradeId, Integer auditStatus);
+
+    /**
      * 统计某审核态的数量（工单概览）
      */
     long countByAuditStatusAndDeletedFalse(Integer auditStatus);

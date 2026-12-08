@@ -1,6 +1,7 @@
 package com.oaiss.chain.repository;
 
 import com.oaiss.chain.entity.OutboxMessage;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -42,4 +43,20 @@ public interface OutboxMessageRepository extends JpaRepository<OutboxMessage, Lo
      */
     org.springframework.data.domain.Page<OutboxMessage> findByStatusAndDeletedFalseOrderByCreatedAtDesc(
             String status, org.springframework.data.domain.Pageable pageable);
+
+    /**
+     * 分页查询全部未删除发件箱消息（支持 status=ALL）
+     */
+    Page<OutboxMessage> findByDeletedFalseOrderByCreatedAtDesc(Pageable pageable);
+
+    /**
+     * 按聚合类型分页查询全部未删除发件箱消息（支持 aggregateType + status=ALL）
+     */
+    Page<OutboxMessage> findByAggregateTypeAndDeletedFalseOrderByCreatedAtDesc(String aggregateType, Pageable pageable);
+
+    /**
+     * 按聚合类型与状态分页查询未删除发件箱消息
+     */
+    Page<OutboxMessage> findByAggregateTypeAndStatusAndDeletedFalseOrderByCreatedAtDesc(
+            String aggregateType, String status, Pageable pageable);
 }

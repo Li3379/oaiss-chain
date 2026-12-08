@@ -39,6 +39,7 @@ import com.oaiss.chain.util.EmissionDataValidator;
 import com.oaiss.chain.util.EmissionIntensitySanity;
 import com.oaiss.chain.util.MessageUtils;
 import com.oaiss.chain.util.SignaturePayloads;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -55,11 +56,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
+@SuppressFBWarnings(
+        value = "EI_EXPOSE_REP2",
+        justification = "构造器注入的是 Spring 单例协作者与 ObjectMapper，Lombok 持有引用是框架约定。")
 public class CarbonService {
 
     private static final String ENTERPRISE_NOT_FOUND = "Enterprise info not found";
@@ -807,9 +810,30 @@ public class CarbonService {
                         .entityId(reportId)
                         .build());
         record.setTxHash(txHash);
+        record.setChainMark(null);
+        record.setChainMarkReason(null);
         record.setMarkedAt(LocalDateTime.now());
         record.setMarkedBy(operatorId);
         reportChainRecordRepository.save(record);
+    }
+
+    /**
+     * 认证复核驳回清空主表哈希时，将既有存证行标记为 {@code CERTIFY_REJECTED}，
+     * 保留历史 {@code txHash} 审计线索，后续重提或补救重新上链时由 {@link #upsertChainRecord} 清零。
+     */
+    private void markChainRecordRejected(Long reportId, Long operatorId) {
+        if (reportId == null) {
+            return;
+        }
+        reportChainRecordRepository
+                .findByEntityTypeAndEntityIdAndDeletedFalse(ReportChainRecord.ENTITY_TYPE_REPORT, reportId)
+                .ifPresent(record -> {
+                    record.setChainMark("CERTIFY_REJECTED");
+                    record.setChainMarkReason("认证复核驳回，主表哈希已清理");
+                    record.setMarkedAt(LocalDateTime.now());
+                    record.setMarkedBy(operatorId);
+                    reportChainRecordRepository.save(record);
+                });
     }
 
     private void applyRejectedReportSideEffects(CarbonReport report, Long operatorUserId, Boolean signatureValid) {
@@ -888,6 +912,9 @@ public class CarbonService {
      * <p><b>「没法判」与「被篡改」的区别不在这里，而在 {@link #verifyReportSignatureDetail}
      * 的 reason 上：</b>前者不该在 UI 上写「防篡改异常」，后者必须。</p>
      */
+    @SuppressFBWarnings(
+            value = "NP_BOOLEAN_RETURN_NULL",
+            justification = "三态语义约定：true=验签通过，false=验签失败，null=无签名（历史存量放行）。")
     public Boolean verifyReportSignature(CarbonReport report) {
         DigitalSignatureService.SignatureVerification detail = verifyReportSignatureDetail(report);
         if (detail.reason() == DigitalSignatureService.VerificationReason.NO_SIGNATURE) {
@@ -1027,7 +1054,7 @@ public class CarbonService {
 
         // 0 是前端「年度报告」选项的取值，语义等同「不限定季度」——不归一的话
         // `periodQuarter < 0` 恒假，年度报告会一条上期都取不到。
-        Integer effectiveQuarter = (quarter == null || quarter <= 0) ? null : quarter;
+        Integer effectiveQuarter = quarter == null || quarter <= 0 ? null : quarter;
         Integer rejectedCode = ReportStatusEnum.REJECTED.getCode();
 
         List<CarbonReport> rejected = carbonReportRepository.findPriorPeriodByStatus(
@@ -1058,6 +1085,7 @@ public class CarbonService {
         boolean anyUnparsable = false;
         // 至少碰到过一份「两数报告」候选（有 nationalStandardInputs 但无 templateType）
         boolean anyTwoNumber = false;
+        PriorPeriodParamsResponse matchedResponse = null;
         for (CarbonReport candidate : candidates) {
             InputsProbe probe = readNationalStandardInputs(candidate.getEmissionData());
             if (probe.inputs == null) {
@@ -1082,7 +1110,7 @@ public class CarbonService {
                     .orElse(null);
             ReportStatusEnum status = candidate.getStatus() == null
                     ? null : ReportStatusEnum.fromCode(candidate.getStatus());
-            return PriorPeriodParamsResponse.builder()
+            matchedResponse = PriorPeriodParamsResponse.builder()
                     .found(true)
                     .reason(null)
                     .priorReportId(candidate.getId())
@@ -1099,6 +1127,10 @@ public class CarbonService {
                     .derivedKeys(p.derivedKeys)
                     .skippedRejectedPeriods(skippedRejectedPeriods)
                     .build();
+            break;
+        }
+        if (matchedResponse != null) {
+            return matchedResponse;
         }
 
         // 有候选但没有一份能给出稳定参数。原因码按「用户下一步该做什么」分流：
@@ -1324,8 +1356,10 @@ public class CarbonService {
             report.setStatus(ReportStatusEnum.REJECTED.getCode());
             report.setBlockchainTxHash(null);
             report.setOnChainAt(null);
+            Long operatorId = currentUser == null ? null : currentUser.getUserId();
+            markChainRecordRejected(report.getId(), operatorId);
             // 原生需求 03-项目详细方案 D3.2 规定：认证不通过退回，系统自动扣除该企业一定信誉分
-            applyRejectedReportSideEffects(report, currentUser.getUserId(), Boolean.TRUE);
+            applyRejectedReportSideEffects(report, operatorId, Boolean.TRUE);
         }
 
         report = carbonReportRepository.save(report);
@@ -2277,7 +2311,7 @@ public class CarbonService {
         if (quarter == null) {
             quarter = parseQuarterOrNull(report.getAccountingPeriod());
         }
-        Integer effectiveQuarter = (quarter == null || quarter <= 0) ? null : quarter;
+        Integer effectiveQuarter = quarter == null || quarter <= 0 ? null : quarter;
 
         List<CarbonReport> candidates = carbonReportRepository.findPriorPeriodCandidates(
                 report.getEnterpriseId(), year, effectiveQuarter,
@@ -2306,7 +2340,7 @@ public class CarbonService {
             return null;
         }
         int year = Integer.parseInt(m.group());
-        return (year >= 2000 && year <= 2100) ? year : null;
+        return year >= 2000 && year <= 2100 ? year : null;
     }
 
     /** 从 {@code YYYY-Qn} 取季度；年度报告或格式不符返回 null */

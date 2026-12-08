@@ -87,7 +87,40 @@ class MockBlockchainServiceTest {
 
         assertNotNull(blockInfo);
         assertTrue(blockInfo.contains("blockNumber"));
-        assertTrue(blockInfo.contains("txCount"));
+        // 断言已反转（A1）：此前这里断言 `txCount` 存在，等于把「凭空捏造交易数」
+        // 写进契约。Mock 无账本，正确的契约是「不给出该字段」。
+        assertFalse(blockInfo.contains("txCount"), "Mock 无账本，不得给出交易数");
+    }
+
+    /**
+     * A1 回归：Mock 模式没有账本，就不该给出「这个块里有几笔交易」的结论。
+     *
+     * <p>改前 {@code queryBlock} 恒返回 {@code "txCount":1}——一个凭空捏造的数字。
+     * 前端把它当成账本事实展示，与「后端没给」在界面上完全同形，谁都分辨不出来。
+     * 修后 Mock 不产出 {@code txCount}，也不产出 {@code transactions}；
+     * 前端据「字段缺失」显示「未能加载，不代表没有」，而不是「0 笔」。</p>
+     */
+    @Test
+    @DisplayName("A1：Mock 区块详情不得编造 txCount")
+    void queryBlock_shouldNotFabricateTxCount() {
+        String blockInfo = blockchainService.queryBlock(100L);
+
+        assertFalse(blockInfo.contains("txCount"),
+                "Mock 无账本，txCount 只能是编造值——不得出现在响应里");
+        assertFalse(blockInfo.contains("transactions"),
+                "Mock 无账本，不得声称块内有/没有交易");
+    }
+
+    @Test
+    @DisplayName("A1：Mock 区块列表不得编造每个块的 txCount")
+    void listLatestBlocks_shouldNotFabricateTxCount() {
+        Page<Map<String, Object>> page = blockchainService.listLatestBlocks(1, 4);
+
+        assertEquals(4, page.getContent().size());
+        for (Map<String, Object> block : page.getContent()) {
+            assertFalse(block.containsKey("txCount"),
+                    "Mock 无账本，逐块随机的 txCount 会被演示现场当成真实存证核对");
+        }
     }
 
     /**
@@ -123,7 +156,20 @@ class MockBlockchainServiceTest {
         assertEquals(2, status.get("peers"));
         assertEquals(1, status.get("orderers"));
         assertEquals("MOCK", status.get("mode"));
+        assertEquals("MockMSP", status.get("mspId"));
+        assertEquals("carbon-chaincode", status.get("chaincode"));
         assertNotNull(status.get("timestamp"));
+    }
+
+    @Test
+    @DisplayName("G-02：Mock 模式声明与对称查询契约")
+    void mockSymmetryMethods_shouldRespectNoFakeLedgerContract() {
+        assertTrue(blockchainService.isMockMode());
+        assertNull(blockchainService.queryTransactionByHash("a".repeat(64)));
+
+        Map<String, Object> counts = blockchainService.getChainLedgerCounts();
+        assertEquals(true, counts.get("isMockMode"));
+        assertEquals("carbon-channel", counts.get("channel"));
     }
 
     @Test
@@ -138,6 +184,21 @@ class MockBlockchainServiceTest {
     }
 
     @Test
+    @DisplayName("G-02：listTransactions 7 参重载与非正数/空分页参数不抛错")
+    void listTransactions_withInvalidPageSizeAndFilterOverload_shouldNotThrow() {
+        Page<Map<String, Object>> p1 = blockchainService.listTransactions(0, -1);
+        Page<Map<String, Object>> p2 = blockchainService.listTransactions(null, null);
+        Page<Map<String, Object>> p3 = blockchainService.listTransactions(
+                0, -1, "abc", 1L, "CreateCarbonReportV2", "VALID", "kw");
+
+        assertTrue(p1.getContent().isEmpty());
+        assertEquals(0, p1.getTotalElements());
+        assertTrue(p2.getContent().isEmpty());
+        assertEquals(10, p2.getSize());
+        assertTrue(p3.getContent().isEmpty());
+    }
+
+    @Test
     @DisplayName("测试最新区块列表分页")
     void testListLatestBlocks() {
         Page<Map<String, Object>> page = blockchainService.listLatestBlocks(1, 4);
@@ -146,7 +207,27 @@ class MockBlockchainServiceTest {
         assertEquals(10000, page.getTotalElements());
         assertEquals(0, page.getNumber());
         assertEquals(4, page.getSize());
-        assertEquals("GENESIS", page.getContent().get(0).get("blockType"));
+        assertEquals("REGULAR", page.getContent().get(0).get("blockType"));
+        assertEquals("carbon-channel", page.getContent().get(0).get("channel"));
+        assertNotNull(page.getContent().get(0).get("previousHash"));
         assertTrue(page.getContent().get(1).containsKey("blockHash"));
+    }
+
+    @Test
+    @DisplayName("G-02：区块 #0 为 GENESIS 且非正数/空分页参数不抛错")
+    void listLatestBlocks_genesisAndSafePagination() {
+        Page<Map<String, Object>> genesisPage = blockchainService.listLatestBlocks(2501, 4);
+        assertEquals(1, genesisPage.getContent().size());
+        assertEquals(0L, ((Number) genesisPage.getContent().get(0).get("blockNumber")).longValue());
+        assertEquals("GENESIS", genesisPage.getContent().get(0).get("blockType"));
+        assertEquals("", genesisPage.getContent().get(0).get("previousHash"));
+        assertEquals("carbon-channel", genesisPage.getContent().get(0).get("channel"));
+
+        Page<Map<String, Object>> clamped = blockchainService.listLatestBlocks(0, -1);
+        assertEquals(1, clamped.getContent().size());
+        assertEquals(10000L, ((Number) clamped.getContent().get(0).get("blockNumber")).longValue());
+
+        Page<Map<String, Object>> defaults = blockchainService.listLatestBlocks(null, null);
+        assertEquals(10, defaults.getContent().size());
     }
 }

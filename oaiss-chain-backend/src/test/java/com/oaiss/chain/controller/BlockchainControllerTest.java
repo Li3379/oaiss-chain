@@ -1,11 +1,15 @@
 package com.oaiss.chain.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.oaiss.chain.constant.ErrorCode;
 import com.oaiss.chain.exception.BlockchainException;
+import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.security.JwtTokenProvider;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.BlockchainServicePort;
 import com.oaiss.chain.service.CarbonService;
+import com.oaiss.chain.service.SearchService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -19,6 +23,8 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.HashMap;
@@ -57,6 +63,14 @@ class BlockchainControllerTest {
     // 上下文起不来——这也是「控制器还直传端口」会立刻变红的第一道闸。
     @MockBean
     private CarbonService carbonService;
+
+    @MockBean
+    private SearchService searchService;
+
+    @AfterEach
+    void clearSecurityContext() {
+        SecurityContextHolder.clearContext();
+    }
 
     // ==================== Check Status Tests ====================
 
@@ -141,6 +155,24 @@ class BlockchainControllerTest {
 
             assertThat(preAuthorize).isNotNull();
             assertThat(preAuthorize.value()).contains("ENTERPRISE");
+        }
+
+        @Test
+        @DisplayName("G-03：/blockchain/status 绝不含 chainTxsTotal 且不调用口径汇总")
+        void testCheckStatusNeverExposesChainTxsTotal() throws Exception {
+            Map<String, Object> statusData = new HashMap<>();
+            statusData.put("connected", true);
+            statusData.put("mode", "FABRIC");
+            when(blockchainService.checkConnection()).thenReturn(statusData);
+
+            mockMvc.perform(get("/blockchain/status")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.connected").value(true))
+                    .andExpect(jsonPath("$.data.chainTxsTotal").doesNotExist());
+
+            verify(searchService, never()).getChainLedgerSummary(any());
         }
     }
 
@@ -262,7 +294,8 @@ class BlockchainControllerTest {
         void testQueryBlockRestrictedToAdminAndThirdParty() throws Exception {
             // @WebMvcTest(addFilters=false) 不执行方法级 @PreAuthorize（见 08-PATTERNS.md Trap 6），
             // 因此断言注解字面量而非 HTTP 状态码。
-            var handler = BlockchainController.class.getMethod("queryBlock", Long.class);
+            var handler = BlockchainController.class.getMethod(
+                    "queryBlock", JwtUserDetails.class, Long.class);
             PreAuthorize preAuthorize = handler.getAnnotation(PreAuthorize.class);
 
             assertThat(preAuthorize).isNotNull();
@@ -505,12 +538,55 @@ class BlockchainControllerTest {
             // @WebMvcTest(addFilters=false) 不执行方法级 @PreAuthorize（见 08-PATTERNS.md Trap 6），
             // 因此断言注解字面量而非 HTTP 状态码。
             var handler = BlockchainController.class.getMethod(
-                    "listTransactions", Integer.class, Integer.class);
+                    "listTransactions", JwtUserDetails.class, Integer.class, Integer.class,
+                    String.class, Long.class, String.class, String.class, String.class);
             PreAuthorize preAuthorize = handler.getAnnotation(PreAuthorize.class);
 
             assertThat(preAuthorize).isNotNull();
             assertThat(preAuthorize.value()).doesNotContain("ENTERPRISE");
             assertThat(preAuthorize.value()).isEqualTo("hasAnyRole('ADMIN', 'THIRD_PARTY')");
+        }
+
+        @Test
+        @DisplayName("G-03：GET /blockchain/transactions 传入过滤参数时转发 7 参重载")
+        void testListTransactionsWithFiltersForwardsSevenArgs() throws Exception {
+            Map<String, Object> tx = Map.of("txHash", "abc123", "status", "INVALID", "function", "CreateTradeRecord");
+            Page<Map<String, Object>> page = new PageImpl<>(List.of(tx), PageRequest.of(0, 20), 1);
+            when(blockchainService.listTransactions(1, 20, "abc", 5L, "CreateTradeRecord", "INVALID", "TRD"))
+                    .thenReturn(page);
+
+            mockMvc.perform(get("/blockchain/transactions")
+                            .param("page", "1")
+                            .param("size", "20")
+                            .param("txHash", " abc ")
+                            .param("blockNumber", "5")
+                            .param("function", "CreateTradeRecord")
+                            .param("status", "INVALID")
+                            .param("keyword", " TRD ")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.content[0].txHash").value("abc123"));
+
+            verify(blockchainService).listTransactions(1, 20, "abc", 5L, "CreateTradeRecord", "INVALID", "TRD");
+            verify(blockchainService, never()).listTransactions(anyInt(), anyInt());
+        }
+
+        @Test
+        @DisplayName("G-03：过滤参数全为空白时回退 2 参 listTransactions")
+        void testListTransactionsBlankFiltersFallbackToTwoArgs() throws Exception {
+            Page<Map<String, Object>> emptyPage = new PageImpl<>(List.of(), PageRequest.of(0, 20), 0);
+            when(blockchainService.listTransactions(1, 20)).thenReturn(emptyPage);
+
+            mockMvc.perform(get("/blockchain/transactions")
+                            .param("txHash", "   ")
+                            .param("status", "")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+
+            verify(blockchainService).listTransactions(1, 20);
+            verify(blockchainService, never()).listTransactions(anyInt(), anyInt(), any(), any(), any(), any(), any());
         }
     }
 
@@ -591,12 +667,164 @@ class BlockchainControllerTest {
             // @WebMvcTest(addFilters=false) 不执行方法级 @PreAuthorize（见 08-PATTERNS.md Trap 6），
             // 因此断言注解字面量而非 HTTP 状态码。
             var handler = BlockchainController.class.getMethod(
-                    "listLatestBlocks", Integer.class, Integer.class);
+                    "listLatestBlocks", JwtUserDetails.class, Integer.class, Integer.class);
             PreAuthorize preAuthorize = handler.getAnnotation(PreAuthorize.class);
 
             assertThat(preAuthorize).isNotNull();
             assertThat(preAuthorize.value()).doesNotContain("ENTERPRISE");
             assertThat(preAuthorize.value()).isEqualTo("hasAnyRole('ADMIN', 'THIRD_PARTY')");
+        }
+    }
+
+    // ==================== G-03: Transaction Detail & Ledger Summary & Deactivated Regulator Tests ====================
+
+    @Nested
+    @DisplayName("G-03：交易详情、账本口径汇总与停用监管 403 守卫测试")
+    class ExplorerProGuardTests {
+
+        @Test
+        @DisplayName("G-03：GET /blockchain/transactions/{txHash} 调用 2 参 enrichChainTxWithDbRef 返回详情")
+        void testGetTransactionDetailEnrichesWithTwoArgs() throws Exception {
+            JwtUserDetails admin = JwtUserDetails.builder()
+                    .userId(1L).username("admin").roles(List.of("ADMIN")).enabled(true).build();
+            SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken(admin, null, admin.getAuthorities()));
+
+            Map<String, Object> rawDetail = Map.of(
+                    "txHash", "0xtx_detail_1",
+                    "function", "CreateCarbonReportV2",
+                    "status", "VALID"
+            );
+            Map<String, Object> enriched = new HashMap<>(rawDetail);
+            enriched.put("businessRef", Map.of(
+                    "entityType", "REPORT",
+                    "entityId", 12L,
+                    "businessNo", "CR-2026-012",
+                    "dbFound", true,
+                    "dbCurrentTxHashMatches", true,
+                    "source", "CHAIN_RECORD"
+            ));
+
+            when(blockchainService.isMockMode()).thenReturn(false);
+            when(blockchainService.queryTransactionByHash("0xtx_detail_1")).thenReturn(rawDetail);
+            when(searchService.enrichChainTxWithDbRef(eq(admin), eq(rawDetail))).thenReturn(enriched);
+
+            mockMvc.perform(get("/blockchain/transactions/{txHash}", "0xtx_detail_1")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.txHash").value("0xtx_detail_1"))
+                    .andExpect(jsonPath("$.data.businessRef.source").value("CHAIN_RECORD"))
+                    .andExpect(jsonPath("$.data.businessRef.dbFound").value(true));
+
+            verify(searchService).enrichChainTxWithDbRef(eq(admin), eq(rawDetail));
+
+            // 确认 SearchService.enrichChainTxWithDbRef 严格为 2 参签名
+            var enrichMethod = SearchService.class.getMethod(
+                    "enrichChainTxWithDbRef", JwtUserDetails.class, Map.class);
+            assertThat(enrichMethod.getParameterCount()).isEqualTo(2);
+        }
+
+        @Test
+        @DisplayName("G-03：GET /blockchain/transactions/{txHash} 链上未找到时抛 5004")
+        void testGetTransactionDetailNotFoundThrows5004() throws Exception {
+            when(blockchainService.isMockMode()).thenReturn(false);
+            when(blockchainService.queryTransactionByHash("0xmissing")).thenReturn(null);
+
+            mockMvc.perform(get("/blockchain/transactions/{txHash}", "0xmissing")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(ErrorCode.TX_QUERY_FAILED));
+        }
+
+        @Test
+        @DisplayName("G-03：GET /blockchain/transactions/{txHash} Mock 模式返回 data=null 与诚实提示")
+        void testGetTransactionDetailMockMode() throws Exception {
+            when(blockchainService.isMockMode()).thenReturn(true);
+
+            mockMvc.perform(get("/blockchain/transactions/{txHash}", "0xmock")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data").doesNotExist())
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Mock 模式")));
+
+            verify(blockchainService, never()).queryTransactionByHash(any());
+        }
+
+        @Test
+        @DisplayName("G-03：GET /blockchain/ledger-summary 返回账本与数据库口径汇总")
+        void testGetLedgerSummarySuccess() throws Exception {
+            Map<String, Object> summary = new HashMap<>();
+            summary.put("isMockMode", false);
+            summary.put("channel", "mychannel");
+            summary.put("chainBlocksTotal", 56L);
+            summary.put("chainTxsTotal", 64L);
+            summary.put("chainTxsValid", 57L);
+            summary.put("chainTxsInvalid", 7L);
+            summary.put("dbReportsTotal", 19L);
+            summary.put("dbTradesTotal", 27L);
+            when(searchService.getChainLedgerSummary(any())).thenReturn(summary);
+
+            mockMvc.perform(get("/blockchain/ledger-summary")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.chainBlocksTotal").value(56))
+                    .andExpect(jsonPath("$.data.chainTxsTotal").value(64))
+                    .andExpect(jsonPath("$.data.dbReportsTotal").value(19))
+                    .andExpect(jsonPath("$.data.dbTradesTotal").value(27));
+
+            verify(searchService).getChainLedgerSummary(any());
+        }
+
+        @Test
+        @DisplayName("G-03：getTransactionDetail 与 getLedgerSummary 仅 ADMIN/THIRD_PARTY 可达，严禁包含 ENTERPRISE")
+        void testNewExplorerEndpointsRestrictedFromEnterprise() throws Exception {
+            var detailMethod = BlockchainController.class.getMethod(
+                    "getTransactionDetail", JwtUserDetails.class, String.class);
+            PreAuthorize detailAuth = detailMethod.getAnnotation(PreAuthorize.class);
+            assertThat(detailAuth).isNotNull();
+            assertThat(detailAuth.value()).doesNotContain("ENTERPRISE");
+            assertThat(detailAuth.value()).isEqualTo("hasAnyRole('ADMIN', 'THIRD_PARTY')");
+
+            var summaryMethod = BlockchainController.class.getMethod(
+                    "getLedgerSummary", JwtUserDetails.class);
+            PreAuthorize summaryAuth = summaryMethod.getAnnotation(PreAuthorize.class);
+            assertThat(summaryAuth).isNotNull();
+            assertThat(summaryAuth.value()).doesNotContain("ENTERPRISE");
+            assertThat(summaryAuth.value()).isEqualTo("hasAnyRole('ADMIN', 'THIRD_PARTY')");
+        }
+
+        @Test
+        @DisplayName("G-03：停用第三方监管（status==0）访问 6 个区块链穿透端点统一返回 HTTP 403")
+        void testDeactivatedThirdPartyForbiddenAcrossAllSixEndpoints() throws Exception {
+            JwtUserDetails disabledTp = JwtUserDetails.builder()
+                    .userId(902L).username("tp_disabled").roles(List.of("THIRD_PARTY")).enabled(true).build();
+            SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken(disabledTp, null, disabledTp.getAuthorities()));
+
+            doThrow(new BusinessException(ErrorCode.PERMISSION_DENIED, "机构已被禁用"))
+                    .when(searchService).assertActiveThirdPartyIfApplicable(eq(disabledTp));
+
+            for (String uri : List.of(
+                    "/blockchain/block/1",
+                    "/blockchain/report/1",
+                    "/blockchain/transactions",
+                    "/blockchain/transactions/0xabc",
+                    "/blockchain/blocks/latest",
+                    "/blockchain/ledger-summary")) {
+                mockMvc.perform(get(uri).contentType(MediaType.APPLICATION_JSON))
+                        .andExpect(status().isForbidden())
+                        .andExpect(jsonPath("$.code").value(ErrorCode.PERMISSION_DENIED));
+            }
+
+            verify(blockchainService, never()).queryBlock(any());
+            verify(carbonService, never()).getReportChainSnapshot(any(), any());
+            verify(blockchainService, never()).listTransactions(any(), any());
+            verify(blockchainService, never()).queryTransactionByHash(any());
+            verify(blockchainService, never()).listLatestBlocks(any(), any());
+            verify(searchService, never()).getChainLedgerSummary(any());
         }
     }
 }

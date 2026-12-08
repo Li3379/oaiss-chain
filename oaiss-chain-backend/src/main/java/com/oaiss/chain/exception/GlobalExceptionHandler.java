@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -327,6 +328,53 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
                 .body(ApiResponse.error(ErrorCode.PARAM_ERROR, resolveMessage(ex.getMessage())));
+    }
+
+    // ==================== 上游依赖异常处理 ====================
+
+    /**
+     * 处理 {@link ResponseStatusException}（目前唯一生产者是 CopilotController 的 ML 转发）。
+     *
+     * <p><b>为什么必须有这个分支（E1 缺陷）</b>：CopilotController 把 ML 服务的 401
+     * 与不可达统一翻成 {@code ResponseStatusException(502)} 后抛出。此前本处理器没有
+     * 该异常的处理器，于是它落进兜底 {@code Exception} 分支，变成
+     * <b>HTTP 500 + code 1000（SYSTEM_ERROR）</b>——与「数据库炸了」完全同款的信封与文案。
+     * 而这条 AI 采购建议是交易页进入时自动触发的<b>非阻塞</b>能力，失败时页面依然可用，
+     * 用户却被告知系统故障。同时 PRO §8.3 规定的 {@code 6000 ML_SERVICE_UNAVAILABLE}
+     * 全仓从未被抛出过，前端也就没有可依赖的「AI 暂不可用」判据。</p>
+     *
+     * <p><b>为什么用 502/503/504 判定而不是直接全部转 6000</b>：这三个状态码的语义是
+     * 「上游依赖没给出有效响应」，与 ML/AI 服务失败一一对应；其它状态码
+     * （如 4xx）属于调用方问题，套上 6000 会把「你请求错了」说成「AI 挂了」。
+     * 上游给出的 reason 只写日志：里面可能出现 {@code ML_SERVICE_SECRET}
+     * 这类部署细节，不得回给终端用户。</p>
+     */
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ApiResponse<Void>> handleResponseStatusException(
+            ResponseStatusException ex, HttpServletRequest request) {
+        HttpStatus status = HttpStatus.resolve(ex.getStatusCode().value());
+        if (status == null) {
+            status = HttpStatus.INTERNAL_SERVER_ERROR;
+        }
+        log.warn("上游服务异常: {} - {} - {}", request.getRequestURI(), status.value(), ex.getReason());
+
+        if (status == HttpStatus.BAD_GATEWAY
+                || status == HttpStatus.SERVICE_UNAVAILABLE
+                || status == HttpStatus.GATEWAY_TIMEOUT) {
+            // 保持 502/503/504 的传输层语义（上游网关失败），业务码归 6000。
+            return ResponseEntity
+                    .status(status)
+                    .body(ApiResponse.error(ErrorCode.ML_SERVICE_UNAVAILABLE,
+                            resolveMessage(ErrorMessage.ML_SERVICE_UNAVAILABLE)));
+        }
+
+        // 非上游故障：保留异常声明的状态码，不退回 500 —— 否则 4xx 会被说成系统故障。
+        int code = status.is4xxClientError() ? ErrorCode.PARAM_ERROR : ErrorCode.SYSTEM_ERROR;
+        String rawReason = ex.getReason();
+        String message = rawReason != null && !rawReason.isBlank()
+                ? resolveMessage(rawReason)
+                : resolveMessage(ErrorMessage.SYSTEM);
+        return ResponseEntity.status(status).body(ApiResponse.error(code, message));
     }
 
     // ==================== 未知异常处理 ====================

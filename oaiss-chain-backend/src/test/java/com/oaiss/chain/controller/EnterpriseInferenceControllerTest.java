@@ -156,6 +156,30 @@ class EnterpriseInferenceControllerTest {
         verify(enterpriseInferenceService).inferEnterprise(eq(1L), any());
     }
 
+    /**
+     * 回归（监管闭环凭证）：`inferredAt` 必须作为**字符串**出现在响应体里。
+     *
+     * <p><b>为什么单独锁一次序列化</b>：{@code inferredAt} 是 {@code LocalDateTime}。
+     * 只要 MVC 侧少了 JavaTimeModule（或有人把它关掉），Jackson 会把它序列化成
+     * 数字数组 {@code [2026,12,1,10,0,0]}，前端 {@code formatDateTime} 会把它当字符串
+     * 截断成一片乱码——凭证上的「推断时间」直接失效，而 {@code @WebMvcTest} 的
+     * 其它断言（complianceStatus / confidence）全都照样通过，缺陷会被漏掉。</p>
+     */
+    @Test
+    @DisplayName("GET /predict/enterprise/{id}/inference - inferredAt 以字符串回传（监管凭证可追溯）")
+    @WithMockUser(roles = "THIRD_PARTY")
+    void inferEnterprise_inferredAtSerializedAsString() throws Exception {
+        EnterpriseInferenceResponse withTime = compliant(1L);
+        withTime.setInferredAt(java.time.LocalDateTime.of(2026, 12, 1, 10, 0, 0));
+        when(enterpriseInferenceService.inferEnterprise(eq(1L), any())).thenReturn(withTime);
+
+        mockMvc.perform(get("/predict/enterprise/1/inference")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.inferredAt").isString())
+                .andExpect(jsonPath("$.data.inferredAt").value("2026-12-01T10:00:00"));
+    }
+
     @Test
     @DisplayName("GET /predict/enterprise/{id}/inference - ADMIN 放行")
     @WithMockUser(roles = "ADMIN")

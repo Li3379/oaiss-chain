@@ -9,6 +9,7 @@ import com.oaiss.chain.exception.BusinessException;
 import com.oaiss.chain.security.JwtUserDetails;
 import com.oaiss.chain.service.RegulatoryFindingService;
 import com.oaiss.chain.service.ml.EnterpriseInferenceService;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
@@ -43,6 +44,9 @@ import java.time.LocalDate;
 @RestController
 @RequestMapping("/regulatory")
 @RequiredArgsConstructor
+@SuppressFBWarnings(
+        value = "EI_EXPOSE_REP2",
+        justification = "构造器注入的是 Spring 单例服务 Bean，Lombok 持有引用是框架约定。")
 public class RegulatoryFindingController {
 
     private final RegulatoryFindingService findingService;
@@ -53,12 +57,16 @@ public class RegulatoryFindingController {
     private final EnterpriseInferenceService enterpriseInferenceService;
 
     /**
-     * 【业务功能】：分页查询未处置线索（监管工作台主视图）
+     * 【业务功能】：分页查询线索（默认未处置；可回看已处置）
+     *
+     * <p><b>处置回看（T2）：</b>只查未处置时，监管处置完一条线索它就彻底消失，
+     * 审计无法回答「这条是谁在什么时候处理的」。三个可选参数由服务层解释，
+     * 本层只做透传（Controller 不承载查询口径）。</p>
      */
     @AuditLog(module = "监管线索", action = "LIST_FINDINGS", description = "监管线索 查询")
     @GetMapping("/findings")
     @PreAuthorize("hasAnyRole('THIRD_PARTY', 'ADMIN')")
-    @Operation(summary = "查询未处置线索", description = "按严重等级排序返回未处置线索")
+    @Operation(summary = "查询线索", description = "默认按严重等级排序返回未处置线索；可按处置状态回看历史")
     @ApiResponses(value = {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "查询成功"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "无权限")
@@ -66,8 +74,12 @@ public class RegulatoryFindingController {
     @SecurityRequirement(name = "Bearer Authentication")
     public ApiResponse<Page<RegulatoryFinding>> listFindings(
             @Parameter(description = "页码（从1开始）", example = "1") @RequestParam(defaultValue = "1") Integer page,
-            @Parameter(description = "每页大小", example = "20") @RequestParam(defaultValue = "20") Integer size) {
-        return ApiResponse.success(findingService.listUnresolved(page, size));
+            @Parameter(description = "每页大小", example = "20") @RequestParam(defaultValue = "20") Integer size,
+            @Parameter(description = "处置状态：true=仅已处置，false=仅待处置，不传=按 all 决定")
+            @RequestParam(required = false) Boolean resolved,
+            @Parameter(description = "true=返回全部（含已处置）；仅在未传 resolved 时生效")
+            @RequestParam(defaultValue = "false") boolean all) {
+        return ApiResponse.success(findingService.listFindings(page, size, resolved, all));
     }
 
     /**

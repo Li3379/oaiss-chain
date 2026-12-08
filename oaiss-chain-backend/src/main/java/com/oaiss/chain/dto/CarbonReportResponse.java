@@ -1,5 +1,6 @@
 package com.oaiss.chain.dto;
 
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -18,6 +19,9 @@ import java.util.List;
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
+@SuppressFBWarnings(
+        value = {"EI_EXPOSE_REP", "EI_EXPOSE_REP2"},
+        justification = "响应 DTO：内部集合与嵌套 DTO 仅供单次 JSON 序列化，不做防御拷贝以避免额外分配。")
 public class CarbonReportResponse {
 
     private Long id;

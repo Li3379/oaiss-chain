@@ -1,6 +1,7 @@
 package com.oaiss.chain.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.oaiss.chain.dto.ReviewRequest;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.entity.ReportChainRecord;
@@ -10,6 +11,7 @@ import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.ReportChainRecordRepository;
 import com.oaiss.chain.repository.ReportReviewHistoryRepository;
 import com.oaiss.chain.repository.UserRepository;
+import com.oaiss.chain.security.JwtUserDetails;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -17,6 +19,8 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -217,5 +221,69 @@ class CarbonChainDoubleWriteTest {
         assertNull(report.getOnChainAt(), "catch 必须清空上链时间");
         // 关键断言：已写入的存证行必须被同一分支清掉，否则留下单边状态（T-18-21）
         verify(reportChainRecordRepository).delete(existing);
+    }
+
+    @Test
+    @DisplayName("G-05: certifyReport 驳回清空主表哈希时，将既有存证记录标记为 CERTIFY_REJECTED 且保留历史 txHash")
+    void certifyReject_marksExistingChainRecordAsCertifyRejected() {
+        report.setStatus(ReportStatusEnum.ON_CHAIN.getCode());
+        report.setBlockchainTxHash(TX_HASH);
+        report.setOnChainAt(LocalDateTime.now());
+
+        ReportChainRecord existing = ReportChainRecord.builder()
+                .entityType(ReportChainRecord.ENTITY_TYPE_REPORT)
+                .entityId(REPORT_ID)
+                .txHash(TX_HASH)
+                .build();
+        existing.setId(55L);
+        when(reportChainRecordRepository
+                .findByEntityTypeAndEntityIdAndDeletedFalse(ReportChainRecord.ENTITY_TYPE_REPORT, REPORT_ID))
+                .thenReturn(Optional.of(existing));
+
+        JwtUserDetails adminUser = JwtUserDetails.builder()
+                .userId(99L)
+                .username("admin")
+                .roles(List.of("ADMIN"))
+                .build();
+        ReviewRequest rejectRequest = new ReviewRequest(
+                REPORT_ID, ReportStatusEnum.REJECTED.getCode(), "核查复核驳回");
+
+        carbonService.certifyReport(adminUser, rejectRequest);
+
+        assertEquals(ReportStatusEnum.REJECTED.getCode(), report.getStatus());
+        assertNull(report.getBlockchainTxHash(), "驳回必须清空主表哈希");
+        assertNull(report.getOnChainAt(), "驳回必须清空主表上链时间");
+
+        ReportChainRecord saved = captureSavedRecord();
+        assertSame(existing, saved);
+        assertEquals(TX_HASH, saved.getTxHash(), "存证行必须保留历史 txHash 审计线索");
+        assertEquals("CERTIFY_REJECTED", saved.getChainMark());
+        assertEquals("认证复核驳回，主表哈希已清理", saved.getChainMarkReason());
+        assertEquals(99L, saved.getMarkedBy());
+    }
+
+    @Test
+    @DisplayName("G-05: 原 CERTIFY_REJECTED 记录重新上链后显式清零 chainMark 与 chainMarkReason")
+    void rechainAfterCertifyRejected_clearsChainMarkAndReason() {
+        ReportChainRecord rejectedRecord = ReportChainRecord.builder()
+                .entityType(ReportChainRecord.ENTITY_TYPE_REPORT)
+                .entityId(REPORT_ID)
+                .txHash("tx_old_rejected")
+                .chainMark("CERTIFY_REJECTED")
+                .chainMarkReason("认证复核驳回，主表哈希已清理")
+                .build();
+        rejectedRecord.setId(55L);
+        when(reportChainRecordRepository
+                .findByEntityTypeAndEntityIdAndDeletedFalse(ReportChainRecord.ENTITY_TYPE_REPORT, REPORT_ID))
+                .thenReturn(Optional.of(rejectedRecord));
+        when(blockchainService.commitReportSnapshot(any())).thenReturn("tx_rechained_new");
+
+        invokeSideEffects();
+
+        ReportChainRecord saved = captureSavedRecord();
+        assertSame(rejectedRecord, saved);
+        assertEquals("tx_rechained_new", saved.getTxHash());
+        assertNull(saved.getChainMark(), "重新上链后 chainMark 必须被显式清零");
+        assertNull(saved.getChainMarkReason(), "重新上链后 chainMarkReason 必须被显式清零");
     }
 }

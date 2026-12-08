@@ -37,8 +37,9 @@
 ## 校验
 
 `oaiss-chain-backend/src/test/java/com/oaiss/chain/config/FlywayBaselineContractTest.java`
-把这些约束做成了可执行断言：`db/migration/` 恰好 4 个 `.sql`（V1–V4；V4 为 2026-11-28 的
-`signature_key_id` 迁移，由 AC-1 引入）、本目录恰好 27 个 `.sql`、
+把这些约束做成了可执行断言：`db/migration/` 恰好 5 个 `.sql`（V1–V5；V4 为 2026-11-28 的
+`signature_key_id` 迁移，由 AC-1 引入；V5 为 2026-12-01 的 `trade_audit` 唯一键，
+由 A4 引入）、本目录恰好 27 个 `.sql`、
 且本目录的规范化绝对路径不是 `db/migration/` 的子路径。
 
 `scripts/gates/doc-verify.mjs` 也断言本目录（27 个文件 + 版本集合精确匹配），

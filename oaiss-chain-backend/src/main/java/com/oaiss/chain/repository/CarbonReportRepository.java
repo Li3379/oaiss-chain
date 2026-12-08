@@ -26,6 +26,11 @@ public interface CarbonReportRepository extends JpaRepository<CarbonReport, Long
     Optional<CarbonReport> findByReportNo(String reportNo);
 
     /**
+     * 根据报告编号查询未删除报告
+     */
+    Optional<CarbonReport> findByReportNoAndDeletedFalse(String reportNo);
+
+    /**
      * 按主键查询未删除报告。
      *
      * <p>BaseEntity 未声明 {@code @SQLRestriction}，继承的 {@code findById} 不会过滤软删除行，
@@ -121,6 +126,19 @@ public interface CarbonReportRepository extends JpaRepository<CarbonReport, Long
             @Param("keyword") String keyword,
             Pageable pageable);
 
+    /**
+     * 综合搜索（包含区块链交易哈希，仅 ADMIN / 有效 THIRD_PARTY 调用）
+     */
+    @Query("SELECT r FROM CarbonReport r WHERE r.deleted = false " +
+            "AND (:enterpriseId IS NULL OR r.enterpriseId = :enterpriseId) " +
+            "AND (:status IS NULL OR r.status = :status) " +
+            "AND (:keyword IS NULL OR r.title LIKE %:keyword% OR r.reportNo LIKE %:keyword% OR r.blockchainTxHash LIKE %:keyword%)")
+    Page<CarbonReport> searchIncludingTxHash(
+            @Param("enterpriseId") Long enterpriseId,
+            @Param("status") Integer status,
+            @Param("keyword") String keyword,
+            Pageable pageable);
+
     @Query("SELECT r FROM CarbonReport r WHERE r.deleted = false " +
             "AND r.enterpriseId = :enterpriseId " +
             "AND (:status IS NULL OR r.status = :status) " +
@@ -137,6 +155,16 @@ public interface CarbonReportRepository extends JpaRepository<CarbonReport, Long
      * 统计指定状态的报告数量
      */
     long countByStatusAndDeletedFalse(Integer status);
+
+    /**
+     * 统计未删除报告总数
+     */
+    long countByDeletedFalse();
+
+    /**
+     * 统计已写入链上哈希的未删除报告数
+     */
+    long countByBlockchainTxHashIsNotNullAndDeletedFalse();
 
     /**
      * 根据多个状态分页查询

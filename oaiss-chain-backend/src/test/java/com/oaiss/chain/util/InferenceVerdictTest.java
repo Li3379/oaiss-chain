@@ -169,6 +169,36 @@ class InferenceVerdictTest {
         assertEquals(InferenceVerdict.COMPLIANT, InferenceVerdict.of("1.0.0", " Compliant ", false));
     }
 
+    // ==================== 10. 数据不全（结果真实性） ====================
+
+    /**
+     * 回归：关键特征多数取默认值（dataCompleteness=partial）时，模型仍会输出
+     * at_risk / non_compliant，但那是常量推出来的结论。verdict 必须收口为 unknown，
+     * 否则「几乎没有数据的企业」会拿到 CRITICAL 级线索，与真实数据算出的结论同形。
+     */
+    @Test
+    @DisplayName("数据不全优先于一切：partial 时即使 non_compliant 也判 unknown，且不判风险")
+    void partialData_overridesEveryModelSignal() {
+        for (String completeness : new String[] {"partial", "PARTIAL", " Partial "}) {
+            String verdict = InferenceVerdict.of("1.0.0", "non_compliant", true, completeness);
+            assertEquals(InferenceVerdict.UNKNOWN, verdict,
+                    "dataCompleteness=" + completeness + " 时不得给出任何等级");
+            assertFalse(InferenceVerdict.isRisk(verdict), "数据不全不得落线索");
+            assertNull(InferenceVerdict.severity(verdict));
+        }
+    }
+
+    @Test
+    @DisplayName("complete / null（旧后端）不改变既有口径")
+    void completeData_keepsOriginalVerdict() {
+        assertEquals(InferenceVerdict.NON_COMPLIANT,
+                InferenceVerdict.of("1.0.0", "non_compliant", false, "complete"));
+        assertEquals(InferenceVerdict.NON_COMPLIANT,
+                InferenceVerdict.of("1.0.0", "non_compliant", false, null));
+        assertEquals(InferenceVerdict.AT_RISK,
+                InferenceVerdict.of("1.0.0", "at_risk", false, "COMPLETE"));
+    }
+
     // ==================== 便捷重载 ====================
 
     @Test

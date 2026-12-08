@@ -3,6 +3,7 @@ package com.oaiss.chain.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oaiss.chain.entity.CarbonReport;
 import com.oaiss.chain.entity.OutboxMessage;
+import com.oaiss.chain.entity.ReportChainRecord;
 import com.oaiss.chain.entity.Transaction;
 import com.oaiss.chain.repository.CarbonReportRepository;
 import com.oaiss.chain.repository.OutboxMessageRepository;
@@ -12,10 +13,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.Pageable;
 
 import java.time.LocalDateTime;
@@ -31,6 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -62,6 +67,9 @@ class OutboxServiceTest {
     @Mock
     private ReportChainRecordRepository reportChainRecordRepository;
 
+    @Mock
+    private ObjectProvider<OutboxService> selfProvider;
+
     /** 真实 mapper：快照构建要从 emissionData 原文里取过程排放三项 */
     @Spy
     private ObjectMapper objectMapper = new ObjectMapper();
@@ -76,6 +84,8 @@ class OutboxServiceTest {
 
     @BeforeEach
     void setUp() {
+        lenient().when(selfProvider.getIfAvailable(any())).thenReturn(outboxService);
+
         testReport = CarbonReport.builder()
                 .enterpriseId(1L)
                 .submitterId(1L)
@@ -161,11 +171,11 @@ class OutboxServiceTest {
     }
 
     @Test
-    @DisplayName("processMessage-交易存证成功回写哈希并标记SENT")
+    @DisplayName("processMessage-交易存证成功回写哈希、双写ReportChainRecord(TRADE)并标记SENT")
     void testProcessMessageTradeSuccess() {
         when(outboxMessageRepository.findById(2L)).thenReturn(Optional.of(tradeMessage));
         when(blockchainService.commitTradeToChain(eq(201L), anyString())).thenReturn("tx_trade_hash_201");
-        when(transactionRepository.findById(201L)).thenReturn(Optional.of(testTransaction));
+        when(transactionRepository.findByIdAndDeletedFalse(201L)).thenReturn(Optional.of(testTransaction));
         when(outboxMessageRepository.save(any(OutboxMessage.class))).thenAnswer(inv -> inv.getArgument(0));
 
         boolean ok = outboxService.processMessage(2L);
@@ -176,6 +186,105 @@ class OutboxServiceTest {
         assertEquals("tx_trade_hash_201", testTransaction.getBlockchainTxHash());
         verify(transactionRepository, times(1)).save(testTransaction);
         verify(outboxMessageRepository, times(1)).save(tradeMessage);
+
+        ArgumentCaptor<ReportChainRecord> recordCaptor = ArgumentCaptor.forClass(ReportChainRecord.class);
+        verify(reportChainRecordRepository, times(1)).save(recordCaptor.capture());
+        ReportChainRecord savedRecord = recordCaptor.getValue();
+        assertEquals(ReportChainRecord.ENTITY_TYPE_TRADE, savedRecord.getEntityType());
+        assertEquals(201L, savedRecord.getEntityId());
+        assertEquals("tx_trade_hash_201", savedRecord.getTxHash());
+        assertNull(savedRecord.getChainMark());
+        assertNull(savedRecord.getChainMarkReason());
+    }
+
+    @Test
+    @DisplayName("processMessage-交易已有txHash时幂等短路不重复写链，并补齐ReportChainRecord与清标")
+    void testProcessMessageTradeAlreadyHasTxHashShortCircuits() {
+        testTransaction.setBlockchainTxHash("tx_existing_trade_201");
+        ReportChainRecord dirtyRecord = ReportChainRecord.builder()
+                .entityType(ReportChainRecord.ENTITY_TYPE_TRADE)
+                .entityId(201L)
+                .txHash("tx_old")
+                .chainMark("HISTORICAL_MOCK")
+                .chainMarkReason("dirty")
+                .build();
+        when(outboxMessageRepository.findById(2L)).thenReturn(Optional.of(tradeMessage));
+        when(transactionRepository.findByIdAndDeletedFalse(201L)).thenReturn(Optional.of(testTransaction));
+        when(reportChainRecordRepository.findByEntityTypeAndEntityIdAndDeletedFalse(
+                ReportChainRecord.ENTITY_TYPE_TRADE, 201L)).thenReturn(Optional.of(dirtyRecord));
+        when(outboxMessageRepository.save(any(OutboxMessage.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        boolean ok = outboxService.processMessage(2L);
+
+        assertTrue(ok);
+        assertEquals(OutboxService.STATUS_SENT, tradeMessage.getStatus());
+        verify(blockchainService, never()).commitTradeToChain(any(), any());
+        verify(transactionRepository, never()).save(any());
+
+        ArgumentCaptor<ReportChainRecord> recordCaptor = ArgumentCaptor.forClass(ReportChainRecord.class);
+        verify(reportChainRecordRepository, times(1)).save(recordCaptor.capture());
+        ReportChainRecord saved = recordCaptor.getValue();
+        assertEquals("tx_existing_trade_201", saved.getTxHash());
+        assertNull(saved.getChainMark());
+        assertNull(saved.getChainMarkReason());
+    }
+
+    @Test
+    @DisplayName("processMessage-交易提交返回null/空白（如Mock模式）时不得标SENT并进入重试")
+    void testProcessMessageTradeBlankTxHashRetries() {
+        when(outboxMessageRepository.findById(2L)).thenReturn(Optional.of(tradeMessage));
+        when(transactionRepository.findByIdAndDeletedFalse(201L)).thenReturn(Optional.of(testTransaction));
+        when(blockchainService.commitTradeToChain(eq(201L), anyString())).thenReturn(null);
+        when(outboxMessageRepository.save(any(OutboxMessage.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        boolean ok = outboxService.processMessage(2L);
+
+        assertFalse(ok);
+        assertEquals(OutboxService.STATUS_FAILED, tradeMessage.getStatus());
+        assertEquals(1, tradeMessage.getRetryCount());
+        verify(reportChainRecordRepository, never()).save(any());
+        verify(transactionRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("processMessage-交易不存在或已删除时拒绝上链并记失败")
+    void testProcessMessageTradeNotFoundOrDeletedFails() {
+        when(outboxMessageRepository.findById(2L)).thenReturn(Optional.of(tradeMessage));
+        when(transactionRepository.findByIdAndDeletedFalse(201L)).thenReturn(Optional.empty());
+        when(outboxMessageRepository.save(any(OutboxMessage.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        boolean ok = outboxService.processMessage(2L);
+
+        assertFalse(ok);
+        assertEquals(OutboxService.STATUS_FAILED, tradeMessage.getStatus());
+        verify(blockchainService, never()).commitTradeToChain(any(), any());
+        verify(reportChainRecordRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("processMessage-报告重提重新上链时显式清零CERTIFY_REJECTED标记")
+    void testProcessMessageReportClearsCertifyRejectedMark() {
+        ReportChainRecord rejectedRecord = ReportChainRecord.builder()
+                .entityType(ReportChainRecord.ENTITY_TYPE_REPORT)
+                .entityId(101L)
+                .txHash("tx_old")
+                .chainMark("CERTIFY_REJECTED")
+                .chainMarkReason("认证复核驳回，主表哈希已清理")
+                .build();
+        when(outboxMessageRepository.findById(1L)).thenReturn(Optional.of(reportMessage));
+        when(carbonReportRepository.findById(101L)).thenReturn(Optional.of(testReport));
+        when(blockchainService.commitReportSnapshot(any())).thenReturn("tx_rechained_101");
+        when(reportChainRecordRepository.findByEntityTypeAndEntityIdAndDeletedFalse(
+                ReportChainRecord.ENTITY_TYPE_REPORT, 101L)).thenReturn(Optional.of(rejectedRecord));
+        when(outboxMessageRepository.save(any(OutboxMessage.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        boolean ok = outboxService.processMessage(1L);
+
+        assertTrue(ok);
+        assertNull(rejectedRecord.getChainMark());
+        assertNull(rejectedRecord.getChainMarkReason());
+        assertEquals("tx_rechained_101", rejectedRecord.getTxHash());
+        verify(reportChainRecordRepository, times(1)).save(rejectedRecord);
     }
 
     @Test
@@ -187,12 +296,20 @@ class OutboxServiceTest {
         // 一笔已经成功的交易，而补救只会再撞 already exists，永不解开。
         // 注意：EndorseException 只带 "ABORTED: failed to endorse transaction"，
         // 拿不到 already exists 文本，所以判据必须是「目标是否已有哈希」。
+        Transaction beforeRaceCommit = Transaction.builder()
+                .tradeNo("TX20240101001")
+                .sellerId(1L)
+                .buyerId(2L)
+                .status(2)
+                .build();
+        beforeRaceCommit.setId(201L);
         testTransaction.setBlockchainTxHash("tx_already_on_chain");
         when(outboxMessageRepository.findById(2L)).thenReturn(Optional.of(tradeMessage));
+        when(transactionRepository.findByIdAndDeletedFalse(201L))
+                .thenReturn(Optional.of(beforeRaceCommit), Optional.of(testTransaction));
         when(blockchainService.commitTradeToChain(eq(201L), anyString()))
                 .thenThrow(new RuntimeException(
                         "智能合约执行错误: CreateTradeRecord - io.grpc.StatusRuntimeException: ABORTED: failed to endorse transaction"));
-        when(transactionRepository.findById(201L)).thenReturn(Optional.of(testTransaction));
         when(outboxMessageRepository.save(any(OutboxMessage.class))).thenAnswer(inv -> inv.getArgument(0));
 
         boolean ok = outboxService.processMessage(2L);
@@ -211,7 +328,7 @@ class OutboxServiceTest {
         when(outboxMessageRepository.findById(2L)).thenReturn(Optional.of(tradeMessage));
         when(blockchainService.commitTradeToChain(eq(201L), anyString()))
                 .thenThrow(new RuntimeException("ABORTED: failed to endorse transaction"));
-        when(transactionRepository.findById(201L)).thenReturn(Optional.of(testTransaction));
+        when(transactionRepository.findByIdAndDeletedFalse(201L)).thenReturn(Optional.of(testTransaction));
         when(outboxMessageRepository.save(any(OutboxMessage.class))).thenAnswer(inv -> inv.getArgument(0));
 
         boolean ok = outboxService.processMessage(2L);
@@ -275,6 +392,20 @@ class OutboxServiceTest {
 
         verify(outboxMessageRepository, times(1)).findPendingOrRetryableMessages(any(), any());
         assertEquals(OutboxService.STATUS_SENT, reportMessage.getStatus());
+    }
+
+    @Test
+    @DisplayName("scheduleRetryPendingMessages-通过ObjectProvider自代理调用processMessage以保留@Transactional")
+    void testScheduleRetryUsesSelfProviderProxy() {
+        OutboxService proxy = mock(OutboxService.class);
+        when(outboxMessageRepository.findPendingOrRetryableMessages(any(LocalDateTime.class), any(Pageable.class)))
+                .thenReturn(List.of(reportMessage));
+        when(selfProvider.getIfAvailable(any())).thenReturn(proxy);
+
+        outboxService.scheduleRetryPendingMessages();
+
+        verify(selfProvider, times(1)).getIfAvailable(any());
+        verify(proxy, times(1)).processMessage(1L);
     }
 
     @Test

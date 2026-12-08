@@ -20,9 +20,11 @@ import com.oaiss.chain.repository.MatchingResultRepository;
 import com.oaiss.chain.repository.QuotaAccountRepository;
 import com.oaiss.chain.repository.TradeAuditRepository;
 import com.oaiss.chain.repository.TransactionRepository;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -56,6 +58,9 @@ import java.util.Locale;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+@SuppressFBWarnings(
+        value = "EI_EXPOSE_REP2",
+        justification = "构造器注入的是 Spring 单例仓储、服务与事件发布器 Bean，Lombok 持有引用是框架约定。")
 public class TradeAuditService {
 
     private final TransactionRepository transactionRepository;
@@ -102,12 +107,30 @@ public class TradeAuditService {
     /**
      * 创建待审记录。由撮合路径在分流器判定需要人工审核时调用。
      *
+     * <p><b>为什么必须防重（A4）：</b>工单是结算的凭据——每张待审工单被「通过」都会
+     * 走一次 {@link #approve} 的完整结算。同一笔交易若产生两张待审工单，两次通过
+     * 就是两次扣款/划转，钱凭空多出来。两道闸：
+     * <ol>
+     *   <li>前置查重：同交易已有待审工单则显式失败。刻意<b>不</b>做成幂等返回旧单——
+     *       幂等返回会让调用方以为「这笔是我刚建的」，掩盖状态机本该拦住的那次重复确认；</li>
+     *   <li>库层唯一索引 {@code uk_trade_audit_trade_status (trade_id, audit_status)}：
+     *       并发下两个事务都可能通过前置查重，最后一道由数据库拒绝。</li>
+     * </ol>
+     *
      * @param tradeId     交易ID
      * @param riskReasons 分流器给出的风险理由列表
      */
     @Transactional
     public TradeAudit createPendingAudit(Long tradeId, List<String> riskReasons) {
         Transaction trade = loadTrade(tradeId);
+
+        tradeAuditRepository
+                .findFirstByTradeIdAndAuditStatusAndDeletedFalse(tradeId, TradeAudit.AUDIT_PENDING)
+                .ifPresent(existing -> {
+                    throw new BusinessException(ErrorCode.ORDER_ALREADY_EXISTS,
+                            "该交易已有待审核工单，不可重复建单（tradeId=" + tradeId
+                                    + ", auditId=" + existing.getId() + "）");
+                });
 
         trade.setAuditStatus(TradeAudit.AUDIT_PENDING);
         transactionRepository.save(trade);
@@ -117,7 +140,14 @@ public class TradeAuditService {
                 .auditStatus(TradeAudit.AUDIT_PENDING)
                 .riskReasons(toJsonArray(riskReasons))
                 .build();
-        return tradeAuditRepository.save(record);
+        try {
+            return tradeAuditRepository.save(record);
+        } catch (DataIntegrityViolationException e) {
+            // 前置查重没拦住（并发事务尚未提交）→ 唯一索引兜底。
+            // 保留 cause：日志里要能区分唯一键冲突与非空/外键等其它完整性违规。
+            throw new BusinessException(ErrorCode.ORDER_ALREADY_EXISTS,
+                    "该交易已有待审核工单，不可重复建单（tradeId=" + tradeId + "）", e);
+        }
     }
 
     /**

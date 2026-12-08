@@ -28,6 +28,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -444,6 +445,26 @@ class CopilotControllerTest {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.llm_configured").value(false))
                 .andExpect(jsonPath("$.data.primary_backend").value("rule_engine"));
+    }
+
+    @Test
+    @DisplayName("POST /copilot/procurement-advice - ML 401 时回 502/6000，而不是 500/1000 的「系统故障」")
+    void procurementAdvice_whenMlRejectsSecret_returns6000NotSystemError() throws Exception {
+        // ML 侧密钥不匹配：forward 把 401 翻成 502 ResponseStatusException。
+        // 全局处理器若没有 ResponseStatusException 分支，这条异常会落进兜底 500 + 1000，
+        // 交易页自动触发的非阻塞 AI 建议失败就被说成整页系统故障（E1）。
+        when(responseSpec.bodyToMono(Map.class)).thenReturn(Mono.error(
+                WebClientResponseException.create(
+                        401, "Unauthorized", null, null, null)));
+        authenticateAs(enterpriseUser);
+
+        mockMvc.perform(post("/copilot/procurement-advice")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"current_emission\":4000,\"current_quota\":3500}"))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.code").value(6000))
+                // 部署细节（ML_SERVICE_SECRET）只进日志，不得回给终端用户
+                .andExpect(content().string(not(containsString("ML_SERVICE_SECRET"))));
     }
 }
 
