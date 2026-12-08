@@ -101,7 +101,9 @@ class CopilotService:
                         logger.warning(
                             "LLM endpoint %s returned empty content (finish_reason: %s)",
                             base_url,
-                            choices[0].get("finish_reason") if choices else "no_choices",
+                            choices[0].get("finish_reason")
+                            if choices
+                            else "no_choices",
                         )
                     else:
                         logger.warning(
@@ -228,11 +230,11 @@ class CopilotService:
 
         def _share(pct):
             # 避免渲染出「占比 未提供%」：算不出来就说算不出来
-            return '占比无法计算' if pct is None else '占比 ' + str(pct) + '%'
+            return "占比无法计算" if pct is None else "占比 " + str(pct) + "%"
 
         def _amount(v):
             # 只产出「22.00 吨」或「未提供」，标签由调用处的句子提供，避免「脱硫过程 22.00 吨」这类重复
-            return '未提供' if v is None else format(v, ',.2f') + ' 吨'
+            return "未提供" if v is None else format(v, ",.2f") + " 吨"
 
         def _max_pct():
             vals = [q for q in (s1_pct, s2_pct) if q is not None]
@@ -351,13 +353,21 @@ class CopilotService:
                     elif len(summary_part) < 60:
                         summary_part += " " + line
                 elif current_section == "findings":
-                    if line.startswith(("-", "*", "1", "2", "3", "4", "5", "6", "7", "8", "9", "第")):
-                        clean_item = line.lstrip("-*#123456789. 、").strip().replace("**", "")
+                    if line.startswith(
+                        ("-", "*", "1", "2", "3", "4", "5", "6", "7", "8", "9", "第")
+                    ):
+                        clean_item = (
+                            line.lstrip("-*#123456789. 、").strip().replace("**", "")
+                        )
                         if clean_item:
                             findings_part.append(clean_item)
                 elif current_section == "suggestions":
-                    if line.startswith(("-", "*", "1", "2", "3", "4", "5", "6", "7", "8", "9", "第")):
-                        clean_item = line.lstrip("-*#123456789. 、").strip().replace("**", "")
+                    if line.startswith(
+                        ("-", "*", "1", "2", "3", "4", "5", "6", "7", "8", "9", "第")
+                    ):
+                        clean_item = (
+                            line.lstrip("-*#123456789. 、").strip().replace("**", "")
+                        )
                         if clean_item:
                             suggestions_part.append(clean_item)
 
@@ -542,7 +552,9 @@ class CopilotService:
                             risk_level=risk,
                             estimated_cost=cost,
                             advice=str(adv).strip(),
-                            action_items=[str(a).strip().replace("**", "") for a in act[:4]],
+                            action_items=[
+                                str(a).strip().replace("**", "") for a in act[:4]
+                            ],
                             model_used=model_used,
                         )
             except Exception:
@@ -572,7 +584,9 @@ class CopilotService:
                     if line.startswith(
                         ("-", "*", "1", "2", "3", "4", "5", "6", "7", "8", "9", "第")
                     ):
-                        clean = line.lstrip("-*#123456789. 、").strip().replace("**", "")
+                        clean = (
+                            line.lstrip("-*#123456789. 、").strip().replace("**", "")
+                        )
                         if clean:
                             actions.append(clean)
                 else:
@@ -581,9 +595,7 @@ class CopilotService:
                     advice_lines.append(line)
 
             advice = (
-                "\n\n".join(advice_lines).strip()
-                if advice_lines
-                else llm_text.strip()
+                "\n\n".join(advice_lines).strip() if advice_lines else llm_text.strip()
             )
             if not actions:
                 if shortfall > 0:
@@ -594,7 +606,7 @@ class CopilotService:
                     ]
                 else:
                     actions = [
-                        f"评估结转与变现比例，可在 AI 碳价预测通道上轨分批挂出部分盈余配额获取溢价收益。",
+                        "评估结转与变现比例，可在 AI 碳价预测通道上轨分批挂出部分盈余配额获取溢价收益。",
                         "将核心盈余配额转入下一履约期储备账户，防范未来基准线收紧风险。",
                     ]
             return ProcurementAdviceResponse(

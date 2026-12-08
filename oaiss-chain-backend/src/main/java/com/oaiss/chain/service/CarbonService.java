@@ -663,7 +663,7 @@ public class CarbonService {
             //
             // allocateForReport 内部已完成「产量/机组/年度/基准值」四项校验，
             // 校验不过会抛异常，由下面的 catch 转成 PENDING_RETRY。
-            com.oaiss.chain.service.QuotaAllocationService.AllocationResult allocation =
+            QuotaAllocationService.AllocationResult allocation =
                     quotaAllocationService.allocateForReport(report.getId(), operatorUserId);
 
             BigDecimal quota = allocation.getQuotaAmount();

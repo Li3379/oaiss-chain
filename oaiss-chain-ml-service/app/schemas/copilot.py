@@ -28,7 +28,9 @@ class ReportAnalysisRequest(BaseModel):
         default=None, ge=0.0, description="Scope 2 emissions; None = not provided"
     )
     desulf_emission: float | None = Field(
-        default=None, ge=0.0, description="Desulfurization emissions; None = not provided"
+        default=None,
+        ge=0.0,
+        description="Desulfurization emissions; None = not provided",
     )
     emission_details: Any | None = Field(
         default=None, description="Structured emission details or JSON"

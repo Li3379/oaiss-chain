@@ -6,6 +6,7 @@ import com.oaiss.chain.repository.CreditEventRepository;
 import com.oaiss.chain.repository.EnterpriseRepository;
 import com.oaiss.chain.repository.RegulatoryFindingRepository;
 import com.oaiss.chain.repository.TradeAuditRepository;
+import com.oaiss.chain.service.ml.EnterpriseInferenceService;
 import com.oaiss.chain.util.InferenceVerdict;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -61,7 +62,7 @@ public class RegulatoryFindingService {
     /** 缺口判定改为按报告：配额 = 产量×基准值 只在报告上，不在企业余额上 */
     private final com.oaiss.chain.repository.CarbonReportRepository carbonReportRepository;
     /** 第 5 类线索（AI_COMPLIANCE_RISK）的判定来源：与显式生成路径同一套推断，不另造判据 */
-    private final com.oaiss.chain.service.ml.EnterpriseInferenceService enterpriseInferenceService;
+    private final EnterpriseInferenceService enterpriseInferenceService;
 
     /**
      * 系统核查主体：定时扫描没有登录用户，而 {@code EnterpriseInferenceService#inferEnterprise}
