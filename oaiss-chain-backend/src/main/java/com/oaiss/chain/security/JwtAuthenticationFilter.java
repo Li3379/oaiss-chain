@@ -135,8 +135,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         return;
                     }
                 } catch (RuntimeException e) {
-                    log.warn("Token blacklist cache unavailable, treating token as not blacklisted: {}",
-                            e.getMessage());
+                    // 参数含 e.getMessage()；显式守卫既满足 PMD GuardLogStatement，
+                    // 也避免每个请求在异常路径上无谓求值。
+                    if (log.isWarnEnabled()) {
+                        log.warn("Token blacklist cache unavailable, treating token as not blacklisted: {}",
+                                e.getMessage());
+                    }
                 }
             }
 

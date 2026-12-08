@@ -342,8 +342,11 @@ public class AuthService {
                 try {
                     blacklist.put(token, System.currentTimeMillis());
                 } catch (RuntimeException e) {
-                    log.warn("Token blacklist cache unavailable during logout, session revocation still applied: {}",
-                            e.getMessage());
+                    // 参数含 e.getMessage()；显式守卫满足 PMD GuardLogStatement。
+                    if (log.isWarnEnabled()) {
+                        log.warn("Token blacklist cache unavailable during logout, session revocation still applied: {}",
+                                e.getMessage());
+                    }
                 }
             }
         }
