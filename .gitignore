@@ -373,8 +373,13 @@ gui-test-screenshots/
 # 「docs/ 整体缺席时显式跳过并打印 SKIPPED」，不会因本规则而假红或假绿。
 /docs/
 
-# ----- 论文/图表一次性生成脚本（2026-12-08 退出跟踪，本地保留）-----
-# render_* / generate_* / reformat_* / patch_thesis_* 等排版工具，
+# ----- pencli/：UI 设计母版，成果物而非源码（2026-12-08 退出跟踪）-----
+# Pen 画布（4.6MB）+ 19 张页面交付图，共 11MB。与 docs/ 同性质：设计交付物。
+# 运行时用的是已复制进 src/assets/pen/ 的配图，不依赖本目录；
+# 两个对照脚本（compare-ac2 / capture-pen-audit）是本地设计核对工具，不在 CI 里。
+/oaiss-chain-frontend/pencli/
+
+# ----- 论文/图表一次性生成脚本（2026-12-08 退出跟踪，本地保留）-----# render_* / generate_* / reformat_* / patch_thesis_* 等排版工具，
 # 只对 docs/ 里的 docx 与架构图有用。docs/ 已不分发，它们失去对象；
 # 且门禁、CI、钩子、文档对它们零引用。留在磁盘备查，不进版本库。
 scripts/common/*thesis*.py
