@@ -13,36 +13,43 @@ const API_BASE = process.env.API_BASE_URL || 'http://localhost:8080/api/v1'
  * `expect(response.ok()).toBeTruthy()` 处失败，而报错只说 received=false，
  * 看不出是 401。
  *
- * 这里统一注入企业账号的 token，避免每个用例重复登录。
+ * **角色说明（2026-12-08 修）**：v3.0 起企业主路径改为「两数填报」，
+ * `CarbonController#calculatePowerGeneration/PowerGrid` 加了
+ * `@PreAuthorize("hasAnyRole('ADMIN','REVIEWER')")`——这两个端点退回为
+ * 「内部核算工具」，企业账号调用会得到 403。
+ *
+ * 本文件此前一直用企业账号登录，于是 4 个正例全部在 `expect(response.ok())`
+ * 处失败（403 不是 ok），且报错只显示 received=false，看不出是权限问题。
+ * 计算端点无副作用，用审核员账号调用不改动任何数据，因此这里改用 reviewer。
  */
 // token 必须在文件范围内缓存。
 //
 // 最初每个用例各自登录一次，结果 6 个用例连发 6 次登录，撞上后端限流：
 // 登录响应没有 data 字段，解构 accessToken 直接 TypeError。
 // 缓存后整轮只登录一次。
-let cachedEnterpriseToken: string | null = null
+let cachedFormulaToken: string | null = null
 
-async function enterpriseToken(request: APIRequestContext): Promise<string> {
-  if (cachedEnterpriseToken) return cachedEnterpriseToken
+async function formulaToken(request: APIRequestContext): Promise<string> {
+  if (cachedFormulaToken) return cachedFormulaToken
   const loginResp = await request.post(`${API_BASE}/auth/login`, {
-    data: { username: TEST_USERS.enterprise.username, password: TEST_USERS.enterprise.password },
+    data: { username: TEST_USERS.reviewer.username, password: TEST_USERS.reviewer.password },
   })
   const payload = await loginResp.json()
   if (!payload?.data?.accessToken) {
     throw new Error(
-      `企业账号登录失败：status=${loginResp.status()} body=${JSON.stringify(payload).slice(0, 200)}`,
+      `审核员账号登录失败：status=${loginResp.status()} body=${JSON.stringify(payload).slice(0, 200)}`,
     )
   }
-  cachedEnterpriseToken = payload.data.accessToken as string
-  return cachedEnterpriseToken
+  cachedFormulaToken = payload.data.accessToken as string
+  return cachedFormulaToken
 }
 
-async function postAsEnterprise(
+async function postAsReviewer(
   request: APIRequestContext,
   path: string,
   data: unknown,
 ): Promise<APIResponse> {
-  const token = await enterpriseToken(request)
+  const token = await formulaToken(request)
   return request.post(`${API_BASE}${path}`, {
     data,
     headers: { Authorization: `Bearer ${token}` },
@@ -84,7 +91,7 @@ test.describe('Flow: Blockchain & Carbon Formula', () => {
     }
 
     test('should calculate power generation emissions (25-param)', async ({ request }) => {
-      const response = await postAsEnterprise(request, '/carbon/calculate/power-generation', powerGenerationPayload)
+      const response = await postAsReviewer(request, '/carbon/calculate/power-generation', powerGenerationPayload)
 
       expect(response.ok()).toBeTruthy()
       const body = await response.json()
@@ -102,7 +109,7 @@ test.describe('Flow: Blockchain & Carbon Formula', () => {
     })
 
     test('should return fuel details breakdown', async ({ request }) => {
-      const response = await postAsEnterprise(request, '/carbon/calculate/power-generation', powerGenerationPayload)
+      const response = await postAsReviewer(request, '/carbon/calculate/power-generation', powerGenerationPayload)
       const body = await response.json()
 
       expect(body.data.fuelDetails).toBeInstanceOf(Array)
@@ -115,7 +122,7 @@ test.describe('Flow: Blockchain & Carbon Formula', () => {
     })
 
     test('should validate required fields', async ({ request }) => {
-      const response = await postAsEnterprise(request, '/carbon/calculate/power-generation', { reportingYear: 2025 })
+      const response = await postAsReviewer(request, '/carbon/calculate/power-generation', { reportingYear: 2025 })
 
       expect(response.status()).toBeGreaterThanOrEqual(400)
     })
@@ -137,7 +144,7 @@ test.describe('Flow: Blockchain & Carbon Formula', () => {
     }
 
     test('should calculate power grid emissions (9-param)', async ({ request }) => {
-      const response = await postAsEnterprise(request, '/carbon/calculate/power-grid', powerGridPayload)
+      const response = await postAsReviewer(request, '/carbon/calculate/power-grid', powerGridPayload)
 
       expect(response.ok()).toBeTruthy()
       const body = await response.json()
@@ -165,7 +172,7 @@ test.describe('Flow: Blockchain & Carbon Formula', () => {
         enterpriseName: 'Test Enterprise'
       }
 
-      const response = await postAsEnterprise(request, '/carbon/calculate/power-grid', minimalPayload)
+      const response = await postAsReviewer(request, '/carbon/calculate/power-grid', minimalPayload)
 
       expect(response.ok()).toBeTruthy()
       const body = await response.json()
@@ -173,7 +180,7 @@ test.describe('Flow: Blockchain & Carbon Formula', () => {
     })
 
     test('should validate required fields', async ({ request }) => {
-      const response = await postAsEnterprise(request, '/carbon/calculate/power-grid', { reportingYear: 2025 })
+      const response = await postAsReviewer(request, '/carbon/calculate/power-grid', { reportingYear: 2025 })
 
       expect(response.status()).toBeGreaterThanOrEqual(400)
     })

@@ -11,6 +11,8 @@ import com.oaiss.chain.dto.CopilotContextResponse;
 import com.oaiss.chain.dto.EmissionGapPlanRequest;
 import com.oaiss.chain.dto.EmissionGapPlanResponse;
 import com.oaiss.chain.dto.EmissionRatingRequest;
+import com.oaiss.chain.dto.PowerGenerationCalculationRequest;
+import com.oaiss.chain.dto.PowerGridCalculationRequest;
 import com.oaiss.chain.dto.TemplatePreviewResponse;
 import com.oaiss.chain.entity.Enterprise;
 import com.oaiss.chain.exception.BusinessException;
@@ -326,10 +328,64 @@ class EndpointAuthorizationTest {
         }
     }
 
+    // ==================== 碳核算公式端点（v3.0 退回内部核算工具） ====================
+
+    @Test
+    @DisplayName("发电公式-企业角色被方法级安全拒绝（v3.0 企业不再走 25 参路径）")
+    void powerGenerationFormula_enterpriseRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("ENTERPRISE");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.calculatePowerGeneration(new PowerGenerationCalculationRequest()),
+                    "企业不再能调用 25 参核算端点，该端点已退回审核/管理内部工具");
+        }
+    }
+
+    @Test
+    @DisplayName("电网公式-企业角色被方法级安全拒绝")
+    void powerGridFormula_enterpriseRole_isDenied() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+            authenticateAs("ENTERPRISE");
+
+            assertThrows(AccessDeniedException.class,
+                    () -> controller.calculatePowerGrid(new PowerGridCalculationRequest()),
+                    "企业不再能调用电网核算端点");
+        }
+    }
+
+    /**
+     * 这条用例是 e2e `blockchain-formula-flow.spec.ts` 的对照锚点。
+     *
+     * <p>2026-12-08 排查 CI 时发现：e2e 一直用**企业账号**调
+     * {@code /carbon/calculate/*}，而端点已加 {@code @PreAuthorize("hasAnyRole('ADMIN','REVIEWER')")}，
+     * 于是 4 个正例稳定 403 失败——测试过期而非产品缺陷。当时没有任何单测
+     * 锁定这条授权规则，所以「测试用错角色」不会被本地任何测试发现。
+     * 这里把「审核员放行」钉死，e2e 再改回企业账号会与单测语义冲突。</p>
+     */
+    @Test
+    @DisplayName("发电/电网公式-审核员与管理员放行（e2e 应使用这两个角色）")
+    void formulaEndpoints_reviewerAndAdmin_areAllowed() {
+        try (AnnotationConfigApplicationContext ctx = newContext()) {
+            CarbonController controller = ctx.getBean(CarbonController.class);
+
+            authenticateAs("REVIEWER");
+            assertNotNull(controller.calculatePowerGeneration(new PowerGenerationCalculationRequest()));
+            assertNotNull(controller.calculatePowerGrid(new PowerGridCalculationRequest()));
+
+            authenticateAs("ADMIN");
+            assertNotNull(controller.calculatePowerGeneration(new PowerGenerationCalculationRequest()));
+            assertNotNull(controller.calculatePowerGrid(new PowerGridCalculationRequest()));
+        }
+    }
+
     @Test
     @DisplayName("导入模板-核查员仍被拒（审核员不应有企业业务写权）")
     void importTemplate_reviewerRole_isDeniedByDesign() {
         try (AnnotationConfigApplicationContext ctx = newContext()) {
+
             CarbonController controller = ctx.getBean(CarbonController.class);
             authenticateAs("REVIEWER");
 

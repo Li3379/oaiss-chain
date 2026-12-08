@@ -763,6 +763,44 @@ class JwtAuthenticationFilterTest {
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNotNull();
     }
 
+    /**
+     * 缓存后端故障（如 Redis 不可用）不得让合法 token 变成未认证。
+     *
+     * <p><b>为什么这条断言必须存在：</b>2026-12-08 CI 上 {@code Scope1InvariantHttpTest}
+     * 4/4 失败，症状是「登录成功、token 有效，但下一个请求返回 401 用户未登录」。
+     * 真因是 {@code RedisCache.get()} 在连不上 Redis 时抛
+     * {@code RedisConnectionFailureException}，而过滤器没有 try/catch——异常冒到容器，
+     * 请求根本没进到「设置认证」那一步。本地有 Redis，所以本地 4/4 通过。
+     *
+     * <p>也就是说：<b>生产环境 Redis 一抖，全部在线用户会被踢下线</b>。这个用例把
+     * 「缓存故障 → 认证照常」钉死，Redis 不可用时再改回裸 {@code get()} 会立刻变红。
+     */
+    @Test
+    @DisplayName("黑名单缓存抛异常时不得阻断认证（Redis 故障不应踢掉在线用户）")
+    void doFilterInternal_blacklistCacheThrows_shouldStillAuthenticate() throws ServletException, IOException {
+        String token = "valid.jwt.token";
+        request.setRequestURI("/api/v1/protected");
+        request.addHeader("Authorization", "Bearer " + token);
+
+        when(jwtTokenProvider.validateToken(token)).thenReturn(true);
+        when(tokenBlacklistCache.get(token))
+                .thenThrow(new org.springframework.data.redis.RedisConnectionFailureException("Redis down"));
+        when(jwtTokenProvider.getUsernameFromToken(token)).thenReturn("testuser");
+        when(jwtTokenProvider.getUserIdFromToken(token)).thenReturn(1L);
+        when(jwtTokenProvider.getRolesFromToken(token)).thenReturn(List.of("USER"));
+        when(jwtTokenProvider.getUserTypeFromToken(token)).thenReturn(1);
+        when(jwtTokenProvider.getEnterpriseIdFromToken(token)).thenReturn(null);
+
+        filter.doFilterInternal(request, response, filterChain);
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication())
+                .as("缓存不可用时仍应按 token 建立认证，否则等于把全部在线用户登出")
+                .isNotNull();
+        assertThat(request.getAttribute(JwtAuthenticationFilter.AUTH_FAILURE_ATTRIBUTE))
+                .as("缓存故障不是会话吊销，不得写入失败属性")
+                .isNull();
+    }
+
     // ==================== Branch Coverage: Path Traversal Edge Cases ====================
 
     @Test

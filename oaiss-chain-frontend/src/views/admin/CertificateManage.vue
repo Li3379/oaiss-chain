@@ -580,6 +580,7 @@ onMounted(() => {
             :loading="enterpriseOptionsLoading"
             :placeholder="t('certificateManage.enterpriseSelectPlaceholder')"
             style="width: 100%"
+            data-testid="issue-enterprise-select"
           >
             <el-option
               v-for="option in enterpriseOptions"

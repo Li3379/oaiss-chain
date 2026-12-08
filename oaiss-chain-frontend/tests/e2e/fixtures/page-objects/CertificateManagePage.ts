@@ -54,14 +54,32 @@ export class CertificateManagePage {
     await expect(dialog).toBeVisible()
   }
 
+  /**
+   * 在签发弹窗里选择企业。
+   *
+   * 2026-12-08：原实现是 `.el-dialog input`，但弹窗后来新增了「企业类别」下拉，
+   * 该选择器命中 2 个 input，Playwright strict mode 直接报
+   * "resolved to 2 elements"，用例失败。改为按 data-testid 定位具体下拉
+   * （见 views/admin/CertificateManage.vue 的 issue-enterprise-select）。
+   *
+   * 交互方式也随之调整：这是 el-select 而不是文本框，直接 fill 不会选中任何项。
+   * 正确姿势是点开下拉 → 在过滤框里输入 → 点中匹配的选项。
+   */
   async fillEnterpriseIdInDialog(id: string): Promise<void> {
-    const input = this.page.locator('.el-dialog input')
-    await input.fill(id)
+    const select = this.page.getByTestId('issue-enterprise-select')
+    await select.click()
+    await select.locator('input').fill(id)
+    const option = this.page.locator('.el-select-dropdown__item:visible').first()
+    await option.click()
   }
 
+  /** 同上：审核员下拉按 testid 定位，点开→过滤→选中。 */
   async fillReviewerIdInDialog(id: string): Promise<void> {
-    const input = this.page.locator('.el-dialog input')
-    await input.fill(id)
+    const select = this.page.getByTestId('issue-reviewer-select')
+    await select.click()
+    await select.locator('input').fill(id)
+    const option = this.page.locator('.el-select-dropdown__item:visible').first()
+    await option.click()
   }
 
   async confirmIssue(): Promise<void> {
