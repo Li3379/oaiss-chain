@@ -193,7 +193,7 @@
         <dependency>
             <groupId>io.minio</groupId>
             <artifactId>minio</artifactId>
-            <version>8.5.7</version>
+            <version>8.6.0</version>
         </dependency>
 
         <!-- Apache POI：Excel 模板生成与解析（Phase 9 R2）。
