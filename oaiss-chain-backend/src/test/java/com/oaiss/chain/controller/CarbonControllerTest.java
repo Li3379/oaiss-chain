@@ -782,9 +782,13 @@ class CarbonControllerTest {
     @DisplayName("电网碳排放计算成功")
     void testCalculatePowerGridSuccess() throws Exception {
         // Given
+        // 注意角色：端点自 v3.0 起是 @PreAuthorize("hasAnyRole('ADMIN','REVIEWER')")，
+        // 企业账号已被拒。本切片（addFilters=false，无方法级安全）不会执行该注解，
+        // 所以这里用企业角色也能「绿」——那是假绿，会让人误以为契约是「企业可调用」。
+        // 改用审核员以与真实契约一致；越权拒绝由 EndpointAuthorizationTest 负责证明。
         UsernamePasswordAuthenticationToken authentication =
-                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
-                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+                new UsernamePasswordAuthenticationToken(reviewerUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_REVIEWER")));
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
         PowerGridCalculationRequest request = new PowerGridCalculationRequest();
@@ -823,9 +827,11 @@ class CarbonControllerTest {
     @DisplayName("发电企业碳排放计算成功")
     void testCalculatePowerGenerationSuccess() throws Exception {
         // Given
+        // 同上：端点仅 ADMIN/REVIEWER 可调，企业账号在真实链路上是 403。
+        // 本切片不执行 @PreAuthorize，用企业角色会造出「企业可调用」的假契约。
         UsernamePasswordAuthenticationToken authentication =
-                new UsernamePasswordAuthenticationToken(enterpriseUser, null,
-                        List.of(new SimpleGrantedAuthority("ROLE_ENTERPRISE")));
+                new UsernamePasswordAuthenticationToken(reviewerUser, null,
+                        List.of(new SimpleGrantedAuthority("ROLE_REVIEWER")));
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
         PowerGenerationCalculationRequest request = new PowerGenerationCalculationRequest();

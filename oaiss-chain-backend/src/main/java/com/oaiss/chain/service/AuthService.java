@@ -336,7 +336,15 @@ public class AuthService {
             userSessionService.blacklistToken(token, jwtTokenProvider.getAccessTokenExpiration());
             Cache blacklist = cacheManager.getCache("tokenBlacklist");
             if (blacklist != null) {
-                blacklist.put(token, System.currentTimeMillis());
+                // RedisCache.put() 在缓存后端不可用时抛 RedisConnectionFailureException。
+                // 黑名单的权威写入是上一行的 userSessionService（自带本地兜底），
+                // 这条并行的 Cache 写入失败不该让登出整体 500——用户会卡在登录态。
+                try {
+                    blacklist.put(token, System.currentTimeMillis());
+                } catch (RuntimeException e) {
+                    log.warn("Token blacklist cache unavailable during logout, session revocation still applied: {}",
+                            e.getMessage());
+                }
             }
         }
         // 全局废止该用户在登出前签发的所有会话与 Refresh Token

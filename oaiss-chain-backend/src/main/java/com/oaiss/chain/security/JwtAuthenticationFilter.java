@@ -114,12 +114,30 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 return;
             }
 
+            // 缓存查黑名单必须容忍缓存后端故障。
+            //
+            // 为什么不能直接 `blacklist.get(token)`：RedisCache.get() 在连不上 Redis 时
+            // 抛 RedisConnectionFailureException，而本过滤器是 Security 链上的必需环节，
+            // 异常会一路冒到容器——每个带合法 token 的请求都变成 500/401。
+            // 实测（2026-12-08，CI 无 Redis）：登录成功、token 有效，POST /carbon/reports
+            // 仍返回 401「用户未登录或Token已过期」，根因就在这里；本地有 Redis 从不复现。
+            //
+            // 为什么 catch 后按「未拉黑」继续：黑名单的权威判定在上面的
+            // userSessionService.isTokenBlacklisted()，它自带本地兜底；本处 Cache 只是
+            // 与之并行的旧通道。缓存不可用时不阻断认证，比把所有在线用户踢下线安全得多。
             Cache blacklist = cacheManager.getCache("tokenBlacklist");
-            if (blacklist != null && blacklist.get(token) != null) {
-                log.debug("Token is blacklisted, skipping authentication");
-                request.setAttribute(AUTH_FAILURE_ATTRIBUTE, AuthFailure.SESSION_REVOKED);
-                filterChain.doFilter(request, response);
-                return;
+            if (blacklist != null) {
+                try {
+                    if (blacklist.get(token) != null) {
+                        log.debug("Token is blacklisted, skipping authentication");
+                        request.setAttribute(AUTH_FAILURE_ATTRIBUTE, AuthFailure.SESSION_REVOKED);
+                        filterChain.doFilter(request, response);
+                        return;
+                    }
+                } catch (RuntimeException e) {
+                    log.warn("Token blacklist cache unavailable, treating token as not blacklisted: {}",
+                            e.getMessage());
+                }
             }
 
             try {
