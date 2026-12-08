@@ -191,6 +191,26 @@ jobs:
     defaults:
       run:
         working-directory: oaiss-chain-backend
+    env:
+      # 为什么这里必须显式给 JWT_SECRET（2026-12-08 修）：
+      #
+      # 主配置 application.yml 是 `jwt.secret: ${JWT_SECRET}`（无默认值），
+      # 而 Spring 的属性解析里**环境变量优先于 profile 配置文件**。
+      # application-test.yml 里的 jwt.secret 字面量只在「进程环境没有该变量」时生效。
+      #
+      # GitHub Actions 中未定义的 secret 会展开成**空字符串**而不是「不存在」，
+      # 于是 jwt.secret 变成 ""，Keys.hmacShaKeyFor("".getBytes()) 拒绝零长度密钥，
+      # 登录直接 500。表现为 Scope1InvariantHttpTest 4/4 失败（401/500），
+      # 且**只在 CI 复现，本地全绿**——本地 .env 里 JWT_SECRET 有真实值。
+      #
+      # 实测对照（2026-12-08）：
+      #   JWT_SECRET 未设置   → 4/4 通过
+      #   JWT_SECRET=""       → 4/4 失败
+      # 这个测试 2026-11-19 加入，而远程 main 最后一次 Lint 变绿是 2026-11-04，
+      # 也就是说它从诞生起就没在 CI 上跑过——本地积压掩盖了这个问题。
+      #
+      # 值取 application-test.yml 里同一个测试专用密钥，不涉及任何生产凭据。
+      JWT_SECRET: test-jwt-secret-key-for-unit-testing-only-must-be-256-bits-long
     steps:
       - uses: actions/checkout@v4
 
