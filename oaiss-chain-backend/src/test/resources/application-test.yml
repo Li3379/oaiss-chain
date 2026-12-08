@@ -66,6 +66,16 @@ spring:
       timeout: 10000
 
 # JWT configuration
+#
+# 注意：这里写的字面量只在**进程环境里没有 JWT_SECRET 时**生效。
+# Spring 的属性解析顺序里环境变量优先于 profile 配置文件，所以：
+#   - JWT_SECRET 未设置        → 用下面这个值（测试 4/4 通过，已实测）
+#   - JWT_SECRET=""（空字符串）→ 空值顶掉本行 → Keys.hmacShaKeyFor 拒绝零长度密钥
+#                                → 登录 500 → Scope1InvariantHttpTest 4/4 失败
+#
+# GitHub Actions 里「未配置的 secret」正是展开成空字符串。所以 CI 的
+# Backend Unit Tests 步骤必须显式给出 JWT_SECRET（见 .github/workflows/lint.yml），
+# 否则这个测试从 2026-11-19 加进来之后在 CI 上从未通过过。
 jwt:
   secret: test-jwt-secret-key-for-unit-testing-only-must-be-256-bits-long
   expiration: 3600000
