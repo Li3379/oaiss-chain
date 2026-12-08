@@ -408,3 +408,12 @@ scripts/common/finalize_thesis_1to1.bat
 /GSD-STATUS.md
 /capture/README.md
 /.zcodeignore
+
+# ----- _archive/：本地归档区，不进版本库（2026-12-08）-----
+# 集中存放不随仓库分发的成果物与历史凭据：
+#   docs 之外的一次性产物、Fabric 证书生成前的旧快照、
+#   filter-repo 重写前的完整历史镜像（repo-mirror.git）、
+#   仓库规则集/分支保护配置备份。
+# 这些都是本地凭据或成果物，不是源码；放在工作区内便于查找，
+# 但不参与版本控制，也不应被门禁或构建扫描到。
+/_archive/
