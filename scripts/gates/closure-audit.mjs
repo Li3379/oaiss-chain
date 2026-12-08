@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const currentFile = fileURLToPath(import.meta.url)
@@ -142,12 +143,53 @@ const requiredRepoArtifacts = [
   'docs/软件学院2026届学生毕业设计任务书_OAISS_CHAIN双碳链动系统.docx',
 ]
 
+// ---------------------------------------------------------------------------
+// docs/ 不在版本控制内 = 该门禁无审计对象，显式跳过（不是假绿，也不是假红）。
+//
+// 为什么需要这个分支：仓库定位为「源码 + 数据库」交付件，docs/ 中的论文、架构图、
+// 验收证据属本地留存的成果物，不随仓库分发。此时上线闸门表、豁免台账、
+// 9 份规范 docx 全部不在树内——若沿用上面「读不到就 exit 1」的判据，
+// CI 的 Doc & Architecture Gates 会永久变红，main 将无法通过分支保护。
+//
+// 判据为什么是「是否被 git 跟踪」而不是「目录是否存在」：
+//   本地完整工作区里 docs/ 仍在磁盘上（成果物要留着），只是被 .gitignore 排除。
+//   若按「目录不存在」判，同一份代码在本地会红、在 CI 会绿——门禁结论取决于
+//   跑在哪台机器上，那是最糟的一种判据。改为看版本控制状态后两边答案一致。
+//
+// 判据边界（刻意收窄，避免把「文档被误删」也放过去）：
+//   - docs/ 被跟踪时，下面的原有判据全部照常生效（清单缺失 / 解析 0 行 → 红）；
+//   - 只有「docs/ 整体不在版本控制内」才跳过。
+// 两种情形在输出里用不同措辞区分，读日志的人不会把「未分发」当成「已通过」。
+// ---------------------------------------------------------------------------
+const docsTracked = (() => {
+  try {
+    return execFileSync('git', ['-c', 'core.quotepath=off', 'ls-files', '--', 'docs'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim().length > 0
+  } catch {
+    return false
+  }
+})()
+if (!docsTracked) {
+  console.log('# OAISS CHAIN Closure Audit')
+  console.log('\n⚠ SKIPPED — docs/ 不在版本控制内')
+  console.log(
+    '  本仓库为「源码 + 数据库」交付件，docs/（含上线闸门表与豁免台账）属本地留存的\n' +
+      '  成果物，不随仓库分发。本次审计**没有执行**，不代表「零未决项」。\n' +
+      '  在把 docs/ 纳入版本控制的工作区执行本门禁，才能得到真实的 open/waived 结论。',
+  )
+  process.exit(0)
+}
+
 const acceptanceItems = parseGateTable(GATE_DOC)
 if (!acceptanceItems || acceptanceItems.length === 0) {
   console.log('# OAISS CHAIN Closure Audit')
   console.error(
     `✗ 上线闸门表读不到：${GATE_DOC} ${acceptanceItems === null ? '不存在' : '里没有可解析的「| 闸门 | 范围 | 已完成/待执行 |」行'}。` +
-      '本门禁不再使用硬编码兜底——请先恢复该表，否则「open N 项」这个数字没有任何依据。',
+      'docs/ 目录在树内，但清单文件缺失——这属于文档被误删，必须恢复。' +
+      '本门禁不使用硬编码兜底，否则「open N 项」这个数字没有任何依据。',
   )
   process.exit(1)
 }

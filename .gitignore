@@ -361,3 +361,14 @@ gui-test-screenshots/
 /oaiss-chain-frontend/capture/
 /scratch_render/
 /investigation.cany/
+/scratch_present/
+/scratch_wordfill/
+
+# ----- docs/：本地留存的成果物，不随仓库分发（2026-12-08 仓库定位收敛）-----
+# 本仓库对外只交付「源码 + 数据库」。docs/ 里是论文 docx、架构图、
+# UI 原型、验收截图与证据归档——它们是成果物而非源码，且体积占跟踪内容的
+# 六成（57MB / 95MB，单份论文 docx 就 18MB）。
+# 这些文件继续留在本地磁盘，只是不再进版本库；需要文档时从本地完整工作区取。
+# 依赖 docs/ 的两道门禁（closure-audit / evidence-manifest-verify）已改为
+# 「docs/ 整体缺席时显式跳过并打印 SKIPPED」，不会因本规则而假红或假绿。
+/docs/

@@ -32,6 +32,46 @@ const notes = [];
 const fail = (msg) => problems.push(msg);
 const note = (msg) => notes.push(msg);
 
+// ---------------------------------------------------------------------------
+// docs/ 不在版本控制内 = 证据归档不随仓库分发，显式跳过（不是假绿，也不是假红）。
+//
+// 为什么需要这个分支：仓库定位为「源码 + 数据库」交付件，docs/ 中的验收证据
+// 属本地留存的成果物，不随仓库分发。若沿用下面「清单为空 → fail」的判据，
+// CI 的 Doc & Architecture Gates 会永久变红，main 将无法通过分支保护。
+//
+// 判据为什么是「是否被 git 跟踪」而不是「目录是否存在」：
+//   本地完整工作区里 docs/ 仍在磁盘上（65MB 成果物要留着），只是被 .gitignore
+//   排除。若按「目录不存在」判，同一份代码在本地会红、在 CI 会绿——门禁结论
+//   取决于跑在哪台机器上，那是最糟的一种判据。改为看版本控制状态后，
+//   本地与 CI 得到同一个答案。
+//
+// 判据边界（刻意收窄，避免把「证据被误删」也放过去）：
+//   - docs/ 被跟踪时，下面的原有判据全部照常生效（清单为空 / 被 ignore 吞掉 → 红）；
+//   - 只有「docs/ 整体不在版本控制内」才跳过。
+// ---------------------------------------------------------------------------
+const docsTracked = (() => {
+  try {
+    const out = execFileSync('git', ['-c', 'core.quotepath=off', 'ls-files', '--', 'docs'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return out.length > 0;
+  } catch {
+    return false;
+  }
+})();
+if (!docsTracked) {
+  console.log('=== 验收证据清单校验（O-04 / V-EVIDENCE-01）===\n');
+  console.log('⚠ SKIPPED — docs/ 不在版本控制内');
+  console.log(
+    '  本仓库为「源码 + 数据库」交付件，docs/证据归档/ 属本地留存的成果物，\n' +
+      '  不随仓库分发。本次校验**没有执行**，不代表证据链已自洽。\n' +
+      '  在把 docs/ 纳入版本控制的工作区执行本门禁，才能得到真实的清单结论。',
+  );
+  process.exit(0);
+}
+
 function sh(cmd, args) {
   try {
     return execFileSync(cmd, args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
