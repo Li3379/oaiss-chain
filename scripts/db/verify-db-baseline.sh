@@ -8,8 +8,8 @@
 #   业务表 28 = V1 的 27 张 + V3 重建的 report_review_history（REQ-S6-03）
 #   外键 25   = V1 的 24 条 + V3 的 fk_rrh_report
 #   CASCADE 16 / RESTRICT 5 / SET NULL 4
-#   Flyway  V1–V4（V3 由 Phase 22 依据 REQ-S6-03 重建 report_review_history；
-#           V4 由 AC-1 加 signature_key_id）
+#   Flyway  V1–V5（V3 由 Phase 22 依据 REQ-S6-03 重建 report_review_history；
+#           V4 由 AC-1 加 signature_key_id；V5 由 A4 加 trade_audit 唯一键）
 #   2026-11-19 死重切除删掉了 user_type_list / report_review_history / entry_permission
 #   三张表；其中只有 report_review_history 是活结构，Phase 22 用 V3 把它建了回来，
 #   另两张仍属死表（见 verify-entity-table-parity.sh 的组 2）。
@@ -291,12 +291,12 @@ if [ "$HISTORY_EXISTS" = "1" ]; then
     # 必须带库名限定：docker 容器内的 mysql 客户端不带默认库，
     # 未限定的表名会直接报 "No database selected"，q() 吞掉 stderr 后
     # 得到空串——四条断言会全部以「实际值: <空>」失败，看起来像库有问题。
-    check_eq "flyway_schema_history 行数" "4" \
+    check_eq "flyway_schema_history 行数" "5" \
         "$(q "SELECT COUNT(*) FROM \`$DB_NAME\`.flyway_schema_history")" \
-        "判据 1（V1、V2、V3、V4 四条）"
-    check_eq "flyway_schema_history 的 version 集合" "1,2,3,4" \
+        "判据 1（V1、V2、V3、V4、V5 五条）"
+    check_eq "flyway_schema_history 的 version 集合" "1,2,3,4,5" \
         "$(q "SELECT GROUP_CONCAT(version ORDER BY CAST(version AS DECIMAL(10,2))) FROM \`$DB_NAME\`.flyway_schema_history")" \
-        "判据 1（版本集合恰为 {1,2,3,4}）"
+        "判据 1（版本集合恰为 {1,2,3,4,5}）"
     check_eq "无 BASELINE 行（version IS NULL）" "0" \
         "$(q "SELECT COUNT(*) FROM \`$DB_NAME\`.flyway_schema_history WHERE version IS NULL")" \
         "判据 1（不得出现 BASELINE 行）"
@@ -309,8 +309,8 @@ else
         CHECKS=$((CHECKS + 1))
         printf '  ✗ flyway_schema_history 必须存在（--require-flyway-history）\n'
         printf '      实际值: 表不存在\n'
-        printf '      期望值: 表必须存在，且含 V1–V4 四行\n'
-        printf '      对应判据: 判据 1（Flyway 只跑 V1–V4，无 BASELINE 行）\n'
+        printf '      期望值: 表必须存在，且含 V1–V5 五行\n'
+        printf '      对应判据: 判据 1（Flyway 只跑 V1–V5，无 BASELINE 行）\n'
     else
         skip_note "flyway_schema_history 不存在：本库由裸客户端灌入，不产生 history（判据 1 的 history 断言由 17-03 在真实库上验；如需硬要求请加 --require-flyway-history）"
     fi
@@ -585,6 +585,14 @@ check_unique_key "quota_account" "enterprise_id" \
 check_eq "quota_account 存在 version 列（乐观锁）" "1" \
     "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='$DB_NAME' AND table_name='quota_account' AND column_name='version'")" \
     "判据 4（version 列）"
+
+# trade_audit 唯一键（V5 / A4）：工单是结算凭据，同一笔交易同一审核态至多一条。
+# 只判「存在唯一索引」不够——单列 (trade_id) 唯一键会让「1 条待审 + 1 条裁决」
+# 这个正常生命周期直接失败。必须判列集合精确等于三元组。
+check_table_present "trade_audit" "trade_audit 存在" "判据 4"
+check_unique_key "trade_audit" "trade_id,audit_status,is_deleted" \
+    "trade_audit 唯一键列集合 = (trade_id,audit_status,is_deleted)——重复建单由数据库拒绝" \
+    "判据 4（uk_trade_audit_trade_status / A4）"
 
 # ══════════════════════════════════════════════════════════════════════════
 echo

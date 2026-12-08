@@ -72,6 +72,12 @@ services:
     environment:
       - MODEL_DIR=/app/models
       - LOG_LEVEL=INFO
+      # 共享密钥必须与后端同源，否则后端每次调推断都会被 ML 判 401，
+      # 再静默降级成 fallback——界面上显示「暂无结论」，用户以为功能坏了。
+      # 2026-12-02 实测：本文件此前只注入 MODEL_DIR/LOG_LEVEL，ML 走 config.py
+      # 的默认值，而后端从 .env 读到的是另一个值，两侧不一致。
+      # 统一从 .env 取，保证「一个来源、不会各自漂移」。
+      - ML_SERVICE_SECRET=${ML_SERVICE_SECRET:?ML_SERVICE_SECRET must be set in .env}
     volumes:
       - ../../oaiss-chain-ml-service/app/models:/app/models:ro
     healthcheck:
