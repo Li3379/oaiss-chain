@@ -403,3 +403,8 @@ scripts/common/*patch_*.py
 scripts/common/*restore_template*.py
 scripts/common/*convert_dev*.py
 scripts/common/finalize_thesis_1to1.bat
+
+# ----- 非源码项：退出跟踪后仍在本地，仅忽略（2026-12-08 工作区清理）-----
+/GSD-STATUS.md
+/capture/README.md
+/.zcodeignore
