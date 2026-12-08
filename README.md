@@ -107,7 +107,7 @@ docker compose -f deploy/compose/docker-compose.infra.yml up -d
 2. **数据库零手工维护 (Flyway)**：
    * 禁止在客户端工具中手动修改表结构。如需新增字段，在 `oaiss-chain-backend/src/main/resources/db/migration/` 增加 `Vxx__xxx.sql`，应用重启自动生效。
 3. **接口在线文档 (Swagger/OpenAPI)**：
-   * 后端启动后，直接访问：`http://localhost:8080/api/v1/swagger-ui/index.html` 在线调试全部 REST 接口（当前 176 个，以 `DEV-GUIDE.md §11` 为权威口径）。
+   * 后端启动后，直接访问：`http://localhost:8080/api/v1/swagger-ui/index.html` 在线调试全部 REST 接口（当前 178 个，以 `DEV-GUIDE.md §11` 为权威口径）。
 4. **提交前一键自检**：
    ```bash
    node scripts/gates/doc-verify.mjs      # 代码与架构事实零漂移（数字）
@@ -122,13 +122,12 @@ docker compose -f deploy/compose/docker-compose.infra.yml up -d
    * `commit-msg` 强制 Conventional Commits 格式
    * `pre-commit` 拦截在 `main` 上直接提交（放行合并/revert：`ALLOW_COMMIT_MAIN=1`）
    * `pre-push` 拦截直推 main、Flyway 版本号撞车、提交信息回退
-   * 多会话/多 Agent 并发作业的完整契约见
-     [`docs/开发手册/多Agent协作-Git契约.md`](docs/开发手册/多Agent协作-Git契约.md)
+   * 多会话/多 Agent 并发作业的完整契约见 `DEV-GUIDE.md`（本仓库的单一真相源）
 6. **发布新版本**：
    ```bash
-   node scripts/release.mjs 1.7.2            # 干跑：只检查前置条件
-   node scripts/release.mjs 1.7.2 --tag --push
-   gh release create v1.7.2 --title "v1.7.2" --notes-from-tag
+   node scripts/release.mjs 4.0.1            # 干跑：只检查前置条件
+   node scripts/release.mjs 4.0.1 --tag --push
+   gh release create v4.0.1 --title "v4.0.1" --notes-from-tag
    ```
 
 ---
@@ -143,9 +142,6 @@ OAISS CHAIN/
 │   ├── monitoring/              # Prometheus 告警规则 + Grafana 仪表盘 + Zipkin
 │   ├── nginx/                   # 边缘网关反向代理模板
 │   └── fabric/                  # Fabric 区块链网络拓扑与证书配置
-├── docs/                        # [知识资产中心] 纯净活文档
-│   ├── 项目概览/系统设计与架构规格书.docx      # [架构与数据库唯一规范] 含代码定位表
-│   └── raw/                     # 5 份 CMMI 标准原始需求说明
 ├── scripts/                     # [工程工具体系] 8 大功能子系统 + 顶层零破坏兼容桩
 │   ├── api/                     # 26 个 Spring Boot REST API 集成测试脚本
 │   ├── browser-qa/              # 16 个 Playwright 自动化巡检套件
@@ -168,5 +164,9 @@ OAISS CHAIN/
 
 ## 六、 详细企业级技术规格与文档
 
-本项目已将完整的架构设计、碳核算公式数学推导、28 张表数据字典、176 个 API 端点规范及生产高可用运维指南汇编生成为正式的企业级 Word 规格书，详见：
-👉 **[`docs/项目概览/系统设计与架构规格书.docx`](docs/项目概览/系统设计与架构规格书.docx)**。
+本仓库对外只交付**源码与数据库**。架构设计、碳核算公式推导、28 张表数据字典、
+178 个 API 端点规范、生产高可用运维指南等成果物以 Word/PDF 形式**本地留存**
+（`docs/` 目录），不随仓库分发——它们是交付成果，不是源码。
+
+仓库内的技术事实以 `DEV-GUIDE.md` 为**单一真相源**，并由 12 道门禁
+（`scripts/gates/`）持续校验其与代码的一致性，任何漂移都会让 CI 变红。

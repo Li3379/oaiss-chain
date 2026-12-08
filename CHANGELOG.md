@@ -2,6 +2,66 @@
 
 All notable optimizations to the OAISS CHAIN platform are documented here.
 
+## [4.0.0] - 2026-12-08
+
+### 仓库交付边界收敛：只交付「源码 + 数据库」
+
+**背景**：仓库跟踪内容 95MB 里，docs/ 独占 57MB（两份论文 docx 就 29MB、架构图 17MB、
+UI 原型 10.5MB、验收截图若干）。这些是成果物而非源码；同时 `scripts/common` 下
+沉淀了 33 个论文排版/图表生成脚本（`render_*` / `generate_*` / `reformat_*` /
+`patch_thesis_*`），门禁、CI、钩子、文档对它们**零引用**——是典型的一次性工具遗留。
+
+**为什么这是 4.0.0 而非 1.8.0**：这不是「加了几个功能」，而是**仓库的对外契约变了**。
+升级后 `git clone` 拿到的东西与 1.7.1 不同：没有 docs/，没有论文脚本。按 SemVer
+的破坏性变更定义，必须走主版本号。
+
+- **docs/ 退出跟踪**（55 文件 / 57MB）：论文 docx、架构图 drawio/png、UI 原型 pen、
+  验收截图与证据归档全部移出版本库。本地磁盘 65MB 原样保留，改由 `.gitignore` 排除。
+- **scripts/common 清理**：删除 33 个论文/图表生成脚本。保留 `captcha-code.sh`、
+  `db-config.sh`、`health-check.sh`、`redis-cli.sh`、`test-helpers.sh`、
+  `evidence-manifest.sh` 六个真实运维脚本。
+- **门禁适配（必须做，否则 main 永远合不进去）**：分支保护的必需检查
+  「Doc & Architecture Gates」跑 `closure-audit` 与 `evidence-manifest-verify`，
+  两者原先硬依赖 docs/，缺失即 exit 1。改为 docs/ 不在版本控制内时**显式跳过并
+  打印 SKIPPED**，明确声明「本次没有执行，不代表零未决项」。
+  判据看的是「docs/ 是否被 git 跟踪」而非「目录是否存在」——否则同一份代码会
+  本地红、CI 绿，门禁结论取决于跑在哪台机器上。负向验证：docs/ 被跟踪但闸门表
+  缺失时两个门禁仍 exit 1（文档被误删必须红）。
+
+### 功能面：区块链浏览器与检索 PRO 闭环（端点 176 → 178）
+
+- 新增 `GET /blockchain/transactions/{txHash}`（单笔交易详情）与
+  `GET /blockchain/ledger-summary`（账本概览）；停用监管（`status=0`）穿透端点统一 403。
+- **检索防侧信道**：企业/审核员端交易关键词只匹配 `tradeNo`，封堵用企业名、
+  信用代码、`txHash` 反查匿名主体的 Oracle；企业端裁剪非本企业
+  `TradeSummary.reportId` 并隐藏链上哈希与信用代码。管理员与启用态第三方监管保留完整穿透。
+- **推断结论不再由默认值冒充真实数据**：新增 `InferenceDataQuality`，三项关键特征
+  （信誉分/排放评级/距上次报告）取默认值时逐项点名，达到多数（≥2）判 partial。
+  `InferenceVerdict` 把 partial 置于最高优先级——数据不全时任何 `at_risk` /
+  `non_compliant` 都不采信，否则「几乎没有数据的企业」会拿到 CRITICAL 级结论。
+
+### 数据面：V5 唯一键闸门
+
+- 新增 `V5__add_trade_audit_unique.sql`：`trade_audit(trade_id, audit_status, is_deleted)`
+  唯一键。同一笔交易在同一审核态下至多一条工单——重复建单会导致两次 DVP 结算、
+  钱凭空多出来。库层最后一道闸，不依赖任何应用代码路径。
+  采用 `information_schema` 判存 + `PREPARE/EXECUTE` 的幂等写法（与 V4 同手法）。
+
+### 前端：展示判据收口为单一真相源
+
+- `admin/Blockchain.vue` 与 `admin/ChainOps.vue` 合并为 `admin/ChainData.vue`——
+  两个页面此前各自渲染同一批链上状态，一处改了另一处漏改。
+- 新增 `utils/blockchainMode.ts`（链状态标识符映射，未收录值退回原文）、
+  `utils/creditLevel.ts`（信誉等级词表，此前管理员端直接显示 `DANGER`）、
+  `utils/tradeAudit.ts`（审核态与风险判据）。
+- 新增 `ChainTxDetailDrawer`：交易详情按需拉取，未展开不发请求。
+- i18n 双语实测 2793 键（含 `chainData` 命名空间 17 键），zh/en 严格镜像。
+
+### 版本号
+
+- `pom.xml` / `oaiss-chain-backend/pom.xml` / `oaiss-chain-frontend/package.json`
+  三方统一到 4.0.0，与 GSD 里程碑 v4.0 对齐。
+
 ## [1.7.1] - 2026-10-31
 
 ### 碳币转账功能移除（需求溯源裁决 + TDD 闭环）

@@ -6,7 +6,7 @@
 
     <groupId>com.oaiss</groupId>
     <artifactId>oaiss-chain</artifactId>
-    <version>1.7.1</version>
+    <version>4.0.0</version>
     <packaging>pom</packaging>
     <name>OAISS Chain</name>
 

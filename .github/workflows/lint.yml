@@ -21,7 +21,6 @@ on:
       - 'oaiss-chain-ml-service/**'
       - 'oaiss-chain-frontend/**'
       - 'oaiss-chain-backend/**'
-      - 'docs/**'
       - 'scripts/**'
       - '.github/workflows/**'
       - 'DEV-GUIDE.md'
