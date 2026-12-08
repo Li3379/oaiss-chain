@@ -17,7 +17,7 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ChatDotRound } from '@element-plus/icons-vue'
-import { AI_CAPABILITY, capabilitiesFor } from '../config/aiCapabilities'
+import { AI_CAPABILITY, capabilitiesFor, type AiCapability } from '../config/aiCapabilities'
 import { ROLE, type RoleType } from '../config/menu'
 import { useAiContext, type AiContextEntityType } from '../composables/useAiContext'
 import AiAssistantPanel from './AiAssistantPanel.vue'
@@ -36,6 +36,15 @@ const router = useRouter()
 const { context } = useAiContext()
 
 const drawerVisible = ref(false)
+
+/**
+ * 抽屉打开时的初始能力（T2）。
+ *
+ * <p>宿主页用 {@code open(capability)} 告诉抽屉「我是为哪项能力打开的」，
+ * 例如监管面板的「AI合规画像诊断」传 ENTERPRISE_INFERENCE。
+ * 不传时保持既有行为（矩阵第一项 = 政策问答），悬浮球的普通点击路径不受影响。</p>
+ */
+const requestedCapability = ref<AiCapability | null>(null)
 
 /** 角色 → 角色 AI 页路径（与 router/index.ts 的四条 meta.roles 路由一致） */
 const AI_ROUTE_PATHS: Record<RoleType, string> = {
@@ -73,7 +82,15 @@ function openFullAssistant(): void {
 }
 
 defineExpose({
-  open: () => { drawerVisible.value = true },
+  /**
+   * 打开抽屉；可选指定落地能力。
+   *
+   * @param capability 打开后应选中的能力（T2）。不传 = 矩阵第一项。
+   */
+  open: (capability?: AiCapability) => {
+    requestedCapability.value = capability ?? null
+    drawerVisible.value = true
+  },
   drawerVisible,
 })
 </script>
@@ -101,7 +118,7 @@ defineExpose({
       append-to-body
       class="ai-fab-drawer"
     >
-      <AiAssistantPanel :role="role" :context="context" />
+      <AiAssistantPanel :role="role" :context="context" :initial-capability="requestedCapability" />
       <div class="ai-fab-drawer__foot">
         <el-button link type="primary" data-testid="ai-open-full" @click="openFullAssistant">
           {{ t('aiAssistant.openFullAssistant') }}

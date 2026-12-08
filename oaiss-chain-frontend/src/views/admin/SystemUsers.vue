@@ -8,7 +8,7 @@
  *   1. 用户筛选工具栏：按角色（企业/审核员/第三方/管理员）、状态（启用/禁用）检索
  *   2. 用户列表表格：展示用户ID、用户名、绑定邮箱、角色徽章、启用状态与注册时间
  *   3. 账号启停操作：点击【启用】或【禁用】开关，二次确认后控制账号登录权限
- *   4. 用户类型与安全策略说明（PageHint / StatusTag）
+ *   4. 用户类型与安全策略说明（页头说明行 / StatusTag）
  * 【对应后端 Controller & API】：
  *   - AdminController:
  *     * GET /api/v1/admin/users                 -> getUserList() 分页查询全量用户
@@ -25,7 +25,6 @@ import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
 
 const { t } = useI18n()
@@ -334,11 +333,9 @@ onMounted(() => {
   <section class="users-page pen-enter">
     <PageHeader
       :title="t('menu.userManage')"
-      :description="t('systemUsers.pageDescription')"
+      :description="t('pageHints.systemUsers')"
       :crumbs="[t('systemUsers.breadcrumbSystem'), t('systemUsers.breadcrumbUsers')]"
     />
-
-    <PageHint :text="t('pageHints.systemUsers')" />
 
     <StatStrip :items="overviewStats" :loading="loading" />
 

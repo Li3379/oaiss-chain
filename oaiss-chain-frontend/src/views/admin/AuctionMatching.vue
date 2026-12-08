@@ -8,7 +8,7 @@
  *   1. 撮合运行态：自动撮合开关、出清周期、买/卖盘待撮合挂单数、上次成交时间
  *   2. 立即撮合：手动触发一轮出清（无需等待下一个自动周期），结果即时回显
  *   3. 全站成交明细：全平台撮合成交流水表，分页浏览
- *   4. 撮合机制释义（PageHint 白话说明）
+ *   4. 撮合机制释义（页头说明行·白话）
  * 【对应后端 Controller & API】：
  *   - DoubleAuctionController:
  *     * GET  /api/v1/auction/matching-status -> getMatchingStatus() 查询自动撮合运行态
@@ -28,7 +28,6 @@ import { executeMatching, getAllMatchResults, getMatchingStatus, type AuctionMat
 import type { MatchingResultResponse } from '../../types'
 import { formatDateTime, formatNumber } from '../../utils/format'
 import PageHeader from '../../components/pen/PageHeader.vue'
-import PageHint from '../../components/PageHint.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 
@@ -171,13 +170,11 @@ onBeforeUnmount(() => {
   <section class="matching-page pen-enter">
     <PageHeader
       :title="t('menu.auctionMatching')"
-      :description="t('auctionMatching.pageDescription')"
+      :description="t('pageHints.auctionMatching')"
       :crumbs="[t('auctionMatching.breadcrumbTrading'), t('auctionMatching.breadcrumbMatching')]"
       :actions="[{ label: t('auctionMatching.runNow'), variant: 'primary', loading: matching }]"
       @action="onMatchNow"
     />
-
-    <PageHint :text="t('pageHints.auctionMatching')" />
 
     <StatStrip :items="statItems" :loading="statusLoading" />
 

@@ -25,14 +25,26 @@ import type { MarketForecastResponse, EnterpriseInferenceResponse } from '../typ
 import type { AiReportAnalysisResponse } from '../api/carbon'
 import type { PolicyQaResponse } from '../api/carbonFormula'
 import type { CarbonReport } from '../types/carbon'
-import { isRiskHit, verdictLabelKey } from '../utils/aiRisk'
+import { defaultedFeatureLabelKeys, hasInferenceConclusion, inferenceConclusionKey, isPartialData, isRiskHit, riskFactorLabel, showsAnomalyAlarm } from '../utils/aiRisk'
 import { deriveAiSource, sourceFromVersion, type AiSource } from '../utils/aiSource'
+import { formatDateTime } from '../utils/format'
 import AiContextChip from './AiContextChip.vue'
 import AiSourceBadge from './AiSourceBadge.vue'
 
 const props = defineProps<{
   role: RoleType
   context?: AiContext | null
+  /**
+   * 宿主页指定的初始能力（T2）。
+   *
+   * <p><b>为什么需要：</b>矩阵顺序把 POLICY_QA 排第一，于是「AI合规画像诊断」按钮
+   * 打开抽屉后永远停在政策问答——监管点了一个叫诊断的按钮，看到的是问答框。
+   * 入口必须直达它承诺的那项能力。</p>
+   *
+   * <p><b>为什么不信任这个值：</b>仍以 {@code capabilitiesFor(role)} 为准，
+   * 传了角色不具备的能力会被忽略。它只是「初始选中项」，不是授权。</p>
+   */
+  initialCapability?: AiCapability | null
 }>()
 
 const { t } = useI18n()
@@ -46,16 +58,37 @@ const capabilities = computed<AiCapability[]>(() =>
 
 const selected = ref<AiCapability | null>(null)
 
+/**
+ * 落地能力：宿主页指定则用它，否则用矩阵第一项。
+ *
+ * <p>只认本角色确实具备的能力——传错了退回第一项，而不是渲染一个空舞台。
+ * 抽成函数是因为它要在两处生效：能力列表变化时（挂载/角色切换），
+ * 以及宿主页在同一抽屉里换了落地目标时（{@code open()} 被再次调用）。</p>
+ */
+function applyInitialCapability(list: AiCapability[]): void {
+  if (!list.length) {
+    selected.value = null
+    return
+  }
+  if (props.initialCapability && list.includes(props.initialCapability)) {
+    selected.value = props.initialCapability
+    return
+  }
+  if (!selected.value || !list.includes(selected.value)) selected.value = list[0]
+}
+
+watch(capabilities, applyInitialCapability, { immediate: true })
+
+/**
+ * 宿主页在抽屉已打开的情况下换了落地目标（T2）。
+ *
+ * <p>场景：监管在报告表里连点两行的「AI合规画像诊断」——抽屉不关，
+ * 第二次点击换了企业。若能力不重新应用，用户会停在上一次手动切换的位置。
+ * 只在 {@code initialCapability} 真的变化时生效，避免覆盖用户自己的点击。</p>
+ */
 watch(
-  capabilities,
-  (list) => {
-    if (!list.length) {
-      selected.value = null
-      return
-    }
-    if (!selected.value || !list.includes(selected.value)) selected.value = list[0]
-  },
-  { immediate: true },
+  () => props.initialCapability,
+  () => applyInitialCapability(capabilities.value),
 )
 
 /** 卡片文案：用字面量键调用 t()，i18n 门禁才能反向校验到这些键 */
@@ -113,6 +146,10 @@ watch(
         forbiddenReason.value = errorMessageOf(err) || t('aiAssistant.contextForbidden')
       } else if (status === 404) {
         contextNotice.value = t('aiAssistant.contextNotFound')
+      } else if (isRateLimited(err)) {
+        // 频控不是故障：这里曾写 genericError（「操作失败，请稍后重试」），
+        // 与后端原因「请求过于频繁」并列，等于告诉用户系统坏了。
+        contextNotice.value = t('login.tooFrequent')
       } else {
         contextNotice.value = t('aiAssistant.genericError')
       }
@@ -126,17 +163,49 @@ watch(
 /** 上下文可用：已校验通过且未被 403 拒绝 */
 const contextReady = computed(() => Boolean(resolved.value) && !forbiddenReason.value)
 
-/* ==================== 错误分三态 ==================== */
+/* ==================== 错误分四态 ==================== */
 
-type RunErrorKind = '' | 'serviceUnavailable' | 'insufficientData' | 'genericError'
+/**
+ * 四态：服务不可用（可重试）/ 数据不足（原因）/ 频控（等一会儿）/ 其它。
+ *
+ * <p>频控必须独立成态（缺陷本体）：它既不是「服务挂了」，也不是「这条数据不够」，
+ * 而是「你点得太快，系统本身没问题」。混进 genericError 就会渲染成
+ * 「操作失败，请稍后重试」，把一次正常的限流说成故障。</p>
+ */
+type RunErrorKind = '' | 'serviceUnavailable' | 'insufficientData' | 'rateLimited' | 'genericError'
 
 const errorState = ref<RunErrorKind>('')
 const errorDetail = ref('')
 const running = ref(false)
 
+/**
+ * AI 能力「样本不足」的业务码（REQ-AI-03 / PRO §8.3）。
+ *
+ * <p>6003 是 AI 域的定义；3004 是企业推断在改用 6003 之前借用的碳核算模块码，
+ * 极旧后端仍可能返回。两者只在**企业推断**这一条路径上等价（见 runInference），
+ * 不能在全局错误分流里把 3004 一律说成 AI 数据不足——
+ * 该码在碳核算模块里表示「数据缺失 / 可用碳信用不足」，是另一回事。</p>
+ */
+const AI_INSUFFICIENT_DATA_CODE = 6003
+const LEGACY_INFERENCE_INSUFFICIENT_DATA_CODE = 3004
+
 function httpStatus(err: unknown): number | undefined {
   const response = (err as { response?: { status?: number } })?.response
   return response?.status
+}
+
+/**
+ * 是否为频控（后端 {@code ErrorCode.REQUEST_TOO_FREQUENT = 1010}）。
+ *
+ * <p>以响应体业务码为准而不是 HTTP 400：400 同时承载参数错误，
+ * 按状态码判会把「参数写错」也说成「点太快」。拦截器也会把判定结果挂到
+ * {@code error.rateLimited}，这里两条路都认，避免调用方拿到的是被剥过壳的 error。</p>
+ */
+function isRateLimited(err: unknown): boolean {
+  const tagged = (err as { rateLimited?: unknown })?.rateLimited
+  if (tagged === true) return true
+  const response = (err as { response?: { data?: { code?: unknown } } })?.response
+  return Number(response?.data?.code) === 1010
 }
 
 /**
@@ -172,8 +241,46 @@ function captureError(err: unknown): void {
     errorDetail.value = ''
     return
   }
+  // 频控先于 genericError 判定：两者都是 4xx，但只有频控是「系统正常、请慢一点」。
+  if (isRateLimited(err)) {
+    errorState.value = 'rateLimited'
+    // 不展示后端原因：它就是「请求过于频繁，请稍后再试」，与分态文案重复，
+    // 且没有任何 retry 信息可给。宁可留空，也不编造等待时长。
+    errorDetail.value = ''
+    return
+  }
+  // AI 域的「样本不足」（6003 INSUFFICIENT_DATA，REQ-AI-03 的定义）必须**先于**
+  // genericError 判定，否则会渲染成「操作失败，请稍后重试」并让人徒劳重试。
+  //
+  // 3004 不在这里：它是碳核算模块的「数据缺失」，同一号码在别的业务里
+  // 表示完全不同的事（如「可用碳信用不足」）。企业推断在改用 6003 之前
+  // 借用过它，那条路径在 runInference 里就地翻成 6003，再交给这里。
+  if (isAiInsufficientData(err)) {
+    errorState.value = 'insufficientData'
+    errorDetail.value = errorMessageOf(err)
+    return
+  }
   errorState.value = 'genericError'
   errorDetail.value = errorMessageOf(err)
+}
+
+/**
+ * 是否为 AI 能力的「数据不足」：只认 AI 域定义的 6003。
+ *
+ * <p>3004 刻意不在此列——它属于碳核算模块，在别的业务里表示「数据缺失 /
+ * 可用碳信用不足」。企业推断的历史兼容（旧后端返回 3004）由
+ * {@code runInference} 在调用点翻成 6003，语义边界因此收在那一条路径上，
+ * 不会把别的模块的同号码语义一并吞成「AI 数据不足」。</p>
+ */
+function isAiInsufficientData(err: unknown): boolean {
+  return businessCodeOf(err) === AI_INSUFFICIENT_DATA_CODE
+}
+
+/** 读后端业务码（拦截器把信封解包成 `response.data.code`） */
+function businessCodeOf(err: unknown): number | undefined {
+  const response = (err as { response?: { data?: { code?: unknown } } })?.response
+  const code = Number(response?.data?.code)
+  return Number.isFinite(code) ? code : undefined
 }
 
 async function withRun(work: () => Promise<void>): Promise<void> {
@@ -299,11 +406,18 @@ const marketSource = computed<AiSource>(() =>
   ),
 )
 
-/** 企业推断：降级版本或 complianceStatus=unknown（熔断）都算不足（Pitfall 6） */
+/**
+ * 企业推断来源三态：降级版本（熔断）、complianceStatus=unknown（Pitfall 6）、
+ * 以及**数据不全**（关键特征多数取默认值）都算「算不出」。
+ *
+ * <p>数据不全必须并入这一条：此时模型仍会给出 at_risk / compliant，但那是
+ * 常量推出来的。若徽标标成 model，界面就在把一个用默认值算出的结论
+ * 说成「模型产出」——与真实数据算出的结论同形。</p>
+ */
 const inferenceSource = computed<AiSource>(() =>
   sourceFromVersion(
     inference.value?.modelVersion,
-    Boolean(inference.value) && inference.value?.complianceStatus !== 'unknown',
+    hasInferenceConclusion(inference.value),
     null,
   ),
 )
@@ -313,9 +427,39 @@ const inferenceSource = computed<AiSource>(() =>
  *
  * <p>verdict 是后端唯一权威结论；缺失或非法（旧后端）时返回 null，
  * 模板据此回落到原始 `complianceStatus` 渲染——不让结论行变空。</p>
+ *
+ * <p><b>数据不全例外（结果真实性）：</b>此时不回落、恒定「无法判定」。
+ * 后端漏带 verdict 时界面也不能把由默认值推出来的 complianceStatus 当结论。</p>
  */
 const inferenceVerdictKey = computed<string | null>(() =>
-  verdictLabelKey(inference.value?.verdict),
+  inferenceConclusionKey(inference.value),
+)
+
+/**
+ * 「异常: ⚠」是否显示（与结论行同源）。
+ *
+ * <p>verdict / complianceStatus / isAnomaly 来自不同模型，可能互不一致。
+ * 结论行已按 verdict 收口，⚠ 若仍直读 isAnomaly，同一块结果就会并排出现
+ * 「合规状态: 合规」与「异常: ⚠」。此处按 `showsAnomalyAlarm` 收口，
+ * 让两个标记不会互相否证；异常/风险结论下的 ⚠ 照常保留。</p>
+ */
+const inferenceAnomalyAlarm = computed<boolean>(() =>
+  showsAnomalyAlarm(inference.value),
+)
+
+/** 数据不全时点名的默认值特征（i18n key 列表，复用既有词条） */
+const inferenceDefaultedFeatureKeys = computed<string[]>(() =>
+  isPartialData(inference.value)
+    ? defaultedFeatureLabelKeys(inference.value?.defaultedFeatures)
+    : [],
+)
+
+/**
+ * 徽标上的原因文本：把默认值特征拼成「信誉分 / 排放评级」。
+ * 全部文案走既有 i18n 词条，组件内不写中英文。
+ */
+const inferenceDefaultedFeatureReason = computed<string>(() =>
+  inferenceDefaultedFeatureKeys.value.map((key) => t(key)).join(' / '),
 )
 
 /** 气泡级来源：每条 assistant 消息各自带模型标识，不能共用一个 computed */
@@ -377,20 +521,91 @@ interface EnterpriseOption {
   name: string
 }
 
-const enterpriseOptions = ref<EnterpriseOption[]>([])
+const enterpriseBaseOptions = ref<EnterpriseOption[]>([])
 const enterpriseKeyword = ref('')
 const selectedEnterpriseId = ref<number | null>(null)
 const inference = ref<EnterpriseInferenceResponse | null>(null)
 const enterpriseLoading = ref(false)
 
+/**
+ * 上下文带入、但**不在**基础候选里的企业。
+ *
+ * <p><b>为什么需要（断点）</b>：监管从碳报告行点「AI合规画像诊断」时带入的是
+ * 该行的 {@code enterpriseId}，而 THIRD_PARTY 的基础候选只有
+ * {@code /third-party/carbon-reports} 第一页（pageSize 100）派生的企业。
+ * 企业数超过一页时，被点的那家常常不在其中——下拉框里没有它，
+ * el-select 拿到一个不在 options 里的值就渲染成空框，监管看到的是
+ * 「没选企业」或「选了别人」，入口实际失效。</p>
+ *
+ * <p><b>为什么是「并入」而不是「全量拉取」</b>：多页拼全量会让挂载时发出 N 个请求，
+ * 而且仍然不是全序（翻页期间新增报告会错位）。入口只需要保证「用户明确点的那一家」
+ * 可选；其余企业留给分页/筛选，代价与收益成正比。</p>
+ *
+ * <p><b>名称来源</b>：优先取 {@code /copilot/context} 摘要的 {@code label}
+ * （ENTERPRISE 分支返回 enterpriseName，且已做角色归属校验）；摘要尚未返回或
+ * 主键不匹配时回退为 ID 文本——与提请凭证的回退口径一致，不编造名称。
+ * 绝不调用 {@code /enterprise/search}：其 @PreAuthorize 不含 THIRD_PARTY（D-08）。</p>
+ */
+const contextEnterpriseOption = computed<EnterpriseOption | null>(() => {
+  const ctx = props.context
+  if (!ctx || ctx.entityType !== 'ENTERPRISE') return null
+  if (!Number.isFinite(ctx.entityId) || ctx.entityId <= 0) return null
+  const id = ctx.entityId
+  // 基础候选已包含它：合并会让下拉出现两个同名项
+  if (enterpriseBaseOptions.value.some((opt) => opt.id === id)) return null
+  const summary = resolved.value
+  const name =
+    summary && summary.entityId === id && typeof summary.label === 'string' && summary.label.trim()
+      ? summary.label
+      : String(id)
+  return { id, name }
+})
+
+/**
+ * 下拉候选 = 基础候选 ∪ 上下文企业。
+ *
+ * <p>上下文企业在首位：它正是宿主页点名要诊断的那一家，也是当前预选项，
+ * 让人一眼确认「诊断的是不是这一家」，而不用在几十项里找。</p>
+ */
+const enterpriseOptions = computed<EnterpriseOption[]>(() => {
+  const ctxOption = contextEnterpriseOption.value
+  if (!ctxOption) return enterpriseBaseOptions.value
+  return [ctxOption, ...enterpriseBaseOptions.value]
+})
+
+/**
+ * 上下文指向某家企业时，把它预选成企业推断的对象（T2）。
+ *
+ * <p>不预选的后果：宿主页的「AI合规画像诊断」把能力切对了，下拉框却仍空着，
+ * 「开始推断」保持禁用——监管还得在几十家企业里再挑一遍，入口只做了一半。</p>
+ *
+ * <p><b>只认 ENTERPRISE：</b>REPORT / TRADE / AUCTION_ORDER 等的 {@code entityId}
+ * 是另一张表的主键，写进这里会去推断一家毫不相干的企业。</p>
+ */
+watch(
+  () => props.context,
+  (ctx) => {
+    if (ctx && ctx.entityType === 'ENTERPRISE'
+        && Number.isFinite(ctx.entityId) && ctx.entityId > 0) {
+      selectedEnterpriseId.value = ctx.entityId
+    }
+  },
+  { immediate: true },
+)
+
 const isRegulatory = computed(() => props.role === ROLE.THIRD_PARTY || props.role === ROLE.ADMIN)
 
 /**
- * THIRD_PARTY 的企业候选只能走 `GET /third-party/carbon-reports`（类级 hasRole('THIRD_PARTY')），
- * 绝不调用 `/enterprise/search`——该端点不含 THIRD_PARTY，调用必然 403（D-08）。
+ * THIRD_PARTY 的**基础**企业候选只能走 `GET /third-party/carbon-reports`
+ * （类级 hasRole('THIRD_PARTY')），绝不调用 `/enterprise/search`——
+ * 该端点不含 THIRD_PARTY，调用必然 403（D-08）。
  *
  * 只取一页（pageSize 100），不做多页拼全量：企业数超页时截断是已知取舍，
  * 换来的是挂载时一个请求而不是 N 个。
+ *
+ * <p><b>截断不再让入口失效</b>：上下文点名的企业由
+ * {@link contextEnterpriseOption} 并入 {@link enterpriseOptions}，
+ * 因此「从碳报告行内点 AI 诊断」这条路径不受第一页限制。</p>
  */
 async function loadThirdPartyEnterprises(): Promise<void> {
   enterpriseLoading.value = true
@@ -406,7 +621,7 @@ async function loadThirdPartyEnterprises(): Promise<void> {
       const name = (row as CarbonReport & { enterpriseName?: string }).enterpriseName
       options.push({ id: row.enterpriseId, name: name || String(row.enterpriseId) })
     }
-    enterpriseOptions.value = options
+    enterpriseBaseOptions.value = options
   } catch (err) {
     captureError(err)
   } finally {
@@ -419,7 +634,7 @@ async function loadAdminEnterprises(): Promise<void> {
   enterpriseLoading.value = true
   try {
     const result = await searchEnterprises(enterpriseKeyword.value.trim())
-    enterpriseOptions.value = (result.items ?? []).map((item) => ({
+    enterpriseBaseOptions.value = (result.items ?? []).map((item) => ({
       id: item.enterpriseId,
       name: item.enterpriseName,
     }))
@@ -444,8 +659,26 @@ async function runInference(): Promise<void> {
   inference.value = null
   createdFinding.value = null
   await withRun(async () => {
-    inference.value = await getEnterpriseInference(selectedEnterpriseId.value as number)
+    try {
+      inference.value = await getEnterpriseInference(selectedEnterpriseId.value as number)
+    } catch (err) {
+      // 企业推断的历史口径用 3004、新口径用 6003，含义都是「这条企业的样本不足」
+      // （REQ-AI-03）。把这个码就地翻成 6003 后交给统一分流，
+      // 避免「改了一个模块的错误码，界面就把它说成操作失败」。
+      // 只在**本调用路径**上做这层映射：3004 在其它模块是另一回事。
+      if (businessCodeOf(err) === LEGACY_INFERENCE_INSUFFICIENT_DATA_CODE) {
+        throw withBusinessCode(err, AI_INSUFFICIENT_DATA_CODE)
+      }
+      throw err
+    }
   })
+}
+
+/** 复制一份错误并替换业务码（不改原对象：同一 error 可能被别处读取） */
+function withBusinessCode(err: unknown, code: number): unknown {
+  const source = err as { response?: { data?: Record<string, unknown> } }
+  const data = { ...(source?.response?.data ?? {}), code }
+  return { ...(err as Record<string, unknown>), response: { ...(source?.response ?? {}), data } }
 }
 
 /* ==================== 生成监管线索（仅 ADMIN；D-02） ==================== */
@@ -481,6 +714,65 @@ async function createFinding(): Promise<void> {
 function goToFindings(): void {
   void router.push('/third-party/monitor')
 }
+
+/* ==================== 监管闭环凭证（THIRD_PARTY 提请依据） ==================== */
+
+/**
+ * THIRD_PARTY 不能生成线索（D-02：写权限仅 ADMIN，且
+ * {@code POST /regulatory/findings/from-inference} 的路径含 {@code /findings}，
+ * 会被 role-matrix 门禁的子串白名单**静默豁免**——所以更不能放宽授权）。
+ *
+ * <p>但「不能写」不等于「无事可做」：监管的职责是把风险**提请**给管理员处置。
+ * 没有企业名称、结论、置信度、命中理由、推断时间与模型版本同屏可见，
+ * 监管就无法把这一屏当作提请凭证，看到风险后既不能写、也不知道该找谁——
+ * 闭环断在这里。</p>
+ *
+ * <p>本区块只读：不调用任何写接口，只在命中风险时渲染，ADMIN 不渲染
+ * （管理员直接生成线索，不需要向自己提请）。</p>
+ */
+const showEscalationVoucher = computed(
+  () => props.role === ROLE.THIRD_PARTY && Boolean(inference.value) && riskHit.value,
+)
+
+/**
+ * 提请凭证上的企业名称：来自企业候选列表，缺失时回退企业ID。
+ *
+ * <p>凭证不能因为查不到名字就空着——名称是「哪家企业」的第一标识，
+ * 但回退到 ID 仍然可追溯（线索表本身就是按 ID 关联的）。</p>
+ */
+const voucherEnterpriseLabel = computed<string>(() => {
+  const id = inference.value?.enterpriseId ?? selectedEnterpriseId.value
+  const match = enterpriseOptions.value.find((opt) => opt.id === id)
+  return match?.name || (id === null || id === undefined ? '—' : String(id))
+})
+
+/**
+ * 置信度按 0-1 契约渲染成百分比，兼容后端历史遗留的 0-100 口径。
+ *
+ * <p>与 {@code views/enterprise/EmissionData.vue} 同口径：直接拼 `%` 会把
+ * 0.7 渲染成「0.7%」（RESEARCH Pitfall 12）。非数字返回 `—`，不编造。</p>
+ */
+const voucherConfidence = computed<string>(() => {
+  const c = inference.value?.confidence
+  if (typeof c !== 'number' || !Number.isFinite(c)) return '—'
+  const pct = c <= 1 ? c * 100 : c
+  return `${pct.toFixed(1)}%`
+})
+
+/**
+ * 推断时刻：只展示服务端回传的 `inferredAt`。
+ *
+ * <p>旧后端不返回该字段 → 返回空串，模板渲染 `—`。绝不拿渲染时刻顶替：
+ * 那会让凭证上的「推断时间」变成「页面打开时间」，是可追溯性上的伪造。</p>
+ */
+const voucherInferredAt = computed<string>(() =>
+  formatDateTime(inference.value?.inferredAt ?? null),
+)
+
+/** 命中理由：riskFactors 原样展示（模型给出的可追溯依据） */
+const voucherRiskFactors = computed<string[]>(() =>
+  Array.isArray(inference.value?.riskFactors) ? inference.value!.riskFactors : [],
+)
 </script>
 
 <template>
@@ -678,21 +970,85 @@ function goToFindings(): void {
             主结论行（G-12-3）：只渲染后端权威 verdict，用户不再同时看到
             「compliant」与「⚠」两个互相矛盾的结论。verdict 缺失（旧后端）时
             回落到原始 complianceStatus，绝不出现空白结论。
+
+            数据不全（关键特征多数取默认值）例外：inferenceVerdictKey 恒为
+            「无法判定」，绝不回落到 complianceStatus——那条状态是由常量推出来的。
           -->
           <p class="ai-result__text" data-testid="inference-verdict">
             {{ t('aiAssistant.complianceStatus') }}:
             {{ inferenceVerdictKey ? t(inferenceVerdictKey) : inference.complianceStatus }}
           </p>
+          <!--
+            「异常」一栏与结论行同源（showsAnomalyAlarm）：verdict / complianceStatus /
+            isAnomaly 来自不同模型，直接读 isAnomaly 会让本块同时出现
+            「合规」与「⚠」。无结论（数据不全/降级）时不亮；异常/风险结论下保留。
+          -->
           <p class="ai-result__meta">
-            {{ t('aiAssistant.anomaly') }}: {{ inference.isAnomaly ? '⚠' : '—' }} ·
+            {{ t('aiAssistant.anomaly') }}: {{ inferenceAnomalyAlarm ? '⚠' : '—' }} ·
             {{ t('aiAssistant.modelVersion') }}: {{ inference.modelVersion }}
+            <!-- 数据不全时的「哪几项用了默认值」见下方点名行，徽标本身不重复原因 -->
             <AiSourceBadge :source="inferenceSource" />
           </p>
-          <div v-if="inference.riskFactors?.length" class="ai-result__block">
+          <!--
+            默认值特征点名行：与徽标分开成一行，长文本换行时不挤压徽标。
+            只用既有词条（aiSource.insufficient + 各特征的既有标签）。
+          -->
+          <p
+            v-if="inferenceDefaultedFeatureKeys.length"
+            class="ai-result__meta"
+            data-testid="inference-defaulted-features"
+          >
+            {{ t('aiSource.insufficient') }}: {{ inferenceDefaultedFeatureReason }}
+          </p>
+          <!--
+            命中理由：THIRD_PARTY 命中风险时并入下方「提请凭证」，避免同一份依据渲染两遍。
+          -->
+          <div v-if="inference.riskFactors?.length && !showEscalationVoucher" class="ai-result__block">
             <p class="ai-result__label">{{ t('aiAssistant.riskFactors') }}</p>
             <ul class="ai-list">
-              <li v-for="(item, i) in inference.riskFactors" :key="i">{{ item }}</li>
+              <li v-for="(item, i) in inference.riskFactors" :key="i">{{ riskFactorLabel(item, t) }}</li>
             </ul>
+          </div>
+
+          <!--
+            监管闭环出口（THIRD_PARTY 只读）：监管不能生成线索（写权限仅 ADMIN，D-02），
+            但它可以把这一屏作为「向管理员提请处置」的凭证。凭证必须自足：
+            企业名称 / 结论 / 置信度 / 命中理由 / 推断时间 / 模型版本同屏可见，
+            并明确写出「线索入档由管理员执行」。只读区块，不调用任何写接口。
+          -->
+          <div v-if="showEscalationVoucher" class="ai-voucher" data-testid="escalation-voucher">
+            <p class="ai-result__label">{{ t('monitor.colFindingEvidence') }}</p>
+            <dl class="ai-voucher__grid">
+              <dt>{{ t('monitor.colEnterpriseName') }}</dt>
+              <dd data-testid="voucher-enterprise">{{ voucherEnterpriseLabel }}</dd>
+
+              <dt>{{ t('aiAssistant.complianceStatus') }}</dt>
+              <dd data-testid="voucher-verdict">
+                {{ inferenceVerdictKey ? t(inferenceVerdictKey) : inference?.complianceStatus }}
+              </dd>
+
+              <dt>{{ t('emissionData.confidence') }}</dt>
+              <dd data-testid="voucher-confidence">{{ voucherConfidence }}</dd>
+
+              <dt>{{ t('creditManage.colLastEvaluated') }}</dt>
+              <dd data-testid="voucher-inferred-at">{{ voucherInferredAt || '—' }}</dd>
+
+              <dt>{{ t('aiAssistant.modelVersion') }}</dt>
+              <dd data-testid="voucher-model-version">{{ inference?.modelVersion }}</dd>
+
+              <!-- 职责边界：线索入档是管理员动作，监管只负责发现与提请 -->
+              <dt>{{ t('aiAssistant.createFinding') }}</dt>
+              <dd data-testid="voucher-admin-only">{{ t('menu.admin') }}</dd>
+            </dl>
+
+            <div v-if="voucherRiskFactors.length" class="ai-result__block">
+              <p class="ai-result__label">{{ t('aiAssistant.riskFactors') }}</p>
+              <ul class="ai-list">
+                <li v-for="(item, i) in voucherRiskFactors" :key="i">{{ riskFactorLabel(item, t) }}</li>
+              </ul>
+            </div>
+
+            <p class="ai-result__meta">{{ t('monitor.findingBoundaryNote') }}</p>
           </div>
 
           <!-- 生成线索入口：只有 ADMIN 且命中风险时出现；THIRD_PARTY 只读 + 跳转 -->
@@ -721,7 +1077,7 @@ function goToFindings(): void {
         </div>
       </template>
 
-      <!-- 错误三态：服务不可用（可重试） / 数据不足（原因） / 其它 -->
+      <!-- 错误四态：服务不可用（可重试） / 数据不足（原因） / 频控（等一会儿） / 其它 -->
       <div v-if="errorState" class="ai-error" :class="`ai-error--${errorState}`" data-testid="ai-error">
         <p v-if="errorState === 'serviceUnavailable'" class="ai-error__text">
           {{ t('aiAssistant.serviceUnavailable') }}
@@ -729,6 +1085,9 @@ function goToFindings(): void {
         <p v-else-if="errorState === 'insufficientData'" class="ai-error__text">
           {{ t('aiAssistant.insufficientData') }}
           <AiSourceBadge source="insufficient_data" :reason="errorDetail || null" />
+        </p>
+        <p v-else-if="errorState === 'rateLimited'" class="ai-error__text">
+          {{ t('login.tooFrequent') }}
         </p>
         <p v-else class="ai-error__text">{{ t('aiAssistant.genericError') }}</p>
         <p v-if="errorDetail" class="ai-error__detail">
@@ -928,6 +1287,39 @@ function goToFindings(): void {
   line-height: 1.6;
 }
 
+/**
+ * 提请凭证（THIRD_PARTY 只读）：把推断依据排成「字段 → 值」的清单。
+ * 用 dl/dt/dd 而不是表格：这是名词解释，不是可排序数据集；
+ * 语义上也让读屏器把「置信度 70.0%」读成一对。
+ */
+.ai-voucher {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--pen-raised);
+  border: 1px solid var(--pen-border);
+  border-radius: var(--radius-card);
+}
+
+.ai-voucher__grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  font-size: var(--fs-caption);
+}
+
+.ai-voucher__grid dt {
+  color: var(--pen-faint);
+}
+
+.ai-voucher__grid dd {
+  margin: 0;
+  color: var(--pen-ink);
+  word-break: break-word;
+}
+
 .ai-muted {
   margin: 0;
   font-size: var(--fs-caption);
@@ -950,13 +1342,23 @@ function goToFindings(): void {
   border-color: var(--pen-pill-warn-bd);
 }
 
+/**
+ * 频控沿用「提示」色而非「故障」红：系统没坏，只是请求太密。
+ * 用错误色会让用户继续以为出了事故——这正是本条要修的观感。
+ */
+.ai-error--rateLimited {
+  background: var(--pen-pill-warn-bg);
+  border-color: var(--pen-pill-warn-bd);
+}
+
 .ai-error__text {
   margin: 0;
   font-size: var(--fs-sub);
   color: var(--pen-pill-neg-ink);
 }
 
-.ai-error--insufficientData .ai-error__text {
+.ai-error--insufficientData .ai-error__text,
+.ai-error--rateLimited .ai-error__text {
   color: var(--pen-pill-warn-ink);
 }
 

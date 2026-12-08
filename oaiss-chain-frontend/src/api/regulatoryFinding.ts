@@ -30,6 +30,13 @@ export const FINDING_RULES = {
 export interface RegulatoryFindingRecord {
   id: number
   enterpriseId: number
+  /**
+   * 企业名称（后端列表接口批量回填，非持久化字段）。
+   *
+   * 缺失时（企业已不存在或已逻辑删除）由页面回退显示 `enterpriseId`，
+   * 因此保持可选。
+   */
+  enterpriseName?: string | null
   ruleCode: string
   severity: string
   /** 触发依据（含实际数值，如「近 30 日成交被驳回 5 次」） */
@@ -44,15 +51,29 @@ export interface RegulatoryFindingRecord {
 export interface FindingQuery {
   pageNum: number
   pageSize: number
+  /**
+   * 处置状态过滤（T2）。
+   *
+   * 不传 = 只看待处置（后端默认口径，工作台不被历史淹没）；
+   * `true` = 只看已处置（处置台账回看）；`false` = 显式只看待处置。
+   */
+  resolved?: boolean
 }
 
 /**
- * 【业务功能】：分页查询未处置线索
+ * 【业务功能】：分页查询线索
  * 【对应后端端点】：GET /regulatory/findings
+ *
+ * 默认只返回待处置线索；传 `resolved=true` 可回看已处置记录——
+ * 否则监管点下「标记已处置」后那条线索就彻底不可见，处置闭环没有留痕入口。
  */
 export function listFindings(query: FindingQuery): Promise<PageResponse<RegulatoryFindingRecord>> {
   return request.get('/regulatory/findings', {
-    params: { page: query.pageNum, size: query.pageSize },
+    params: {
+      page: query.pageNum,
+      size: query.pageSize,
+      ...(query.resolved === undefined ? {} : { resolved: query.resolved }),
+    },
   })
 }
 

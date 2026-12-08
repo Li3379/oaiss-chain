@@ -32,7 +32,6 @@ import { formatDateTime } from '../../utils/format'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
 import { SOLAR_FARM_ART } from '../../config/penImagery'
 
@@ -253,13 +252,11 @@ onMounted(() => {
   <section class="carbon-neutral-page pen-enter">
     <PageHeader
       :title="t('carbonNeutral.title')"
-      :description="t('carbonNeutral.description')"
+      :description="t('pageHints.carbonNeutral')"
       :crumbs="[t('carbonNeutral.breadcrumbCarbon'), t('carbonNeutral.breadcrumbProjects')]"
       :actions="[{ label: t('carbonNeutral.createProject'), variant: 'primary', icon: Plus }]"
       @action="onHeaderAction"
     />
-
-    <PageHint :text="t('pageHints.carbonNeutral')" />
 
     <StatStrip :items="projectStats" :loading="loading" />
 

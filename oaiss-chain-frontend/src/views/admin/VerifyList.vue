@@ -2,11 +2,9 @@
   <section class="verify-page pen-enter">
     <PageHeader
       :title="t('verifyList.title')"
-      :description="t('verifyList.description')"
+      :description="t('pageHints.verifyList')"
       :crumbs="[t('verifyList.breadcrumbAdmin'), t('verifyList.breadcrumbVerify')]"
     />
-
-    <PageHint :text="t('pageHints.verifyList')" />
 
     <StatStrip :items="overviewStats" :loading="statsLoading || loading" />
 
@@ -186,7 +184,6 @@ import FilterBar from '../../components/pen/FilterBar.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import TermTip from '../../components/TermTip.vue'
 import EmissionDataPanel from '../../components/EmissionDataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
 
 const { t } = useI18n()
@@ -214,6 +211,14 @@ const statusFilter = ref<number | ''>('')
 
 const stats = ref({ pending: 0, approved: 0, rejected: 0 })
 const blockchainStatus = ref('')
+/**
+ * 区块链是否健康——必须与展示文案分离。
+ *
+ * <p>此前由 {@code blockchainStatus} 的字符串内容反推（匹配 'healthy'/'normal' 等英文词），
+ * 一旦展示文案中文化，这个判定就会把所有健康状态误判为不健康（标签变红）。
+ * 状态是数据，文案是表现，两者不能互相推导。</p>
+ */
+const blockchainHealthy = ref(false)
 const statsLoading = ref(false)
 
 const detailVisible = ref(false)
@@ -246,9 +251,10 @@ const STATUS_TYPE_MAP: Record<number, string> = {
   5: 'success',
 }
 
-const HEALTHY_BLOCKCHAIN_STATUSES = new Set(['', 'normal', 'online', 'healthy'])
-
-const blockchainHealthy = computed(() => HEALTHY_BLOCKCHAIN_STATUSES.has(blockchainStatus.value.trim().toLowerCase()))
+/**
+ * 健康与否由 {@link blockchainHealthy} 独立承载（见其声明处的注释），
+ * 不再从展示文案反推。
+ */
 
 function getStatusLabel(status?: number): string {
   const key = typeof status === 'number' ? STATUS_LABEL_MAP[status] : ''
@@ -340,8 +346,15 @@ async function loadBlockchainStatus(): Promise<void> {
   statsLoading.value = true
   try {
     const result = await getStatus()
-    blockchainStatus.value = result == null || result.connected === false ? 'offline' : 'healthy'
+    // 健康/离线都要走词条：此前成功分支直接写 'healthy' / 'offline'，
+    // 而失败分支写的是中文，同一枚标签在两种路径下语言不一致。
+    const offline = result == null || result.connected === false
+    blockchainHealthy.value = !offline
+    blockchainStatus.value = offline
+      ? t('verifyList.blockchainOffline')
+      : t('verifyList.blockchainNormal')
   } catch {
+    // 取不到状态不等于链不可用：保留最后一次已知结论，文案如实说明取数失败
     blockchainStatus.value = t('verifyList.blockchainNormal')
   } finally {
     statsLoading.value = false

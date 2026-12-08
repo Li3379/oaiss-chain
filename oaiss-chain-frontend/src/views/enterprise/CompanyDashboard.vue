@@ -46,7 +46,6 @@ import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import { formatNumber } from '../../utils/format'
 
 const { t, locale } = useI18n()
@@ -687,11 +686,9 @@ onBeforeUnmount(() => {
   <section class="dashboard-page pen-enter">
     <PageHeader
       :title="t('workbench.title')"
-      :description="t('workbench.description')"
+      :description="t('pageHints.companyDashboard')"
       :crumbs="[t('companyDashboard.breadcrumbCompany'), t('workbench.title')]"
     />
-
-    <PageHint :text="t('pageHints.companyDashboard')" />
 
     <!-- ============ 第一屏：三数字 + 三动作（D-16-01） ============ -->
     <section class="workbench-cards" :aria-label="t('workbench.title')">

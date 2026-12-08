@@ -223,9 +223,8 @@ export const MENU_BY_ROLE: Record<RoleType, MenuItem[]> = {
     // 与审核员端指向同一组件，路由允许 REVIEWER|ADMIN（与后端授权一致）。
     { label: 'menu.tradeAudit', path: '/auditor/trade/audit' },
     { label: 'menu.chainOps', path: '/admin/blockchain' },
-    // 区块浏览器（区块列表 / 块内交易 / MSP / 背书节点）——与「链上管理」是两个页面，
-    // 因此沿用 menu.blockchain 而非 menu.chainOps，避免同一 label 在菜单里出现两次。
-    { label: 'menu.blockchain', path: '/enterprise/blockchain/browser' },
+    // 链上数据管理与区块链浏览器已合并为同一页面：管理员只保留一个入口，
+    // 页内四个页签（碳报告对账 / 碳交易对账 / 死信队列 / 最新区块）承载全部动作。
     // 上链补救统一由审核员端「上链补救」承担，管理员端不再保留功能重复的「认证列表」入口。
     { label: 'menu.certificateManage', path: '/admin/certificates' },
     { label: 'menu.aiAssistant', path: '/admin/ai-assistant' },
@@ -302,7 +301,6 @@ export const RAIL_BY_ROLE: Record<RoleType, RailItem[]> = {
     // 导航对齐删掉页签后，这里必须自带入口，否则页面只能靠 URL 直达。
     { label: 'menu.tradeAudit', railLabel: 'menu.railTradeAudit', path: '/auditor/trade/audit', icon: 'Wallet', match: ['/auditor/trade/audit'] },
     { label: 'menu.chainOps', railLabel: 'menu.railChainOps', path: '/admin/blockchain', icon: 'Link', match: ['/admin/blockchain'] },
-    { label: 'menu.blockchain', railLabel: 'menu.railChain', path: '/enterprise/blockchain/browser', icon: 'Link', match: ['/enterprise/blockchain/browser'] },
     { label: 'menu.certificateManage', railLabel: 'menu.railCertAdmin', path: '/admin/certificates', icon: 'Files', match: ['/admin/certificates'] },
     { label: 'menu.aiAssistant', railLabel: 'menu.railAiAssistant', path: '/admin/ai-assistant', icon: 'Cpu', match: ['/admin/ai-assistant'] },
     { label: 'menu.searchCenter', railLabel: 'menu.railSearch', path: '/search', icon: 'Search', match: ['/search'] },

@@ -61,13 +61,19 @@ describe('AI Copilot 调用链路必须经后端代理', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
-  it('getProcurementAdvice 走 request.post -> /copilot/procurement-advice（含放宽超时）', async () => {
+  /**
+   * E1 回归：采购建议是交易页上的一条**非阻塞**建议，进页面即自动触发。
+   * 不声明 suppressErrorMessage 时，ML 侧 401 / 不可达（后端 502 + code 6000）
+   * 会被全局拦截器弹成一条浮层，与「整页系统故障」同款，而页面本身完全可用。
+   * 静默后由调用方（交易页面板 / 智囊面板）原位说明。
+   */
+  it('getProcurementAdvice 走 request.post -> /copilot/procurement-advice（含放宽超时 + 静默全局提示）', async () => {
     const payload = { current_emission: 4000, current_quota: 3500 }
     await getProcurementAdvice(payload)
     expect(requestMocks.postMock).toHaveBeenCalledWith(
       '/copilot/procurement-advice',
       payload,
-      COPILOT_TIMEOUT_MS,
+      { timeout: 60000, suppressErrorMessage: true },
     )
     expect(fetchSpy).not.toHaveBeenCalled()
   })

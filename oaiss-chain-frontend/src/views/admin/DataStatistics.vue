@@ -7,7 +7,7 @@
  * 【界面可见功能】：
  *   1. 用户组织指标卡片：全网用户总数、控排企业总数、专业审核员总数、第三方机构总数
  *   2. 用户角色构成饼图 (ECharts)：展示企业、审核员、第三方机构与管理员的比例分布
- *   3. 统计口径与运营大盘释义（PageHint）
+ *   3. 统计口径与运营大盘释义（页头说明行）
  * 【对应后端 Controller & API】：
  *   - AdminController:
  *     * GET /api/v1/admin/statistics -> getStatistics() 获取全网各角色用户统计
@@ -23,7 +23,6 @@ import { getStatistics } from '../../api/admin'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 
 const { t, locale } = useI18n()
 
@@ -173,11 +172,9 @@ onBeforeUnmount(() => {
   <section class="stats-page pen-enter">
     <PageHeader
       :title="t('dataStatistics.title')"
-      :description="t('dataStatistics.description')"
+      :description="t('pageHints.dataStatistics')"
       :crumbs="[t('dataStatistics.breadcrumbDataManage'), t('dataStatistics.breadcrumbStatistics')]"
     />
-
-    <PageHint :text="t('pageHints.dataStatistics')" />
 
     <StatStrip :items="overviewStats" :loading="loading" />
 

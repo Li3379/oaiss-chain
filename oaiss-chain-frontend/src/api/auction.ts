@@ -152,6 +152,12 @@ export interface ProcurementAdviceResponse {
  * 【对应前端页面】：TradingMarket.vue (/enterprise/trading/market)
  * 【界面触发操作】：点击市场右上角【AI 智能采购助手】唤出建议卡片
  * 【后端对应端点】：CopilotController -> POST /copilot/procurement-advice（后端统一携带 ML 密钥转发）
+ *
+ * <p><b>为什么必须 suppressErrorMessage（E1）：</b>这是一条<b>非阻塞</b>建议，
+ * 交易页进入时即自动触发（TradingMarket onMounted 串行调用），失败不影响挂单与盘口。
+ * 后端已把 ML 401 / 不可达归一为 502 + code 6000；若走全局提示，用户一进页面
+ * 就被一条「服务响应超时或正在启动中」的浮层拦住，误以为整页系统故障。
+ * 关闭全局提示后由调用方原位说明（交易页建议面板 / 智囊面板）。</p>
  */
 export function getProcurementAdvice(payload: {
   current_emission: number
@@ -160,5 +166,8 @@ export function getProcurementAdvice(payload: {
   enterprise_name?: string
 }): Promise<ProcurementAdviceResponse> {
   // 接真实外部计费 LLM 采购顾问推演放宽到 60s
-  return request.post('/copilot/procurement-advice', payload, { timeout: 60000 })
+  return request.post('/copilot/procurement-advice', payload, {
+    timeout: 60000,
+    suppressErrorMessage: true,
+  })
 }

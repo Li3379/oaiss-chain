@@ -169,6 +169,44 @@ describe('OfficialHome.vue', () => {
     wrapper.unmount()
   })
 
+  // A1 回归：后端没给 txCount 时，区块流不得把它写成「0 tx」。
+  // 改前 `${block.txCount ?? 0} tx` 会把「字段缺失」渲染成一个确定的业务结论；
+  // Mock 模式（无账本）与字段缺失的真实 Fabric 响应都会走到这一支。
+  it('区块流不把缺失的 txCount 渲染成「0 tx」（A1 回归）', async () => {
+    vi.mocked(getAccessToken).mockReturnValueOnce(fakeJwt(['THIRD_PARTY']))
+    vi.mocked(getLatestBlocks).mockResolvedValueOnce({
+      items: [{ blockNumber: 7, blockHash: '0xabcdef1234567890', timestamp: new Date().toISOString() }],
+      total: 1,
+    } as never)
+
+    const wrapper = mountOfficialHome()
+    await flushPromises()
+    await nextTick()
+
+    const detail = wrapper.find('.stream-row__detail')
+    expect(detail.exists()).toBe(true)
+    expect(detail.text()).not.toContain('0 tx')
+    expect(detail.text()).toContain('0xabcdef12')
+
+    wrapper.unmount()
+  })
+
+  it('区块流在 txCount 存在时照常展示交易数', async () => {
+    vi.mocked(getAccessToken).mockReturnValueOnce(fakeJwt(['THIRD_PARTY']))
+    vi.mocked(getLatestBlocks).mockResolvedValueOnce({
+      items: [{ blockNumber: 8, blockHash: '0xdeadbeef', txCount: 3, timestamp: new Date().toISOString() }],
+      total: 1,
+    } as never)
+
+    const wrapper = mountOfficialHome()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('.stream-row__detail').text()).toContain('3 tx')
+
+    wrapper.unmount()
+  })
+
   it('getMarketOverview 接口异常时优雅降级展示兜底数据且脉搏条展示待接入', async () => {
     vi.mocked(getMarketOverview).mockRejectedValueOnce(new Error('Network error'))
 

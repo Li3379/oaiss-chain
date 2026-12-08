@@ -253,4 +253,36 @@ describe('CreditScore.vue', () => {
     // 必须走纯函数
     expect(code).toContain('creditConsequence')
   })
+
+  /* ---------- A2 回归：等级徽标/排行榜必须复用共享词表 ---------- */
+  it('等级徽标与排行榜等级列均来自 utils/creditLevel（不再是页面内局部映射）', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { dirname, join } = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const here = dirname(fileURLToPath(import.meta.url))
+
+    const pageSrc = readFileSync(join(here, '../enterprise/CreditScore.vue'), 'utf8')
+    const code = pageSrc
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+
+    // 共享词表是唯一来源：页面必须 import 它
+    expect(code).toContain("from '../../utils/creditLevel'")
+    // 页面自己不得再持有 code→词条的映射（修复前 getScoreLevelText 内就是这份 map）
+    expect(code).not.toMatch(/levelExcellent/)
+    // 排行榜等级列必须走插槽渲染译文（允许保留 prop 作列标识，但裸 prop 单标签不行）
+    expect(code).toMatch(/<el-table-column prop="level"[\s\S]{0,300}?<template #default/)
+  })
+
+  it('等级徽标渲染中文文案：level=WARNING → 「警告」，不是 WARNING', async () => {
+    vi.mocked(getMyScore).mockResolvedValueOnce({ score: 50, level: 'WARNING' } as never)
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const tag = wrapper.find('.score-level')
+    expect(tag.exists()).toBe(true)
+    expect(tag.text()).toBe('警告')
+    wrapper.unmount()
+  })
 })

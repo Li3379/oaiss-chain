@@ -86,15 +86,15 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '碳币账户', roles: [ROLE.ENTERPRISE] },
       },
       {
-        // 区块浏览器归属监管与管理员：含区块列表、块内交易、MSP、背书节点等溯源信息。
-        // 组件文件位于 views/admin/Blockchain.vue（Phase 16 / D-16-06：企业端目录不该存放
-        // 非企业页面）。**路径刻意保留 `enterprise/` 前缀不改**——改路径会让管理员书签、
+        // 链上数据管理（第三方监管入口）：与 /admin/blockchain 指向**同一个**合并页面，
+        // 页面内按角色收敛内容——监管只看到「最新区块」，对账与死信仅管理员可见。
+        // **路径刻意保留 `enterprise/` 前缀不改**——改路径会让管理员书签、
         // `BlockchainExplorerPage` fixture 与 blockchain-flow 等 6 处 e2e 硬编码同时失效，
         // 收益仅为语义美观。这是显式一次门决策，已被 enterpriseIaRoutes.test.ts 断言锁定。
         path: 'enterprise/blockchain/browser',
         name: 'EnterpriseBlockchain',
-        component: () => import('../views/admin/Blockchain.vue'),
-        meta: { title: '区块链浏览器', roles: [ROLE.ADMIN, ROLE.THIRD_PARTY] },
+        component: () => import('../views/admin/ChainData.vue'),
+        meta: { title: '链上数据管理', roles: [ROLE.ADMIN, ROLE.THIRD_PARTY] },
       },
       {
         path: 'enterprise/carbon-neutral/projects',
@@ -254,11 +254,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '证书管理', roles: [ROLE.ADMIN] },
       },
       {
-        // 链上管理：对账 + 死信重放 + 只读浏览。刻意不提供任何改链操作（账本不可改）。
+        // 链上数据管理（管理员入口）：与 /enterprise/blockchain/browser 是同一组件。
+        // 对账 + 死信重放 + 只读区块；刻意不提供任何改链操作（账本不可改）。
         path: 'admin/blockchain',
         name: 'AdminChainOps',
-        component: () => import('../views/admin/ChainOps.vue'),
-        meta: { title: '链上管理', roles: [ROLE.ADMIN] },
+        component: () => import('../views/admin/ChainData.vue'),
+        meta: { title: '链上数据管理', roles: [ROLE.ADMIN] },
       },
       {
         // 撮合控制台：平台默认每 30 秒自动撮合，本页面用于观察运行态 + 手动立即出清一轮。

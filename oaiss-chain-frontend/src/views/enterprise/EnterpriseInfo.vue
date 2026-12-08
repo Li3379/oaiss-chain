@@ -32,7 +32,6 @@ import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import LedgerReconPanel from '../../components/pen/LedgerReconPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import TermTip from '../../components/TermTip.vue'
 
 const { t } = useI18n()
@@ -268,13 +267,11 @@ onMounted(() => {
   <section class="info-page pen-enter">
     <PageHeader
       :title="t('enterpriseInfo.enterpriseInfoTitle')"
-      :description="t('enterpriseInfo.pageDescription')"
+      :description="t('pageHints.enterpriseInfo')"
       :crumbs="[t('enterpriseInfo.breadcrumbEnterprise'), t('enterpriseInfo.breadcrumbInfo')]"
       :actions="[{ label: t('enterpriseInfo.editContact'), variant: 'primary' }]"
       @action="onHeaderAction"
     />
-
-    <PageHint :text="t('pageHints.enterpriseInfo')" />
 
     <StatStrip :items="overviewStats" :loading="loading" />
 

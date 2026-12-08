@@ -234,6 +234,52 @@ describe('request response interceptor', () => {
     expect(ElMessage.error).toHaveBeenCalledWith('Network error, please check your connection')
   })
 
+  // ==================== AI 服务不可用（6000）与静默契约 ====================
+
+  /**
+   * E1 回归：ML 失败被后端归一为 HTTP 502 + code 6000。非阻塞的 AI 建议
+   * （交易页采购建议 / 智囊面板）声明 suppressErrorMessage 后，拦截器必须一条提示都不弹——
+   * 否则进页面自动触发的一次失败就变成浮层「服务响应超时或正在启动中」，
+   * 用户误以为整页系统故障。原位说明由调用方渲染。
+   */
+  it('stays silent for 502/6000 when the caller suppresses the message', async () => {
+    const rejected = getResponseRejectedHandler()
+    const error = {
+      config: { suppressErrorMessage: true },
+      response: {
+        status: 502,
+        data: { code: 6000, message: 'AI 服务暂不可用，请稍后重试', data: null },
+      },
+    }
+
+    await expect(rejected(error)).rejects.toBe(error)
+
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    // 调用方要能自己分辨「AI 侧故障」：状态码与业务码都留在 error 上供面板原位说明
+    const surfaced = error as { response?: { status?: number; data?: { code?: number } } }
+    expect(surfaced.response?.status).toBe(502)
+    expect(surfaced.response?.data?.code).toBe(6000)
+  })
+
+  /**
+   * 反向护栏：修 E1 不能靠「把所有 502 都静音」。
+   * 未声明 suppressErrorMessage 的调用方（占绝大多数）仍必须看到提示，
+   * 否则真正的网关故障会从界面上彻底消失。
+   */
+  it('still surfaces a 502/6000 toast for callers that did not suppress it', async () => {
+    const rejected = getResponseRejectedHandler()
+
+    await expect(rejected({
+      config: {},
+      response: {
+        status: 502,
+        data: { code: 6000, message: 'AI 服务暂不可用，请稍后重试', data: null },
+      },
+    })).rejects.toBeTruthy()
+
+    expect(ElMessage.error).toHaveBeenCalledTimes(1)
+  })
+
   // ==================== 认证类错误码分级（2018 / 2019 / 2003 / 1010） ====================
 
   it('shows the remaining lock minutes and exposes retryAfterMinutes for 2018 (HTTP 429)', async () => {
@@ -314,6 +360,66 @@ describe('request response interceptor', () => {
     expect(shown).toContain('过于频繁')
     // 限流没有「分钟数」，不得串到锁定的文案
     expect(shown).not.toContain('分钟')
+  })
+
+  // ==================== 频控（1010）非登录端点：不得说成「操作失败」 ====================
+
+  /**
+   * 回归：1010 在**非登录**端点（Copilot / 企业推断 / 市场预测 / 通知等
+   * 全部带 @RateLimit 的端点）曾被当成通用业务失败，弹「操作失败，请稍后重试」，
+   * 同一段话里再拼上后端原因「请求过于频繁，请稍后再试」——
+   * 前者把频控说成故障，后者本身就是一个「稍后再试」的建议，两句话自相矛盾，
+   * 用户据此以为系统坏了。
+   *
+   * 断言点：① 不得出现「操作失败」这类故障措辞；② 必须明确这是频率限制；
+   * ③ 不得编造具体的秒数/分钟数（后端未回带 retry 信息时只能给中性措辞）。
+   */
+  it('renders 1010 on a non-login endpoint as a rate-limit notice, not a failure', async () => {
+    // 频控提示与登录端点共用同一个键，因此与上一个用例弹的是同一句话；
+    // showDeduplicatedError 的 2 秒去重会把它压掉（去重是期望行为，不是缺陷）。
+    // 把时钟推过去重窗口，才能观察到本次调用。
+    const realNow = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(realNow + 10_000)
+    try {
+      const rejected = getResponseRejectedHandler()
+
+      await expect(
+        rejected({
+          config: { url: '/copilot/report-analysis' },
+          response: { status: 400, data: { code: 1010, message: '请求过于频繁，请稍后再试' } },
+        }),
+      ).rejects.toBeTruthy()
+
+      const shown = vi.mocked(ElMessage.error).mock.calls.at(-1)?.[0] as string
+      // ① 频控不是故障：不得沿用通用失败文案
+      expect(shown).not.toContain('操作失败')
+      expect(shown).not.toContain('请稍后重试')
+      // ② 文案必须是统一的频控口径，而不是「后端原因原文」透传：
+      //    后端 message 缺省时 composeErrorMessage 会退回「服务器错误」，
+      //    把「点太快」说成系统故障——这正是缺陷的另一半。
+      expect(shown).toBe('操作过于频繁，请稍后再试')
+      // ③ 后端没给 retry 信息时不得编造秒数/分钟数
+      expect(shown).not.toMatch(/\d+\s*(秒|分钟)/)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  /**
+   * 同一份频控信息要能到达调用方：AI 面板这类 suppressErrorMessage 的调用方
+   * 需要原位渲染，而不是被一条 2 秒消失的浮层盖掉。error 上必须留下可判定的业务码。
+   */
+  it('keeps the 1010 business code reachable for callers that suppress the toast', async () => {
+    const rejected = getResponseRejectedHandler()
+    const error = {
+      config: { url: '/copilot/report-analysis', suppressErrorMessage: true },
+      response: { status: 400, data: { code: 1010, message: '请求过于频繁，请稍后再试', data: null } },
+    }
+
+    await expect(rejected(error)).rejects.toBe(error)
+
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    expect((error as { response?: { data?: { code?: number } } }).response?.data?.code).toBe(1010)
   })
 
   // ==================== 登录失败（2001）：把「还可再试 N 次」说出来 ====================

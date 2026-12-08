@@ -5,8 +5,13 @@
  * ─ 右：主次操作按钮（34px 高；主操作墨色填充，次操作描边）
  *
  * 设计源规格：gap 24px、左列纵向 gap 8px、右列按钮 gap 8px、底部对齐。
+ *
+ * 定位语唯一出口（U1）：页头这一行是页面唯一的「一句话定位」，以 `role="note"`
+ * 暴露。历史上每页还并列挂一条 `PageHint`，两套平行定位语互不知情，文案密度
+ * 翻倍（AuditList 两处逐字相同）。合并后 role=note 的语义仍由页头承载，
+ * 需要额外标记（如「只读」标签）时走 `note` 插槽，不再另起一条提示条。
  */
-import { computed } from 'vue'
+import { computed, useSlots } from 'vue'
 
 export interface PageHeaderAction {
   /** 按钮文案（已 i18n 化的字符串） */
@@ -29,7 +34,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{ action: [index: number] }>()
 
+const slots = useSlots()
+
 const hasCrumbs = computed(() => Array.isArray(props.crumbs) && props.crumbs.length > 0)
+
+/** 说明行：有文案或 note 插槽才渲染，避免每页多一条空 note 区域 */
+const hasNote = computed(() => !!props.description || !!slots.note)
 </script>
 
 <template>
@@ -44,7 +54,10 @@ const hasCrumbs = computed(() => Array.isArray(props.crumbs) && props.crumbs.len
 
       <h1 class="pen-page-head__title">{{ title }}</h1>
 
-      <p v-if="description" class="pen-page-head__desc">{{ description }}</p>
+      <aside v-if="hasNote" class="pen-page-head__note" role="note">
+        <p v-if="description" class="pen-page-head__desc">{{ description }}</p>
+        <slot name="note" />
+      </aside>
     </div>
 
     <div v-if="actions?.length" class="pen-page-head__right">
@@ -115,6 +128,16 @@ const hasCrumbs = computed(() => Array.isArray(props.crumbs) && props.crumbs.len
   font-size: var(--fs-sub);
   line-height: 1.6;
   color: var(--pen-muted);
+}
+
+/* 说明行：role=note 的语义容器。视觉上仍是一行白话定位语（不画卡片、不加底），
+   以免页头重新长成第二条提示条。 */
+.pen-page-head__note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 .pen-page-head__right {

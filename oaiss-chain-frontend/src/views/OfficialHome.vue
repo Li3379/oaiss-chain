@@ -340,7 +340,11 @@ const pulseNetworkMode = computed(() => {
 const streamRows = computed(() =>
   latestBlocks.value.slice(0, 5).map((block) => ({
     height: `#${formatNumber(block.blockNumber, '0')}`,
-    detail: `${shortHash(block.blockHash)} · ${block.txCount ?? 0} tx`,
+    // txCount 缺失（如 Mock 模式无账本）时只说哈希，不补一个 0：
+    // 「0 tx」是一个结论，而「没给」不是结论。
+    detail: block.txCount != null
+      ? `${shortHash(block.blockHash)} · ${block.txCount} tx`
+      : shortHash(block.blockHash),
     time: relativeTime(block.timestamp),
     tone: block.blockType === 'GENESIS' ? 'neutral' : 'positive',
   })),

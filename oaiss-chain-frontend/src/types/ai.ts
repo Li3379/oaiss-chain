@@ -38,6 +38,16 @@ export interface EnterpriseInferenceResponse {
    * 旧版本后端可能不返回——此时由界面回落到 `complianceStatus`。
    */
   verdict?: string
+  /**
+   * 推断输入的数据完整度：`complete` / `partial`。
+   *
+   * `partial` 表示信誉分 / 排放评级 / 距上次报告三个关键特征里**多数**取默认值——
+   * 这种结论是由常量推出来的，与真实数据算出的结论不得同形展示（后端此时已把
+   * `verdict` 收口为 `unknown`）。旧后端不返回该字段，视为 `complete`。
+   */
+  dataCompleteness?: string
+  /** 本次推断中取默认值的关键特征名（如 `credit_score`），空数组表示全部真实取值 */
+  defaultedFeatures?: string[]
   confidence: number
   anomalyScore: number
   isAnomaly: boolean
@@ -50,4 +60,12 @@ export interface EnterpriseInferenceResponse {
    * 降级推断三类情况恒为 null。当前界面不消费该字段（线索在监管线索列表查看）。
    */
   findingId?: number | null
+  /**
+   * 本次推断的产出时刻（服务端时钟，形如 `2026-12-01T10:00:00`）。
+   *
+   * THIRD_PARTY 不能写线索（写权限仅 ADMIN），它的闭环出口是把推断结果
+   * 作为「向管理员提请处置」的凭证——凭证必须能回答「这是几时的推断」。
+   * 缺失（旧后端）时界面不编造时刻，该行不渲染。
+   */
+  inferredAt?: string | null
 }

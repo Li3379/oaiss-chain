@@ -7,7 +7,7 @@
  * 【界面可见功能】：
  *   1. 系统运行配置表格：展示区块链集成开关、最大上传限制、验证码开关（全部读自后端真实配置）
  *   2. 参数检索过滤栏：支持按参数名称或说明快速搜索
- *   3. 配置参数只读安全视图与规则释义（PageHint）
+ *   3. 配置参数只读安全视图与规则释义（页头说明行，含「只读」标记）
  * 【对应后端 Controller & API】：
  *   - AdminController:
  *     * GET /api/v1/admin/config      -> getConfig() 获取系统运行配置
@@ -24,7 +24,6 @@ import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 
 const { t } = useI18n()
 
@@ -32,7 +31,16 @@ type ConfigRow = {
   id: string
   description: string
   name: string
+  /** 展示用文案（布尔值已渲染成「已启用 / 已停用」） */
   value: string
+  /**
+   * 原始布尔值，仅供统计条推导。
+   *
+   * <p>统计不能从 {@link value} 反推：展示文案一旦中文化或改写，
+   * 按 'true' 比较就会恒为 0（实测曾因此让「已启用开关」显示 0 个而实际有 1 个）。
+   * 状态是数据，文案是表现。</p>
+   */
+  booleanValue: boolean | null
   updatedBy: string
 }
 
@@ -48,15 +56,18 @@ const pageSize = ref(10)
 
 function normalizeValue(value: unknown) {
   if (value === null || value === undefined || value === '') return '-'
-  if (typeof value === 'boolean') return value ? 'true' : 'false'
+  // 布尔配置是开关语义，直接渲染 true/false 用户还要在脑中翻译一次
+  if (typeof value === 'boolean') {
+    return value ? t('systemConfig.valueEnabled') : t('systemConfig.valueDisabled')
+  }
   return String(value)
 }
 
 function buildRows(config: Partial<AdminConfigResponse>): ConfigRow[] {
   const mapping: Array<{ key: string; name: string; description: string }> = [
-    { key: 'enableBlockChain', name: 'enableBlockChain', description: t('systemConfig.descEnableBlockchain') },
-    { key: 'maxUploadSize', name: 'maxUploadSize', description: t('systemConfig.descMaxUploadSize') },
-    { key: 'enableCaptcha', name: 'enableCaptcha', description: t('systemConfig.descEnableCaptcha') },
+    { key: 'enableBlockChain', name: t('systemConfig.nameEnableBlockchain'), description: t('systemConfig.descEnableBlockchain') },
+    { key: 'maxUploadSize', name: t('systemConfig.nameMaxUploadSize'), description: t('systemConfig.descMaxUploadSize') },
+    { key: 'enableCaptcha', name: t('systemConfig.nameEnableCaptcha'), description: t('systemConfig.descEnableCaptcha') },
   ]
 
   return mapping
@@ -66,6 +77,7 @@ function buildRows(config: Partial<AdminConfigResponse>): ConfigRow[] {
       description,
       name,
       value: normalizeValue(config[key]),
+      booleanValue: typeof config[key] === 'boolean' ? (config[key] as boolean) : null,
       updatedBy: t('systemConfig.updatedByBackend'),
     }))
 }
@@ -76,7 +88,12 @@ const filteredData = computed(() => {
 
   return configList.value.filter((item) => {
     const descriptionMatch = !description || item.description.toLowerCase().includes(description)
-    const nameMatch = !name || item.name.toLowerCase().includes(name)
+    // 展示名已中文化，但运维习惯按后端键名检索（maxUploadSize），
+    // 因此把 id 也纳入匹配范围——否则改名后原有检索习惯直接失效。
+    const nameMatch =
+      !name ||
+      item.name.toLowerCase().includes(name) ||
+      item.id.toLowerCase().includes(name)
     return descriptionMatch && nameMatch
   })
 })
@@ -91,8 +108,9 @@ const pagedData = computed(() => {
 /** 首屏统计条：全部由已加载的配置项推导，不新增接口请求 */
 const overviewStats = computed(() => {
   const rows = configList.value
-  const enabled = rows.filter((row) => row.value === 'true').length
-  const disabled = rows.filter((row) => row.value === 'false').length
+  // 按原始布尔值统计，不按展示文案——文案中文化后按 'true' 比较会恒为 0
+  const enabled = rows.filter((row) => row.booleanValue === true).length
+  const disabled = rows.filter((row) => row.booleanValue === false).length
 
   return [
     {
@@ -162,13 +180,13 @@ onMounted(() => {
   <section class="config-page pen-enter">
     <PageHeader
       :title="t('systemConfig.title')"
-      :description="t('systemConfig.description')"
+      :description="t('pageHints.systemConfig')"
       :crumbs="[t('systemConfig.breadcrumbSystem'), t('systemConfig.breadcrumbConfig')]"
-    />
-
-    <PageHint :text="t('pageHints.systemConfig')">
-      <el-tag type="info" size="small">{{ t('systemConfig.readOnlyTag') }}</el-tag>
-    </PageHint>
+    >
+      <template #note>
+        <el-tag type="info" size="small">{{ t('systemConfig.readOnlyTag') }}</el-tag>
+      </template>
+    </PageHeader>
 
     <StatStrip :items="overviewStats" :loading="loading" />
 

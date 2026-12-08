@@ -586,6 +586,33 @@ describe('TradingMarket.vue', () => {
     wrapper.unmount()
   })
 
+  /**
+   * E1 回归：采购建议失败必须**原位说明**，既不能静默留白（用户以为功能没了），
+   * 也不能升级成整页系统错误。后端已把 ML 失败归一为 502 + code 6000，
+   * 前端 `getProcurementAdvice` 声明 suppressErrorMessage 关掉全局 toast，
+   * 由本面板在建议卡片的位置给出「AI 服务暂不可用」。
+   */
+  it('AI 采购建议调用失败时在建议面板原位说明「AI 服务暂不可用」，不留白也不弹全局错误', async () => {
+    vi.mocked(getProcurementAdvice).mockRejectedValueOnce(
+      Object.assign(new Error('Request failed with status code 502'), {
+        response: { status: 502, data: { code: 6000, message: 'AI 服务暂不可用，请稍后重试', data: null } },
+      }),
+    )
+
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    const notice = wrapper.find('[data-testid="advice-service-unavailable"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.text()).toBe('AI 服务暂不可用，请稍后重试')
+    // 「输入不足」是另一种原因，不得被 AI 故障复用到同一行文案上
+    expect(wrapper.find('[data-testid="advice-input-unavailable"]').exists()).toBe(false)
+    // 静默由面板承担：全局 toast 不得再冒出来一次
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
   // ---------- query 预填 ----------
 
   it('prefills the form after openAddDialog (so resetForm does not wipe it)', async () => {

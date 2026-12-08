@@ -8,7 +8,7 @@
  *   1. 企业自身碳效码等级面板：展示 A~E 级能效等级徽章与万元产值碳强度得分
  *   2. 行业能效排行榜单：按年份切换查看全行业企业碳排放强度与对标排名
  *   3. AI 未来排碳趋势预测：选择预测月数（未来6/12个月），通过回归模型推演排碳总量
- *   4. 碳效评级标准与计算依据释义（PageHint / TermTip）
+ *   4. 碳效评级标准与计算依据释义（页头说明行 / TermTip）
  * 【对应后端 Controller & API】：
  *   - EmissionController:
  *     * GET  /api/v1/emission/my-rating      -> getMyRating() 查询当前企业碳效码
@@ -36,7 +36,6 @@ import StatStrip from '../../components/pen/StatStrip.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import TermTip from '../../components/TermTip.vue'
-import PageHint from '../../components/PageHint.vue'
 import AiSourceBadge from '../../components/AiSourceBadge.vue'
 import { sourceFromVersion, type AiSource } from '../../utils/aiSource'
 
@@ -259,7 +258,8 @@ const getRatingTag = (level?: string) => {
 
 function getRankingEnterpriseLabel(row: RankingRow) {
   if (row.enterpriseName) return row.enterpriseName
-  return `Enterprise ID ${row.enterpriseId}`
+  // 名称缺失时用「企业ID N」兜底，不裸出英文 Enterprise ID
+  return `${t('emissionData.enterpriseIdLabel')} ${row.enterpriseId}`
 }
 
 onMounted(() => {
@@ -273,11 +273,9 @@ onMounted(() => {
   <section class="emission-page pen-enter">
     <PageHeader
       :title="t('emissionData.title')"
-      :description="t('emissionData.description')"
+      :description="t('pageHints.emissionData')"
       :crumbs="[t('emissionData.breadcrumbCategory'), t('emissionData.breadcrumbEmission')]"
     />
-
-    <PageHint :text="t('pageHints.emissionData')" />
 
     <StatStrip :items="overviewStats" :loading="ratingsLoading || rankingsLoading" />
 
@@ -383,9 +381,9 @@ onMounted(() => {
               border
               class="prediction-result"
             >
-              <el-descriptions-item label="Enterprise ID">{{ predictResult.enterpriseId }}</el-descriptions-item>
+              <el-descriptions-item :label="t('emissionData.enterpriseIdLabel')">{{ predictResult.enterpriseId }}</el-descriptions-item>
               <el-descriptions-item :label="t('emissionData.confidence')">{{ confidencePercent }}</el-descriptions-item>
-              <el-descriptions-item label="Prediction Summary" :span="2">
+              <el-descriptions-item :label="t('emissionData.predictionSummary')" :span="2">
                 {{ predictResult.message || '-' }}
               </el-descriptions-item>
               <el-descriptions-item :label="t('emissionData.predictedEmission')">

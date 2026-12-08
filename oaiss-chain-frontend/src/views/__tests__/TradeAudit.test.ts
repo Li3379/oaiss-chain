@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -26,7 +28,7 @@ vi.mock('element-plus', async (importOriginal) => {
 })
 
 import TradeAudit from '../auditor/TradeAudit.vue'
-import { parseRiskReasons as parseReasons } from '../../utils/tradeAudit'
+import { parseRiskReasons as parseReasons, riskReasonLabel } from '../../utils/tradeAudit'
 import {
   listPendingAudits,
   approveTrade,
@@ -121,6 +123,39 @@ describe('成交审核工作台', () => {
     expect(vmOf(wrapper).records).toHaveLength(1)
     const reasons = parseReasons(vmOf(wrapper).records[0].riskReasons as string)
     expect(reasons).toEqual(['LARGE_AMOUNT(1500>=1000)', 'PRICE_DEVIATION(30%>20%)'])
+  })
+
+  /**
+   * 守卫：风险理由必须经 riskReasonLabel 渲染，而不是把后端机器码原样吐出。
+   *
+   * 为什么必须有这条：2026-12-01 修复 A4 时，riskReasonLabel() 已写好、
+   * 组件也已 import，但模板仍在渲染 `{{ reason }}`——单测全绿、界面上却还是
+   * LARGE_AMOUNT(1000.0000>=1000)。只有断言「单元格里到底是什么文本」才抓得住
+   * 这种「函数写了但没接线」的缺陷。
+   *
+   * 为什么不用 wrapper.find('.reason-cell')：本文件的 el-table-column 桩是自闭合
+   * `<td />`，不渲染 default slot，单元格在测试里永远不可见（本项目旧账，已记录）。
+   * 因此改用两条互补断言：
+   * ①模板源码里必须是 riskReasonLabel(...) 而非裸 reason；
+   * ②用一个返回词条键的 t 桩，断言渲染出的文本形态正确且保留证据数值。
+   */
+  it('风险理由走翻译函数渲染，不再原样输出机器码，且保留判断依据', () => {
+    // ① 模板确实接线（防「函数写了但模板没换」这一类复发）
+    // 路径从 vitest 的 cwd（= 前端根）取，不用 import.meta.url（vitest 里非 file scheme）
+    const sfc = readFileSync(
+      resolve(process.cwd(), 'src/views/auditor/TradeAudit.vue'),
+      'utf-8',
+    )
+    expect(sfc).toContain('riskReasonLabel(reason, t)')
+    expect(sfc).not.toMatch(/\{\{\s*reason\s*\}\}/)
+
+    // ② 渲染形态：桩返回键名，验证「翻译在前、证据在后」
+    const tStub = (key: string) => key
+    expect(riskReasonLabel('LARGE_AMOUNT(1500>=1000)', tStub)).toBe(
+      'tradeAudit.reason.LARGE_AMOUNT(1500>=1000)',
+    )
+    // 未知码退回原文，不能渲染成空标签
+    expect(riskReasonLabel('UNKNOWN_CODE(x)', tStub)).toBe('UNKNOWN_CODE(x)')
   })
 
   it('风险理由为 null 或格式异常时不抛错（历史数据可能缺失该字段）', () => {

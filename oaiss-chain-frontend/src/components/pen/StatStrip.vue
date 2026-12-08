@@ -22,12 +22,34 @@ export interface StatItem {
   tone?: 'pos' | 'neg' | 'neu'
   /** 头部右侧线性图标 */
   icon?: Component
+  /**
+   * 可选分段开关：放在数值下方，用于「就地筛选」而不是再写一句解释。
+   * 例：碳报告数 → 全部 19 / 已上链 12 / 未上链 7，点哪段就筛哪段。
+   */
+  segments?: StatSegment[]
+}
+
+/** 分段开关的一段：value 由页面解释，label/count 用于展示 */
+export interface StatSegment {
+  value: string
+  label: string
+  count?: number
 }
 
 const props = defineProps<{
   items: StatItem[]
+  /** 各卡片当前选中的分段值（key 为卡片下标；未设置则不高亮任何段） */
+  segmentValues?: Record<number, string>
+  /** 分段开关是否禁用（加载中） */
+  segmentsDisabled?: boolean
   /** 加载中显示骨架，避免数值闪跳 */
   loading?: boolean
+  /** 可选列数覆盖（如 9 卡分 5+4 两行展示）；防 <= 0 时至少为 1 */
+  columns?: number
+}>()
+
+const emit = defineEmits<{
+  (e: 'segment-change', payload: { index: number; value: string }): void
 }>()
 
 const displayValue = (v: number | string): string =>
@@ -39,7 +61,13 @@ const toneClass = (tone?: StatItem['tone']): string => {
   return 'is-neu'
 }
 
-const cols = computed(() => props.items.length)
+const cols = computed(() => {
+  const target =
+    typeof props.columns === 'number' && Number.isFinite(props.columns)
+      ? Math.trunc(props.columns)
+      : props.items.length
+  return Math.max(1, target)
+})
 </script>
 
 <template>
@@ -61,6 +89,21 @@ const cols = computed(() => props.items.length)
       <p v-if="item.delta && !loading" class="pen-stat__delta" :class="toneClass(item.tone)">
         {{ item.delta }}
       </p>
+
+      <div v-if="item.segments?.length && !loading" class="pen-stat__segments" role="group">
+        <button
+          v-for="seg in item.segments"
+          :key="seg.value"
+          type="button"
+          class="pen-stat__segment"
+          :class="{ 'is-active': (segmentValues?.[i] ?? 'all') === seg.value }"
+          :disabled="segmentsDisabled"
+          :data-segment="seg.value"
+          @click="emit('segment-change', { index: i, value: seg.value })"
+        >
+          {{ seg.label }}<span v-if="typeof seg.count === 'number'" class="pen-stat__segment-count">{{ formatNumber(seg.count) }}</span>
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -146,6 +189,47 @@ const cols = computed(() => props.items.length)
 
 .pen-stat__delta.is-neu {
   color: var(--pen-faint);
+}
+
+.pen-stat__segments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: var(--space-1);
+}
+
+.pen-stat__segment {
+  padding: 2px 7px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--pen-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  transition: background var(--motion-base) var(--motion-ease), color var(--motion-base) var(--motion-ease);
+}
+
+.pen-stat__segment:hover:not(:disabled) {
+  background: var(--pen-raised);
+  color: var(--pen-text);
+}
+
+.pen-stat__segment.is-active {
+  color: var(--pen-ink);
+  background: var(--pen-raised);
+  border-color: var(--pen-border);
+  font-weight: 500;
+}
+
+.pen-stat__segment:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.pen-stat__segment-count {
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
 }
 
 .pen-stat__skeleton {

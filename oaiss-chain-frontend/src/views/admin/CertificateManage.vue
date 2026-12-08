@@ -9,7 +9,7 @@
  *   2. 证书签发对话框：选择候选企业/审核员，一键签发官方资质证书
  *   3. 证书吊销操作：针对违规主体执行吊销废止，阻断其市场操作权限
  *   4. 证书列表表格：展示持证主体、证书编号、签发时间、生效状态（有效/已吊销）
- *   5. 证书制度管理释义（PageHint / StatusTag）
+ *   5. 证书制度管理释义（页头说明行 / StatusTag）
  * 【对应后端 Controller & API】：
  *   - AdminController:
  *     * GET    /api/v1/admin/enterprise-admission              -> getEnterpriseAdmissionList()
@@ -38,10 +38,10 @@ import {
 } from '../../api/admin'
 import type { EnterpriseAdmissionResponse, ReviewerQualificationResponse } from '../../types'
 import { formatDateTime } from '../../utils/format'
+import { creditLevelText } from '../../utils/creditLevel'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import { getRestrictedEnterprises, getScoreRanking } from '../../api/credit'
 import type { CreditScoreResponse } from '../../types/credit'
 import StatusTag from '../../components/StatusTag.vue'
@@ -400,11 +400,9 @@ onMounted(() => {
   <section class="certificate-page pen-enter">
     <PageHeader
       :title="t('certificateManage.title')"
-      :description="t('certificateManage.description')"
+      :description="t('pageHints.certificateManage')"
       :crumbs="[t('certificateManage.breadcrumbAdmin'), t('certificateManage.breadcrumbCertificate')]"
     />
-
-    <PageHint :text="t('pageHints.certificateManage')" />
 
     <StatStrip :items="overviewStats" :loading="admissionLoading || qualificationLoading" />
 
@@ -542,7 +540,9 @@ onMounted(() => {
           <el-table :data="restrictedList" v-loading="restrictedLoading">
             <el-table-column prop="enterpriseName" :label="t('certificateManage.colEnterpriseName')" min-width="140" />
             <el-table-column prop="score" :label="t('certificateManage.colScore')" width="90" />
-            <el-table-column prop="level" :label="t('certificateManage.colLevel')" width="110" />
+            <el-table-column :label="t('certificateManage.colLevel')" width="110">
+              <template #default="{ row }">{{ creditLevelText(row.level, t) }}</template>
+            </el-table-column>
             <el-table-column :label="t('certificateManage.colRestrictTypes')" min-width="200">
               <template #default="{ row }">
                 <el-tag v-if="row.tradeRestricted" type="warning" size="small" class="mr8">{{ t('certificateManage.restrictLowScore') }}</el-tag>

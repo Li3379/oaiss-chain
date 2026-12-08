@@ -87,7 +87,8 @@ const REDIRECT_ROUTES = ['enterprise/market-prediction', 'enterprise/carbon-form
  */
 const NON_ENTERPRISE_ROLE_ROUTES: Record<string, { component: string; roles: string[] }> = {
   'enterprise/blockchain/browser': {
-    component: "import('../views/admin/Blockchain.vue')",
+    // 2026-12-07 合并：区块链浏览器与链上管理合并为 ChainData.vue（同一组件挂在两个路由上）
+    component: "import('../views/admin/ChainData.vue')",
     roles: ['ROLE.ADMIN', 'ROLE.THIRD_PARTY'],
   },
 }
@@ -97,7 +98,7 @@ const NON_ENTERPRISE_ROLE_ROUTES: Record<string, { component: string; roles: str
  * 若不登记，下面的「每条企业路由的组件都在 enterprise 目录」断言会拦住它们。
  */
 const EXTERNAL_COMPONENTS: Record<string, string> = {
-  'views/admin/Blockchain.vue': 'ADMIN / THIRD_PARTY 页面，D-16-06 移出企业端目录',
+  'views/admin/ChainData.vue': '链上数据管理（原 Blockchain + ChainOps 合并），ADMIN / THIRD_PARTY 共用',
   'views/ai/AiAssistant.vue': '四角色共用的 AI 助手壳，能力矩阵在 config/aiCapabilities（D-02）',
 }
 
@@ -190,7 +191,7 @@ describe('企业端路由形态', () => {
     }
   })
 
-  it('断言 C：blockchain/browser 指向 views/admin/Blockchain.vue，roles 为 ADMIN + THIRD_PARTY，路径前缀仍是 enterprise/', () => {
+  it('断言 C：blockchain/browser 指向 views/admin/ChainData.vue，roles 为 ADMIN + THIRD_PARTY，路径前缀仍是 enterprise/', () => {
     const block = routeBlock('enterprise/blockchain/browser')
     const code = stripCommentLines(block)
 
@@ -205,7 +206,10 @@ describe('企业端路由形态', () => {
     expect(code).toContain("name: 'EnterpriseBlockchain'")
     // 企业端目录里不该再有这个文件
     expect(existsSync(join(enterpriseDir, 'Blockchain.vue'))).toBe(false)
-    expect(existsSync(join(root, 'src/views/admin/Blockchain.vue'))).toBe(true)
+    expect(existsSync(join(root, 'src/views/admin/ChainData.vue'))).toBe(true)
+    // 旧的两个页面文件不得复活（合并后只允许一个组件）
+    expect(existsSync(join(root, 'src/views/admin/Blockchain.vue'))).toBe(false)
+    expect(existsSync(join(root, 'src/views/admin/ChainOps.vue'))).toBe(false)
   })
 
   it('断言 D：market-prediction 是纯 redirect（无 name / component / meta）到交易页', () => {

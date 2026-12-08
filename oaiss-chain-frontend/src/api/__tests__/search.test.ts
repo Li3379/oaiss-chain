@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import request from '../request'
-import { getMarketOverview } from '../../api/search'
+import { getMarketOverview, searchReports, searchTrades } from '../../api/search'
 
 vi.mock('../request', () => ({
   default: {
@@ -23,6 +23,50 @@ describe('Search API', () => {
     await getMarketOverview()
     expect(request.get).toHaveBeenCalledWith('/search/market-overview', {
       suppressErrorMessage: true,
+    })
+  })
+
+  it('searchReports forwards keyword, enterpriseId, status and paging params', async () => {
+    vi.mocked(request.get).mockResolvedValue({ items: [], total: 0 })
+    await searchReports({
+      pageNum: 1,
+      pageSize: 10,
+      keyword: 'CR-2026',
+      enterpriseId: 7,
+      status: 5,
+    })
+    expect(request.get).toHaveBeenCalledWith('/search/reports', {
+      params: {
+        pageNum: 1,
+        pageSize: 10,
+        keyword: 'CR-2026',
+        enterpriseId: 7,
+        status: 5,
+      },
+    })
+  })
+
+  it('searchTrades forwards keyword, tradeType, status and paging params', async () => {
+    vi.mocked(request.get).mockResolvedValue({ items: [], total: 0 })
+    await searchTrades({
+      pageNum: 2,
+      pageSize: 20,
+      keyword: 'TR-001',
+      sellerId: 3,
+      buyerId: 4,
+      tradeType: 1,
+      status: 2,
+    })
+    expect(request.get).toHaveBeenCalledWith('/search/trades', {
+      params: {
+        pageNum: 2,
+        pageSize: 20,
+        keyword: 'TR-001',
+        sellerId: 3,
+        buyerId: 4,
+        tradeType: 1,
+        status: 2,
+      },
     })
   })
 })

@@ -29,7 +29,6 @@ import { useCertificateStatus } from '../../composables/useCertificateStatus'
 import { searchEnterprises, type EnterpriseSearchItem } from "../../api/enterprise"
 import type { TradeIdentityFilter, TradeResponse } from "../../types"
 import { formatDateTime } from "../../utils/format"
-import PageHint from '../../components/PageHint.vue'
 import { formatNumber } from '../../utils/format'
 import { useAppStore } from "../../store"
 import StatusTag from '../../components/StatusTag.vue'
@@ -46,6 +45,13 @@ const appStore = useAppStore()
 
 const loading = ref(false)
 const loadFailed = ref(false)
+/**
+ * 首屏是否已出过结果。
+ *
+ * 统计条的骨架只服务于「第一次进来还没有任何数字」；后续换筛选条件时
+ * 数值就在眼前，再闪一次骨架看起来像整页刷新。故骨架只跟随首屏。
+ */
+const hasLoadedOnce = ref(false)
 const searchForm = reactive<{
   keyword: string
   identity: TradeIdentityFilter | ""
@@ -108,26 +114,60 @@ const buildTradeQuery = () => ({
   identity: searchForm.identity || undefined,
 })
 
+/** 上一次发出（或已取回）的请求参数序列化结果，用来判断「同参不重发」 */
+let lastQuerySignature: string | null = null
+
 const loadTrades = async () => {
   loading.value = true
   loadFailed.value = false
+  const signature = JSON.stringify(buildTradeQuery())
+  // 发出时就记账：请求在途期间再触发一次（回车 + 失焦会连着来）不应再排一个相同请求
+  lastQuerySignature = signature
   try {
     const result = await getMyTrades(buildTradeQuery())
     tableData.value = result?.items || []
     total.value = result?.total || 0
   } catch (error) {
+    // 失败要把账销掉：参数并没有真的取回来，用户再点「查询」必须真的重试
+    if (lastQuerySignature === signature) lastQuerySignature = null
     loadFailed.value = true
     ElMessage.error(t("tradingP2P.loadFailed"))
     tableData.value = []
     total.value = 0
   } finally {
     loading.value = false
+    hasLoadedOnce.value = true
   }
 }
 
+/**
+ * 参数没变就不发请求——首屏已用同一组参数拉过，再发只是白跑一趟网络，
+ * 回来还要整表重绘并叠遮罩，观感就是「点了刷新」。
+ */
+const queryIfChanged = () => {
+  if (JSON.stringify(buildTradeQuery()) === lastQuerySignature) return
+  loadTrades()
+}
+
+/**
+ * 查询按钮：现在是「手动重试」，不再是筛选项唯一的生效闸门。
+ *
+ * <p>三个筛选项已改为变更即查询（见模板 @change / @keyup.enter）——
+ * 旧实现里改了下拉或输入框却看不到列表变化，用户会以为控件坏了；
+ * 而首屏已用同一组参数拉过，按钮发出的请求逐字节相同。故此按钮保留语义
+ * 但复用同参去重：参数确实变了才发，没变就什么也不做。</p>
+ */
 const onQuery = () => {
   page.value = 1
-  loadTrades()
+  queryIfChanged()
+}
+
+/**
+ * 筛选项变化后自动查询（筛选即时生效）。
+ */
+const onFilterChange = () => {
+  page.value = 1
+  queryIfChanged()
 }
 
 const onSizeChange = (size: number) => {
@@ -370,30 +410,46 @@ defineExpose({
   <section class="p2p-page pen-enter">
     <PageHeader
       :title="t('menu.p2pTrading')"
-      :description="t('tradingP2P.pageDescription')"
+      :description="t('pageHints.tradingP2P')"
       :crumbs="[t('tradingP2P.breadcrumbTrading'), t('tradingP2P.breadcrumbP2P')]"
     />
 
-    <PageHint :text="t('pageHints.tradingP2P')" />
-
-    <StatStrip :items="p2pStats" :loading="loading" />
+    <StatStrip :items="p2pStats" :loading="loading && !hasLoadedOnce" />
 
     <FilterBar :aria-label="t('tradingP2P.filterLabel')">
       <label class="pen-field">
         <span class="pen-field__label">{{ t('tradingP2P.colCounterpartyName') }}</span>
-        <el-input v-model="searchForm.keyword" :placeholder="t('common.enterKeyword')" clearable />
+        <el-input
+          v-model="searchForm.keyword"
+          :placeholder="t('aiAssistant.enterpriseSearchPlaceholder')"
+          clearable
+          @change="onFilterChange"
+          @keyup.enter="onFilterChange"
+        />
       </label>
 
       <label class="pen-field">
         <span class="pen-field__label">{{ t('tradingP2P.identityFilterLabel') }}</span>
-        <el-select v-model="searchForm.identity" :placeholder="t('tradingP2P.identityFilterPlaceholder')" clearable>
+        <el-select
+          v-model="searchForm.identity"
+          :placeholder="t('tradingP2P.identityFilterPlaceholder')"
+          clearable
+          @change="onFilterChange"
+        >
           <el-option v-for="item in identityOptions" :key="item.value" :label="t(item.label)" :value="item.value" />
         </el-select>
       </label>
 
       <label class="pen-field">
         <span class="pen-field__label">{{ t('tradingP2P.colTradeNo') }}</span>
-        <el-input v-model="searchForm.tradeNo" :placeholder="t('common.enterKeyword')" clearable />
+        <el-input
+          v-model="searchForm.tradeNo"
+          :placeholder="t('common.enterKeyword')"
+          clearable
+          @change="onFilterChange"
+          @keyup.enter="onFilterChange"
+          @clear="onFilterChange"
+        />
       </label>
 
       <el-button type="primary" @click="onQuery">{{ t('common.search') }}</el-button>

@@ -24,12 +24,12 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CircleCheck, Trophy, Warning } from '@element-plus/icons-vue'
 import PageHeader from '../../components/pen/PageHeader.vue'
-import PageHint from '../../components/PageHint.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
 import EmptyHint from '../../components/EmptyHint.vue'
 import { formatDateTime } from '../../utils/format'
+import { creditLevelText } from '../../utils/creditLevel'
 import {
   addBonus,
   evaluateLevel,
@@ -188,7 +188,7 @@ async function submitEvaluate(): Promise<void> {
       t('creditManage.evaluateSuccess', {
         name: result?.enterpriseName ?? '',
         score: result?.score ?? '-',
-        level: result?.level ?? '-',
+        level: creditLevelText(result?.level, t),
       }),
     )
     await Promise.all([fetchRestricted(), fetchFrozen()])
@@ -321,11 +321,9 @@ onMounted(() => {
   <section class="credit-manage-page pen-enter">
     <PageHeader
       :title="t('creditManage.title')"
-      :description="t('creditManage.description')"
+      :description="t('creditManage.hint')"
       :crumbs="[t('creditManage.breadcrumbAdmin'), t('creditManage.breadcrumbCredit')]"
     />
-
-    <PageHint :text="t('creditManage.hint')" />
 
     <StatStrip :items="overviewStats" :loading="restrictedLoading || frozenLoading" />
 
@@ -407,7 +405,9 @@ onMounted(() => {
             <el-table-column prop="enterpriseId" :label="t('creditManage.colEnterpriseId')" min-width="120" />
             <el-table-column prop="enterpriseName" :label="t('creditManage.colEnterpriseName')" min-width="160" />
             <el-table-column prop="score" :label="t('creditManage.colScore')" width="90" />
-            <el-table-column prop="level" :label="t('creditManage.colLevel')" width="110" />
+            <el-table-column :label="t('creditManage.colLevel')" width="110">
+              <template #default="{ row }">{{ creditLevelText(row.level, t) }}</template>
+            </el-table-column>
             <el-table-column :label="t('creditManage.colRestrictTypes')" min-width="220">
               <template #default="{ row }">
                 <el-tag v-if="row.tradeRestricted" type="warning" size="small" class="restrict-tag">
@@ -443,7 +443,9 @@ onMounted(() => {
             <el-table-column prop="enterpriseId" :label="t('creditManage.colEnterpriseId')" min-width="120" />
             <el-table-column prop="enterpriseName" :label="t('creditManage.colEnterpriseName')" min-width="160" />
             <el-table-column prop="score" :label="t('creditManage.colScore')" width="90" />
-            <el-table-column prop="level" :label="t('creditManage.colLevel')" width="110" />
+            <el-table-column :label="t('creditManage.colLevel')" width="110">
+              <template #default="{ row }">{{ creditLevelText(row.level, t) }}</template>
+            </el-table-column>
             <el-table-column :label="t('creditManage.colRestrictTypes')" min-width="220">
               <template #default="{ row }">
                 <el-tag v-if="row.tradeRestricted" type="warning" size="small" class="restrict-tag">

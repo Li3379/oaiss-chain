@@ -184,16 +184,18 @@ export function deleteUser(userId: number): Promise<void> {
 }
 
 /**
- * 链上对账结果：本地已标记上链的报告与链上快照的逐条比对。
+ * 链上对账结果：本地已标记上链的报告或交易与链上快照的逐条比对。
  */
 export interface ChainReconciliationDetail {
   reportId: number
   reportNo?: string
+  entityType?: 'REPORT' | 'TRADE' | string
   dbTxHash?: string
   chainTxHash?: string
   dbTotalEmission?: string
   chainTotalEmission?: string
-  /** 哈希是否真实存在于该报告的账本历史。null = 无法判定（未验证，不是「哈希为假」） */
+  chainMark?: string
+  /** 哈希是否真实存在于该记录的账本历史。null = 无法判定（未验证，不是「哈希为假」） */
   txHashVerified?: boolean | null
   status:
     | 'MATCHED'
@@ -204,13 +206,15 @@ export interface ChainReconciliationDetail {
     | 'HISTORICAL_V1'
     | 'HISTORICAL_MOCK'
     | string
-  /** 内容比对中具体不符的字段（如 totalEmission / signature / txHash） */
+  /** 内容比对中具体不符的字段（如 totalEmission / signature / txHash / function） */
   mismatchFields?: string[]
   reason?: string
 }
 
 export interface ChainReconciliationResult {
-  /** 全库参与对账的报告总数（7 类计数与它同口径，由同一次遍历产出） */
+  /** 本次对账实体类型（REPORT / TRADE） */
+  entityType?: 'REPORT' | 'TRADE' | string
+  /** 全库参与对账的记录总数（7 类计数与它同口径，由同一次遍历产出） */
   checkedGlobal: number
   /** 当前页条数（仅供前端标注「本页」） */
   checkedPage: number
@@ -227,6 +231,19 @@ export interface ChainReconciliationResult {
   historicalMock: number
   details: ChainReconciliationDetail[]
   total: number
+  /** 经 status / keyword 过滤后的总条数（分页组件消费） */
+  filteredTotal?: number
+}
+
+export interface ChainReconciliationQuery extends PageRequest {
+  entityType?: 'REPORT' | 'TRADE'
+  status?: string
+  keyword?: string
+}
+
+export interface DeadLettersQuery extends PageRequest {
+  aggregateType?: 'REPORT' | 'TRADE' | string
+  status?: string
 }
 
 /** 死信消息（超过重试上限仍未上链） */
@@ -245,22 +262,24 @@ export interface DeadLetterRow {
 }
 
 /**
- * 【业务功能】：链上对账 — 比对本地已上链报告与链上快照
+ * 【业务功能】：链上对账 — 比对本地已上链报告/交易与链上存证
  * 【对应前端页面】：ChainOps.vue (/admin/blockchain)
- * 【界面触发操作】：链上管理页「对账」Tab 点击【重新对账】
+ * 【界面触发操作】：链上管理页「对账」Tab 切换实体类型/筛选或点击【重新对账】
  * 【后端对应端点】：AdminController -> GET /admin/blockchain/reconciliation
  */
-export function getChainReconciliation(params?: PageRequest): Promise<ChainReconciliationResult> {
+export function getChainReconciliation(
+  params?: ChainReconciliationQuery,
+): Promise<ChainReconciliationResult> {
   return request.get('/admin/blockchain/reconciliation', { params })
 }
 
 /**
- * 【业务功能】：查询死信队列
+ * 【业务功能】：查询死信/发件箱消息队列（支持按聚合类型与状态过滤）
  * 【对应前端页面】：ChainOps.vue (/admin/blockchain)
- * 【界面触发操作】：链上管理页「死信队列」Tab 加载表格
+ * 【界面触发操作】：链上管理页「死信队列」Tab 加载与筛选表格
  * 【后端对应端点】：AdminController -> GET /admin/outbox/dead-letters
  */
-export function getDeadLetters(params?: PageRequest): Promise<PageResponse<DeadLetterRow>> {
+export function getDeadLetters(params?: DeadLettersQuery): Promise<PageResponse<DeadLetterRow>> {
   return request.get('/admin/outbox/dead-letters', { params })
 }
 

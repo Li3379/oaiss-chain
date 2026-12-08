@@ -44,7 +44,9 @@ const CERT_GATE_ERROR_CODES = new Set([7001, 7002, 4012])
  *   登出（AuthService#logout）、改密（AuthService#changePassword）、管理员删除账号
  *   （AdminUserService#deleteUser）——系统没有多端互踢机制，别写它；
  * - 2003 TOKEN_EXPIRED：令牌自然到期，HTTP 401；
- * - 1010 REQUEST_TOO_FREQUENT：限流（登录端点 5 次/60s），HTTP 400。
+ * - 1010 REQUEST_TOO_FREQUENT：限流，HTTP 400。所有带 `@RateLimit` 的端点都会抛它
+ *   （登录 / 验证码 / Copilot 五项能力 / 企业推断 / 市场预测 / 通知 / 模板导入…），
+ *   不是登录端点专有；拦截器一律渲染成频控提示，绝不拼进通用「操作失败」。
  *
  * 1010 与 2018 必须分开：前者是「请求太快，等服务端窗口」，后者是「密码错太多，等冷却」，
  * 等待时长来源不同，合并会让文案与实际原因对不上。
@@ -353,8 +355,19 @@ request.interceptors.response.use(
         if (!config?.suppressErrorMessage) {
           showDeduplicatedError(NOT_FOUND_MESSAGE)
         }
-      } else if (code === REQUEST_TOO_FREQUENT_CODE && isLoginRequest) {
-        // 登录端点限流：与 2018 分开，避免把「点太快」说成「密码错太多」
+      } else if (code === REQUEST_TOO_FREQUENT_CODE) {
+        // 频控（1010）一律走「等一会儿」口径，与登录端点共用同一个键。
+        //
+        // <p><b>为什么不能落到通用分支（缺陷本体）：</b>通用分支会把后端原因原样透传，
+        // 而 1010 的后端原因本身就是「请求过于频繁，请稍后再试」——一个「稍后再试」的建议。
+        // 调用方再叠一句「操作失败，请稍后重试」，同一屏里就出现「失败」与「稍后再试」并存，
+        // 用户据此以为系统坏了。频控不是故障，不该借用失败文案。</p>
+        //
+        // <p><b>为什么不用后端原因、也不用 Retry-After 拼秒数：</b>前端文案必须走 i18n，
+        // 而现有词条里没有带时间占位符且语义为「频控」的键（{@code login.lockedWait} 是
+        // 「密码错误次数过多」，套上来会把「点太快」说成「密码错太多」）。宁可给中性措辞，
+        // 也不编造一个秒数，更不新增词条。</p>
+        ;(error as { rateLimited?: boolean }).rateLimited = true
         if (!config?.suppressErrorMessage) {
           showDeduplicatedError(t('login.tooFrequent'))
         }

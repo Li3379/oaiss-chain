@@ -322,6 +322,45 @@ describe('CertificateManage.vue', () => {
     expect(ElMessage.error).toHaveBeenCalledWith('certificateManage.restrictedNoUser')
     wrapper.unmount()
   })
+
+  /* ---------- A2 回归：等级列必须渲染词条，而不是后端枚举 code ---------- */
+  it('受限名单 Tab：等级列渲染本地化文案，不直出 EXCELLENT/GOOD 这类 code', async () => {
+    vi.mocked(getRestrictedEnterprises).mockResolvedValueOnce([
+      { id: 3, enterpriseId: 13, enterpriseName: '危险企业C', score: 25, level: 'DANGER', tradeRestricted: true, accountFrozen: false, delisted: true, userId: 8 },
+    ] as never)
+
+    // 文件级 el-table 桩把 `data[0]` 塞给 el-table 的默认插槽，但 el-table-column 桩
+    // 拿不到 row，插槽内容永远渲染空对象。这里局部换成「按 el-table 的 data 逐行渲染列」
+    // 的桩，才能断言单元格真实文案（不改动文件级桩，既有用例行为不变）。
+    const row = {
+      id: 3, enterpriseId: 13, enterpriseName: '危险企业C', score: 25, level: 'DANGER',
+      tradeRestricted: true, accountFrozen: false, delisted: true, userId: 8,
+    }
+    const rowStubs = {
+      ...stubs,
+      'el-table': {
+        template: '<table><slot /></table>',
+        props: ['data', 'border', 'emptyText'],
+      },
+      'el-table-column': {
+        template: '<td><slot :row="row" :$index="0" /></td>',
+        // 桩把固定行数据注入插槽作用域，模拟真实表格逐行渲染单个 column
+        setup: () => ({ row }),
+      },
+    }
+
+    const wrapper = mount(CertificateManage, { global: { stubs: rowStubs } })
+    await flushPromises()
+
+    ;(wrapper.vm as unknown as { onTabChange: (tab: string) => void }).onTabChange('restricted')
+    await flushPromises()
+
+    // 本文件把 t 桩成「原样返回 key」，所以断言 key 出现 = 文案取自词条。
+    // 修复前该列是 `<el-table-column prop="level" />`，这里会是裸 'DANGER'。
+    expect(wrapper.text()).toContain('creditScore.levelDanger')
+    expect(wrapper.text()).not.toContain('DANGER')
+    wrapper.unmount()
+  })
 })
 
 /* ==================== OBS-03 回归：签发下拉必须同时显示名称与 ID ====================

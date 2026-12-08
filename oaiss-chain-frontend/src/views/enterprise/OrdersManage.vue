@@ -23,7 +23,6 @@ import { CircleCheck, Clock, Histogram, Wallet } from '@element-plus/icons-vue'
 import { getMyTrades, cancelTrade } from '../../api/trade'
 import type { TradeResponse } from '../../types'
 import { formatDateTime, formatNumber } from '../../utils/format'
-import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
@@ -198,13 +197,11 @@ const orderStats = computed(() => {
   <section class="orders-page pen-enter">
     <PageHeader
       :title="t('menu.orderManage')"
-      :description="t('ordersManage.pageDescription')"
+      :description="t('pageHints.ordersManage')"
       :crumbs="[t('ordersManage.breadcrumbTrading'), t('ordersManage.breadcrumbOrders')]"
       :actions="[{ label: t('common.refresh'), variant: 'default' }]"
       @action="onHeaderAction"
     />
-
-    <PageHint :text="t('pageHints.ordersManage')" />
 
     <StatStrip :items="orderStats" :loading="loading" />
 

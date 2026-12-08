@@ -112,13 +112,47 @@ describe('SystemConfig.vue', () => {
     const wrapper = mountSystemConfig()
     await flushPromises()
 
+    // 布尔配置按开关语义渲染（i18n mock 返回键名），不再裸出 true/false
     expect((wrapper.vm as unknown as { configList: Array<{ id: string; value: string }> }).configList).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: 'enableCaptcha', value: 'true' }),
-        expect.objectContaining({ id: 'enableBlockChain', value: 'false' }),
+        expect.objectContaining({ id: 'enableCaptcha', value: 'systemConfig.valueEnabled' }),
+        expect.objectContaining({ id: 'enableBlockChain', value: 'systemConfig.valueDisabled' }),
         expect.objectContaining({ id: 'maxUploadSize', value: '50MB' }),
       ]),
     )
+    // 回归防线：配置值列里不得再出现裸 true/false
+    const values = (wrapper.vm as unknown as { configList: Array<{ value: string }> }).configList.map(
+      (r) => r.value,
+    )
+    expect(values).not.toContain('true')
+    expect(values).not.toContain('false')
+    wrapper.unmount()
+  })
+
+  /**
+   * 回归：统计条不得从展示文案反推布尔状态。
+   *
+   * <p>实测事故：把配置值中文化成「已启用 / 已停用」后，统计条仍按
+   * {@code row.value === 'true'} 计数，结果「已启用开关 0 个 / 已停用开关 0 个」——
+   * 页面有 1 个启用、1 个停用，数字却全是 0。这是「改 A 打穿 B」的典型：
+   * 状态是数据，文案是表现，两者不能互相推导。</p>
+   */
+  it('统计条按原始布尔值计数，不受展示文案本地化影响', async () => {
+    const wrapper = mountSystemConfig()
+    await flushPromises()
+
+    const stats = (
+      wrapper.vm as unknown as {
+        overviewStats: Array<{ label: string; value: number }>
+      }
+    ).overviewStats
+
+    const enabled = stats.find((s) => s.label === 'systemConfig.statEnabledSwitches')
+    const disabled = stats.find((s) => s.label === 'systemConfig.statDisabledSwitches')
+
+    // mock 数据：enableCaptcha=true、enableBlockChain=false
+    expect(enabled?.value, '已启用开关数必须反映真实布尔值').toBe(1)
+    expect(disabled?.value, '已停用开关数必须反映真实布尔值').toBe(1)
     wrapper.unmount()
   })
 

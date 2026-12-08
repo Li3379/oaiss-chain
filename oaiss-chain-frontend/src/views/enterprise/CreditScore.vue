@@ -10,7 +10,7 @@
  *   3. 行业信用排行榜：展示全行业企业信用总分、信用等级与排名天梯榜
  *   4. 你的信誉分影响：把分数与它的业务后果（挂单/成交准入、后端 4012）连起来，
  *      并提供「去交易」「查看受限原因」两个出口（D-16-03）
- *   5. 信用评级规则白话释义（PageHint / TermTip）
+ *   5. 信用评级规则白话释义（页头说明行 / TermTip）
  * 【对应后端 Controller & API】：
  *   - CreditScoreController:
  *     * GET /api/v1/credit/my-score -> getMyScore() 获取企业信用分与等级
@@ -27,11 +27,11 @@ import { getMyScore, getScoreHistory, getScoreRanking } from '../../api/credit'
 import type { CreditScoreResponse, CreditEventResponse } from '../../types'
 import { formatDateTime } from '../../utils/format'
 import { creditConsequence } from '../../utils/creditConsequence'
+import { creditLevelText, creditLevelType } from '../../utils/creditLevel'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import TermTip from '../../components/TermTip.vue'
-import PageHint from '../../components/PageHint.vue'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -120,27 +120,9 @@ const onCurrentChange = (page: number) => {
   loadHistory()
 }
 
-const getScoreLevelType = (level?: string) => {
-  const map: Record<string, string> = {
-    EXCELLENT: 'success',
-    GOOD: 'primary',
-    WARNING: 'warning',
-    DANGER: 'danger',
-    FROZEN: 'danger',
-  }
-  return level ? (map[level] || 'info') : 'info'
-}
+const getScoreLevelType = creditLevelType
 
-const getScoreLevelText = (level?: string) => {
-  const map: Record<string, string> = {
-    EXCELLENT: 'creditScore.levelExcellent',
-    GOOD: 'creditScore.levelGood',
-    WARNING: 'creditScore.levelWarning',
-    DANGER: 'creditScore.levelDanger',
-    FROZEN: 'creditScore.levelFrozen',
-  }
-  return level ? (map[level] ? t(map[level]) : level) : 'N/A'
-}
+const getScoreLevelText = (level?: string) => creditLevelText(level, t, 'N/A')
 
 const getEventTypeTag = (type?: number) => {
   const map: Record<number, string> = {
@@ -323,11 +305,9 @@ const goToTrading = () => {
   <section class="credit-score-page pen-enter">
     <PageHeader
       :title="t('creditScore.title')"
-      :description="t('creditScore.description')"
+      :description="t('pageHints.creditScore')"
       :crumbs="[t('creditScore.breadcrumbAsset'), t('creditScore.breadcrumbCredit')]"
     />
-
-    <PageHint :text="t('pageHints.creditScore')" />
 
     <StatStrip :items="overviewStats" :loading="scoreLoading || historyLoading" />
 

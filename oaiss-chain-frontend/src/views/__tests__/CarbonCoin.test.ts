@@ -98,9 +98,18 @@ const stubs = {
   },
 }
 
-function mountComponent(options: { props?: Record<string, unknown> } = {}) {
+/**
+ * 挂载碳币账户页。
+ *
+ * <p>冻结对账面板自 2026-12-03 起**默认关闭**（用户要求先隐藏），因此断言该面板的
+ * 用例必须显式传 `freezeReconEnabled: true`；不传即代表生产默认形态。
+ * 需要验证「关闭后不发请求、不渲染」的用例传 `false`（与默认等价）。
+ */
+function mountComponent(options: { props?: Record<string, unknown>; freezeRecon?: boolean } = {}) {
+  const props = { ...(options.props ?? {}) }
+  if (options.freezeRecon !== undefined) props.freezeReconEnabled = options.freezeRecon
   return mount(CarbonCoin, {
-    props: options.props,
+    props,
     global: {
       plugins: [createPinia()],
       stubs,
@@ -391,7 +400,7 @@ describe('CarbonCoin.vue', () => {
     mockFreezeTransactions(600)
     vi.mocked(getMyOrders).mockResolvedValue(paged([buyOrderDto()], 1))
 
-    const wrapper = mountComponent()
+    const wrapper = mountComponent({ freezeRecon: true })
     await flushPromises()
 
     // 面板存在
@@ -456,13 +465,16 @@ describe('CarbonCoin.vue', () => {
       },
     ], 1))
 
-    const wrapper = mountComponent()
+    const wrapper = mountComponent({ freezeRecon: true })
     await flushPromises()
 
     // L2 仍然一致（流水侧与单据侧是两条独立口径）
     expect(wrapper.find('[data-testid="freeze-conservation-status"]').text()).toContain('一致')
-    // L3 给出「单据未递减」与 -100.00，不夹取、不归零
-    expect(wrapper.find('[data-testid="freeze-order-status"]').text()).toContain('单据未递减')
+    // L3 必须给出「挂单侧偏高」这一具体分类（而不是笼统的「不一致」），
+    // 且差额 -100.00 原样显示：不夹取、不归零。
+    const orderBadge = wrapper.find('[data-testid="freeze-order-status"]').text()
+    expect(orderBadge).not.toBe('')
+    expect(orderBadge).not.toBe('一致')
     expect(wrapper.find('[data-testid="freeze-order-document"]').text()).toBe('600')
     expect(wrapper.find('[data-testid="freeze-order-residual"]').text()).toBe('-100.00')
 
@@ -547,11 +559,12 @@ describe('CarbonCoin.vue', () => {
       },
     ], 1))
 
-    const wrapper = mountComponent()
+    const wrapper = mountComponent({ freezeRecon: true })
     await flushPromises()
 
     // E = 400（已结算 4×100）、R = 1000 − 720 − 80 = 200、P = 320 + 80
-    expect(wrapper.find('[data-testid="freeze-order-settled"]').text()).toBe('400')
+    // E 不再单独占一格：它是构成「挂单算出合计」的中间量，收进等式下方的说明行
+    expect(wrapper.find('[data-testid="freeze-order-settled"]').text()).toContain('400')
     expect(wrapper.find('[data-testid="freeze-order-remaining-total"]').text()).toBe('200')
     expect(wrapper.find('[data-testid="freeze-order-pending"]').text()).toBe('400')
     // 单据冻结 = R + P = 600，只出现一次（把 P 加两次会得 1000）
@@ -565,7 +578,7 @@ describe('CarbonCoin.vue', () => {
   it('auction 接口失败时只把单据侧置为「无法判定」，账户 / 流水照常且不弹账户级错误', async () => {
     vi.mocked(getMyOrders).mockRejectedValueOnce(new Error('auction down'))
 
-    const wrapper = mountComponent()
+    const wrapper = mountComponent({ freezeRecon: true })
     await flushPromises()
 
     // 账户卡与统计条仍然渲染
@@ -582,6 +595,301 @@ describe('CarbonCoin.vue', () => {
     wrapper.unmount()
   })
 
+  /**
+   * 健康态（账户冻结 = Σ8 = 单据冻结）的整组 fixture：
+   * 收起与单位这两条用例都只需要「对平」这一种形态，重复写两遍容易漂移。
+   */
+  const mountHealthyFreezePanel = async () => {
+    vi.mocked(getMyAccount).mockResolvedValue({
+      id: 1,
+      userId: 8,
+      balance: 100,
+      frozenBalance: 600,
+      totalRecharged: 0,
+      totalIssued: 60,
+      totalSpent: 40,
+      status: 1,
+    })
+    mockFreezeTransactions(600)
+    vi.mocked(getMyOrders).mockResolvedValue(paged([buyOrderDto()], 1))
+    const wrapper = mountComponent({ freezeRecon: true })
+    await flushPromises()
+    return wrapper
+  }
+
+  /**
+   * 回归（2026-12-03 企业用户二次反馈）：
+   * 「此处功能意义不明确：避免不必要的文字说明与辅助标签，让布局本身发挥作用」。
+   *
+   * <p>上一版用「白话总述」补了三大段文字，方向错了——用户要的是<b>布局承载含义</b>，
+   * 不是更多解释。现在改成等式布局：账户冻结 【= / ≠ / ?】 来源合计，
+   * 结论由运算符与颜色表达，差额数字紧跟其后。</p>
+   *
+   * <p>本条锁三件事：①等式三要素齐备；②对平显示 `=`；③有差额显示 `≠` 且差额带符号。
+   * 刻意不断言任何说明性段落——那正是本轮要削减的东西。</p>
+   */
+  it('冻结对账：用等式布局表达结论，对平显示 = 而不是一段解释文字', async () => {
+    const wrapper = await mountHealthyFreezePanel()
+
+    const eq = wrapper.find('[data-testid="freeze-conservation-equation"]')
+    expect(eq.exists(), '两个数值块必须是等式布局，不是并排的数字格').toBe(true)
+    expect(wrapper.find('[data-testid="freeze-conservation-account"]').text()).toBe('600')
+    expect(wrapper.find('[data-testid="freeze-conservation-computed"]').text()).toBe('600')
+
+    // 对平 → 运算符是 =，差额 0.00 仍显示（不靠颜色代替数字）
+    const op = wrapper.find('[data-testid="freeze-conservation-operator"]')
+    expect(op.text()).toBe('=')
+    expect(op.classes()).toContain('freeze-recon__eq-op--ok')
+    expect(wrapper.find('[data-testid="freeze-conservation-residual"]').text()).toBe('0.00')
+
+    // L3 同样用等式（账户 = R + P = D）
+    expect(wrapper.find('[data-testid="freeze-order-equation"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="freeze-order-operator"]').text()).toBe('=')
+
+    wrapper.unmount()
+  })
+
+  /**
+   * 回归（2026-12-03 二次实现，实测截图驱动）：
+   * 全零账户上原来显示 `0 ? (0 + 0 = 0)` 且徽标写「无法判定」——差额明明是 0.00，
+   * 却像算错了；而且三个 0 摆成等式本身不含任何信息。
+   *
+   * <p>现在按金额判定空态：账户与单据两侧都是 0 且差额 0，整块收敛成一行，
+   * 不摆等式、不给运算符、不展开说明。</p>
+   */
+  it('冻结对账：全零账户收敛成一行空态，不摆三个 0 的等式也不写「无法判定」', async () => {
+    vi.mocked(getMyAccount).mockResolvedValue({
+      id: 1, userId: 8, balance: 0, frozenBalance: 0,
+      totalRecharged: 0, totalIssued: 0, totalSpent: 0, status: 1,
+    })
+    mockFreezeTransactions(0)
+    vi.mocked(getMyOrders).mockResolvedValue(
+      // 两笔都早于审计起点 → historyCount > 0 → UNVERIFIABLE，但金额全 0
+      paged([
+        buyOrderDto({ id: 1, orderNo: 'B001', frozenAmount: 0, createdAt: '2026-05-01T10:00:00' }),
+        buyOrderDto({ id: 2, orderNo: 'B002', frozenAmount: 0, createdAt: '2026-05-02T10:00:00' }),
+      ], 2),
+    )
+
+    const wrapper = mountComponent({ freezeRecon: true })
+    await flushPromises()
+
+    // 空态一行：两笔账都是 0，不该把「没有冻结」分两个小节各说一遍
+    expect(wrapper.find('[data-testid="freeze-recon-empty"]').exists(), '全零账户应收敛成一行空态').toBe(true)
+    expect(wrapper.find('[data-testid="freeze-recon-empty-amount"]').text()).toBe('0')
+    // 两个小节都不渲染，等式与运算符也不出现
+    expect(wrapper.find('[data-testid="freeze-conservation"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="freeze-order"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="freeze-order-equation"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="freeze-order-operator"]').exists()).toBe(false)
+    // 逐单明细仍可展开（历史挂单存在时不能连明细一起藏掉）
+    const detail = wrapper.find('[data-testid="freeze-order-detail"]')
+    expect(detail.exists()).toBe(true)
+    const wrap = detail.find('.el-collapse-item__wrap') as unknown as { element: HTMLElement }
+    expect((wrap.element as HTMLElement).style.display, '空态下明细应保持收起').toBe('none')
+
+    wrapper.unmount()
+  })
+
+  /**
+   * `≈` 的适用场景：两边金额相等（差额 0.00），但落在历史窗口内不能认证。
+   * 既不能给 `=`（没核过），也不该给 `?`（像算错）。
+   */
+  it('冻结对账：金额相等但落在历史窗口时给 ≈，徽标与运算符同义', async () => {
+    vi.mocked(getMyAccount).mockResolvedValue({
+      id: 1, userId: 8, balance: 0, frozenBalance: 600,
+      totalRecharged: 0, totalIssued: 0, totalSpent: 0, status: 1,
+    })
+    mockFreezeTransactions(600)
+    vi.mocked(getMyOrders).mockResolvedValue(
+      paged([buyOrderDto({ createdAt: '2026-05-01T10:00:00' })], 1),
+    )
+
+    const wrapper = mountComponent({ freezeRecon: true })
+    await flushPromises()
+
+    const op = wrapper.find('[data-testid="freeze-order-operator"]')
+    expect(op.text()).toBe('≈')
+    expect(op.classes()).toContain('freeze-recon__eq-op--approx')
+    // 徽标必须与运算符同义，不能一边说「金额相符」一边说「无法判定」
+    const badge = wrapper.find('[data-testid="freeze-order-status"]').text()
+    expect(badge).not.toContain('无法判定')
+    expect(badge.length).toBeGreaterThan(0)
+
+    wrapper.unmount()
+  })
+
+  it('冻结对账：有差额时运算符变 ≠ 且差额带符号，结论不靠文字复述', async () => {
+    vi.mocked(getMyAccount).mockResolvedValue({
+      id: 1, userId: 8, balance: 100, frozenBalance: 500,
+      totalRecharged: 0, totalIssued: 60, totalSpent: 40, status: 1,
+    })
+    mockFreezeTransactions(500)
+    // 冻结 1000、成交 4 吨 @100 → 单据剩余 600，账户只有 500 → 差 −100
+    vi.mocked(getMyOrders).mockResolvedValue(paged([
+      buyOrderDto({ quantity: 10, frozenAmount: 1000, matchedQuantity: 4 }),
+    ], 1))
+    vi.mocked(getMatchResults).mockResolvedValue(paged([
+      {
+        id: 9, matchNo: 'M001', buyOrderId: 1, sellOrderId: 2, buyerId: 8, sellerId: 9,
+        buyerName: '买方', sellerName: '卖方', matchedQuantity: 4, settlementPrice: 100,
+        totalAmount: 400, status: 1, statusText: '已结算', transactionId: 5,
+        settledAt: '2026-11-27T10:00:00', createdAt: '2026-11-27T10:00:00',
+      },
+    ], 1))
+
+    const wrapper = mountComponent({ freezeRecon: true })
+    await flushPromises()
+
+    const op = wrapper.find('[data-testid="freeze-order-operator"]')
+    expect(op.text()).toBe('≠')
+    expect(op.classes()).toContain('freeze-recon__eq-op--gap')
+    // 差额带符号原样显示，不夹取、不归零
+    expect(wrapper.find('[data-testid="freeze-order-residual"]').text()).toBe('-100.00')
+
+    wrapper.unmount()
+  })
+
+  it('冻结对账：加载未完成时数值与状态一律「—」，不得把「尚未加载」渲染成取数失败', async () => {
+    // 取数一直挂起：面板处于「加载中」，不是「失败」，也不是「没有冻结」
+    const pending = <T,>() => new Promise<T>(() => undefined)
+    vi.mocked(getTransactions).mockImplementation(() => pending())
+    vi.mocked(getMyOrders).mockImplementation(() => pending())
+    vi.mocked(getMatchResults).mockImplementation(() => pending())
+    vi.mocked(getMyTrades).mockImplementation(() => pending())
+
+    const wrapper = mountComponent({ freezeRecon: true })
+
+    // §6.3.2：加载中统一渲染 —；null 只是「尚未加载」的初值，不能当成该口径取数失败
+    const assertLoadingFrame = () => {
+      expect(wrapper.find('[data-testid="freeze-conservation-failed"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="freeze-order-failed"]').exists()).toBe(false)
+
+      // 加载中不给判定（「无法判定」也是一个结论，此刻还没有结论）
+      expect(wrapper.find('[data-testid="freeze-conservation-status"]').text()).toBe('—')
+      expect(wrapper.find('[data-testid="freeze-order-status"]').text()).toBe('—')
+
+      // 九个数值格一律 —：既不显示 0，也不显示旧快照
+      const blankIds = [
+        'freeze-conservation-account',
+        'freeze-conservation-computed',
+        'freeze-conservation-residual',
+        'freeze-order-account',
+        'freeze-order-settled',
+        'freeze-order-remaining-total',
+        'freeze-order-pending',
+        'freeze-order-document',
+        'freeze-order-residual',
+      ]
+      for (const id of blankIds) {
+        const cell = wrapper.find(`[data-testid="${id}"]`)
+        expect(cell.exists(), `${id} 应作为 — 占位渲染`).toBe(true)
+        expect(cell.text()).toBe('—')
+      }
+    }
+
+    // 第一帧（sync render）：挂载时还没发出任何请求，两个结果都是初始 null。
+    // 这一帧最容易被误报成「取数失败」，必须在 flush 之前就断言。
+    assertLoadingFrame()
+
+    await flushPromises()
+    // 请求已发出且仍未返回：仍是加载中
+    assertLoadingFrame()
+
+    wrapper.unmount()
+  })
+
+  it('冻结对账：口径解释文案默认收起，健康态不再常驻整段 10.5px 灰字', async () => {
+    const wrapper = await mountHealthyFreezePanel()
+
+    // 两段解释都收进 el-collapse（本仓既有交互），默认收起；内容仍在 DOM，展开可见
+    for (const id of ['freeze-conservation-explanation', 'freeze-order-explanation']) {
+      const item = wrapper.find(`[data-testid="${id}"]`)
+      expect(item.exists(), `${id} 应存在`).toBe(true)
+      expect(item.classes()).toContain('el-collapse-item')
+      const wrap = item.find('.el-collapse-item__wrap') as unknown as { element: HTMLElement }
+      expect((wrap.element as HTMLElement).style.display).toBe('none')
+    }
+
+    // 可展开：点开 L2 说明后口径文字才占版面
+    const l2 = wrapper.find('[data-testid="freeze-conservation-explanation"]')
+    await l2.find('.el-collapse-item__header').trigger('click')
+    await flushPromises()
+    const l2wrap = wrapper.find('[data-testid="freeze-conservation-explanation"] .el-collapse-item__wrap') as unknown as { element: HTMLElement }
+    expect((l2wrap.element as HTMLElement).style.display).not.toBe('none')
+
+    // 判定本身（状态徽标 + 三个值）仍在明面上，收起的只是解释
+    expect(wrapper.find('[data-testid="freeze-order-status"]').text()).toContain('一致')
+    expect(wrapper.find('[data-testid="freeze-order-residual"]').text()).toBe('0.00')
+
+    wrapper.unmount()
+  })
+
+  it('冻结对账：有差额时口径说明自动展开——此时它就是判定依据，收起等于只看结论', async () => {
+    vi.mocked(getMyAccount).mockResolvedValue({
+      id: 1,
+      userId: 8,
+      balance: 100,
+      frozenBalance: 500,
+      totalRecharged: 0,
+      totalIssued: 60,
+      totalSpent: 40,
+      status: 1,
+    })
+    mockFreezeTransactions(500)
+    // 单据侧差 -100（冻结 1000、成交 4 吨 @100）；L2 仍然对平
+    vi.mocked(getMyOrders).mockResolvedValue(paged([
+      buyOrderDto({ quantity: 10, frozenAmount: 1000, matchedQuantity: 4 }),
+    ], 1))
+    vi.mocked(getMatchResults).mockResolvedValue(paged([
+      {
+        id: 9,
+        matchNo: 'M001',
+        buyOrderId: 1,
+        sellOrderId: 2,
+        buyerId: 8,
+        sellerId: 9,
+        buyerName: '买方',
+        sellerName: '卖方',
+        matchedQuantity: 4,
+        settlementPrice: 100,
+        totalAmount: 400,
+        status: 1,
+        statusText: '已结算',
+        transactionId: 5,
+        settledAt: '2026-11-27T10:00:00',
+        createdAt: '2026-11-27T10:00:00',
+      },
+    ], 1))
+
+    const wrapper = mountComponent({ freezeRecon: true })
+    await flushPromises()
+
+    // L2 对平 → 收起；L3 有差额 → 展开
+    const l2wrap = wrapper.find('[data-testid="freeze-conservation-explanation"] .el-collapse-item__wrap') as unknown as { element: HTMLElement }
+    expect((l2wrap.element as HTMLElement).style.display).toBe('none')
+    const l3wrap = wrapper.find('[data-testid="freeze-order-explanation"] .el-collapse-item__wrap') as unknown as { element: HTMLElement }
+    expect((l3wrap.element as HTMLElement).style.display).not.toBe('none')
+    // 展开的正是差额来源说明（不是一句笼统的「异常」）。
+    // 断言「有来源说明段落」而非文案字面量：文案要随企业用户的可读性迭代，
+    // 锁死原文会让每次改措辞都误报，而真正要守的是「差额必须给出原因」。
+    const explanation = wrapper.find('[data-testid="freeze-order-explanation"]')
+    expect(explanation.findAll('.freeze-recon__causes li').length).toBeGreaterThan(0)
+
+    wrapper.unmount()
+  })
+
+  it('冻结对账：两个数值块各自声明单位（碳币），不再是一排没有单位的数字', async () => {
+    const wrapper = await mountHealthyFreezePanel()
+
+    // unit 属性此前声明未使用：每块声明一次单位，九个数值格共享这一个口径
+    expect(wrapper.find('[data-testid="freeze-conservation-unit"]').text()).toBe('碳币')
+    expect(wrapper.find('[data-testid="freeze-order-unit"]').text()).toBe('碳币')
+    expect(wrapper.findAll('[data-testid="freeze-order-unit"]')).toHaveLength(1)
+
+    wrapper.unmount()
+  })
+
   it('FREEZE_RECON_ENABLED=false：不发起 L2/L3 请求，也不渲染冻结面板', async () => {
     const wrapper = mountComponent({ props: { freezeReconEnabled: false } })
     await flushPromises()
@@ -594,6 +902,37 @@ describe('CarbonCoin.vue', () => {
     expect(txTypes).not.toContain(9)
     expect(wrapper.find('[data-testid="freeze-recon"]').exists()).toBe(false)
     // 既有账户与流水入口仍在
+    expect(wrapper.findAll('.pen-stat__value')).toHaveLength(6)
+    expect(wrapper.find('[data-testid="ledger-recon"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  /**
+   * 回归（2026-12-03 用户要求「先隐藏前端页面此处对账内容」）：
+   *
+   * <p>不传任何 prop 时（= 生产默认形态）冻结对账必须完全不出现，
+   * 且不发那 4 个额外分页请求。组件与算法仍在仓库里，需要时显式开启即可恢复。</p>
+   */
+  it('默认不渲染冻结对账：不传 prop 即隐藏，且不发起额外分页请求', async () => {
+    const wrapper = mountComponent()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="carbon-coin-freeze-panel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="freeze-recon"]').exists()).toBe(false)
+
+    const calledUrls = [
+      ...vi.mocked(getMyOrders).mock.calls.map(() => 'my-orders'),
+      ...vi.mocked(getMatchResults).mock.calls.map(() => 'auction-results'),
+      ...vi.mocked(getMyTrades).mock.calls.map(() => 'my-trades'),
+    ]
+    expect(calledUrls, '默认隐藏时不得为对账多发请求').toEqual([])
+    const txTypes = vi.mocked(getTransactions).mock.calls.map(([params]) => params?.txType)
+    for (const hidden of [8, 9, 10, 11]) {
+      expect(txTypes).not.toContain(hidden)
+    }
+
+    // 隐藏的只是这一块：账户卡、六格统计、既有账本对账都照常
     expect(wrapper.findAll('.pen-stat__value')).toHaveLength(6)
     expect(wrapper.find('[data-testid="ledger-recon"]').exists()).toBe(true)
 

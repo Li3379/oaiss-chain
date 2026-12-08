@@ -21,7 +21,6 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CircleCheck, CircleClose, Warning } from '@element-plus/icons-vue'
 import PageHeader from '../../components/pen/PageHeader.vue'
-import PageHint from '../../components/PageHint.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
 import {
@@ -34,7 +33,7 @@ import {
   type TradeAuditRecord,
 } from '../../api/tradeAudit'
 import { formatDateTime } from '../../utils/format'
-import { parseRiskReasons } from '../../utils/tradeAudit'
+import { parseRiskReasons, riskReasonLabel } from '../../utils/tradeAudit'
 
 const { t } = useI18n()
 
@@ -166,11 +165,9 @@ onMounted(load)
   <section class="trade-audit-page pen-enter">
     <PageHeader
       :title="t('tradeAudit.title')"
-      :description="t('tradeAudit.description')"
+      :description="t('tradeAudit.hint')"
       :crumbs="[t('tradeAudit.breadcrumbAudit'), t('tradeAudit.breadcrumbTradeAudit')]"
     />
-
-    <PageHint :text="t('tradeAudit.hint')" />
 
     <FilterBar :aria-label="t('tradeAudit.filterLabel')">
       <label class="pen-field">
@@ -211,7 +208,7 @@ onMounted(load)
                 type="warning"
                 size="small"
               >
-                {{ reason }}
+                {{ riskReasonLabel(reason, t) }}
               </el-tag>
               <span v-if="parseRiskReasons(row.riskReasons).length === 0" class="reason-none">
                 {{ t('tradeAudit.noRiskReason') }}

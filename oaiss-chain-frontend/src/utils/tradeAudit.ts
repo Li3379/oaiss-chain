@@ -49,3 +49,40 @@ export const REJECT_REASONS = [
 ] as const
 
 export type RejectReason = (typeof REJECT_REASONS)[number]
+
+/** 翻译函数签名（vue-i18n 的 `t`，或测试里的替身） */
+export type TranslateFn = (key: string) => string
+
+/**
+ * 把一条风险理由渲染成审核员能读的文案。
+ *
+ * 后端存的是 `CODE(EVIDENCE)` 形态的机器码，例如
+ * `LARGE_AMOUNT(1500>=1000)`、`PRICE_DEVIATION(30%>20%)`。
+ *
+ * 渲染规则：
+ * - 码部分（括号前）走**既有** `tradeAudit.reason.*` 词条——与驳回理由下拉
+ *   共用同一套译文，不新增任何 i18n 键；
+ * - 括号里的证据原样保留：它是「为什么命中」的依据（1500 吨 vs 1000 吨阈值），
+ *   翻译掉审核员就失去了判断输入；
+ * - 未知码退回原文，宁可显示脏文本也不能渲染成空标签——审核员看不到理由，
+ *   就等于工单没有解释。
+ */
+export function riskReasonLabel(reason: string, t: TranslateFn): string {
+  const trimmed = (reason ?? '').trim()
+  if (!trimmed) return ''
+
+  const open = trimmed.indexOf('(')
+  if (open <= 0) {
+    // 无证据括号（或括号打头，不是合法码）：整串当码处理
+    return isKnownReason(trimmed) ? t(`tradeAudit.reason.${trimmed}`) : trimmed
+  }
+
+  const code = trimmed.slice(0, open).trim()
+  if (!isKnownReason(code)) return trimmed
+  return `${t(`tradeAudit.reason.${code}`)}${trimmed.slice(open)}`
+}
+
+/** 码是否在既有词条集合内（决定走词条还是退回原文） */
+function isKnownReason(code: string): code is RejectReason {
+  return (REJECT_REASONS as readonly string[]).includes(code)
+}

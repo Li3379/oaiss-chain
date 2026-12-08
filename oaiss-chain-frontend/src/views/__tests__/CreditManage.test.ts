@@ -167,6 +167,20 @@ describe('CreditManage.vue', () => {
     wrapper.unmount()
   })
 
+  /* ---------- A2 回归：评级成功提示里的等级也必须是文案 ---------- */
+  it('重新评级成功提示的等级参数走 creditLevelText，不把 code 直接塞进提示', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { dirname, join } = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const here = dirname(fileURLToPath(import.meta.url))
+
+    const pageSrc = readFileSync(join(here, '../admin/CreditManage.vue'), 'utf8')
+    // 提示模板是 `evaluateSuccess(... {level})`；本文件的 t 桩忽略插值参数，
+    // 无法从 ElMessage 观测实参，故直接锁住取参方式（同 A2 其余守卫的做法）。
+    expect(pageSrc).toMatch(/level:\s*creditLevelText\(result\?\.level,\s*t\)/)
+    expect(pageSrc).not.toMatch(/level:\s*result\?\.level\s*\?\?\s*'-'/)
+  })
+
   it('信誉明细按所选企业分页拉取', async () => {
     const wrapper = mountComponent()
     await flushPromises()
@@ -180,6 +194,37 @@ describe('CreditManage.vue', () => {
     await flushPromises()
 
     expect(getEnterpriseCreditHistory).toHaveBeenCalledWith(11, { pageNum: 1, pageSize: 10 })
+    wrapper.unmount()
+  })
+
+  /* ---------- A2 回归：受限 / 冻结两个名单的等级列必须渲染词条 ---------- */
+  it.each([
+    ['restricted', getRestrictedEnterprises],
+    ['frozen', getFrozenEnterprises],
+  ])('%s 名单的等级列渲染本地化文案，不直出枚举 code', async (tab, api) => {
+    const row = {
+      id: 9, enterpriseId: 21, enterpriseName: '危险企业D', score: 25, level: 'DANGER',
+      tradeRestricted: true, accountFrozen: tab === 'frozen', lastEvaluatedAt: '2026-01-01T00:00:00',
+    }
+    vi.mocked(api).mockResolvedValueOnce([row] as never)
+
+    // 文件级 el-table-column 桩把空对象注入插槽，无法断言单元格文案。
+    // 这里局部换成注入真实行的桩（不改动文件级桩，既有用例行为不变）。
+    const rowStubs = {
+      ...stubs,
+      'el-table-column': {
+        template: '<td><slot :row="row" :$index="0" /></td>',
+        setup: () => ({ row }),
+      },
+    }
+
+    const wrapper = mount(CreditManage, { global: { stubs: rowStubs } })
+    await flushPromises()
+
+    // 本文件把 t 桩成「原样返回 key」，断言 key 出现即证明列走了词条。
+    // 修复前两列都是 `<el-table-column prop="level" />`。
+    expect(wrapper.text()).toContain('creditScore.levelDanger')
+    expect(wrapper.text()).not.toContain('DANGER')
     wrapper.unmount()
   })
 })

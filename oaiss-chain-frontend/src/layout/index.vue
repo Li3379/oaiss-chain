@@ -53,7 +53,19 @@ import { MENU_BY_ROLE, RAIL_BY_ROLE, ROLE, groupChildrenFor, type MenuItem, type
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
 import NotificationBell from '../components/NotificationBell.vue'
 
-/* 菜单模块图标映射（按业务模块 label key） */
+/**
+ * 菜单模块图标映射：**恰好覆盖四个角色的顶层菜单项**。
+ *
+ * 模板只在两处取用它——分组标题（`el-sub-menu` 的 `#title`）与顶层叶子
+ * （`el-menu-item`），分组内的子项一律是纯文字。因此这张表的 key 集合必须
+ * 等于 `MENU_BY_ROLE[*]` 的顶层项 label 集合：少一项则该行 `v-if` 未命中、
+ * 静默不渲染图标，菜单文字整体左移；多一项则是改菜单名后没人清理的死映射。
+ *
+ * 这个约束由 `src/config/__tests__/menu-ia.test.ts` 的
+ * 「展开态图标注册表与菜单顶层项集合相等」断言双向锁定（曾漏注册 4 个顶层项，
+ * 7 行菜单没有图标而测试全绿——旧断言用取交集把未命中项排除在外）。
+ * 注：`Record<string, Component>` 在类型层面不拦缺键，所以只能靠这条门禁。
+ */
 const SECTION_ICONS: Record<string, Component> = {
   // 企业端四组 + 工作台叶子（D-16-04）
   'menu.workbench': DataBoard,
@@ -61,22 +73,26 @@ const SECTION_ICONS: Record<string, Component> = {
   'menu.groupTrade': Coin,
   'menu.groupAsset': Wallet,
   'menu.groupMine': User,
-  'menu.creditScore': Medal,
-  'menu.carbonCoinAccount': Wallet,
-  'menu.blockchain': Link,
-  'menu.carbonNeutralProject': Aim,
-  'menu.personalCenter': User,
+  // 审核端
   'menu.auditMaterial': Document,
   'menu.projectReview': Stamp,
+  'menu.tradeAudit': Wallet,
+  // 监管端
   'menu.monitoringCenter': Monitor,
+  'menu.blockchain': Link,
+  // 管理端
   'menu.systemManage': Setting,
   'menu.dataManage': DataBoard,
+  'menu.auctionMatching': Histogram,
+  'menu.chainOps': Link,
   // 与 RAIL_ICONS 对齐：同一菜单项在展开态（SECTION_ICONS）与图标栏（RAIL_ICONS）
   // 必须是同一枚图标，否则折叠/展开会在用户眼皮底下换图标。
   // 「认证管理」用 Key 与「项目核证」的 Stamp 区分：核证是盖章动作，认证管理是证书本身。
   'menu.certificationManage': Key,
   // 管理员「证书管理」用 Files 与审核员「认证管理」的 Key 区分：前者是台账，后者是操作。
   'menu.certificateManage': Files,
+  // 三端共用的 AI 入口与搜索中心
+  'menu.aiAssistant': Cpu,
   'menu.searchCenter': Search,
 }
 
@@ -301,6 +317,7 @@ onMounted(() => {
           type="button"
           class="pen-rail__item"
           :class="{ 'is-active': activeRail?.path === item.path }"
+          :title="t(item.label)"
           :aria-label="t(item.label)"
           :aria-current="activeRail?.path === item.path ? 'page' : undefined"
           role="menuitem"
@@ -585,12 +602,14 @@ onMounted(() => {
   background: transparent;
   width: 64px;
   height: 56px;
+  padding: 0 var(--space-1);
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 5px;
+  overflow: hidden;
   border-radius: var(--radius-control);
   color: var(--pen-faint);
   font-family: inherit;
@@ -638,10 +657,14 @@ onMounted(() => {
 }
 
 .pen-rail__label {
+  display: block;
+  max-width: 100%;
   font-size: 9.5px;
-  line-height: 1;
+  line-height: 1.15;
   letter-spacing: 0.01em;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .side-menu {

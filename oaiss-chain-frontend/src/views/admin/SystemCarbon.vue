@@ -8,7 +8,7 @@
  *   1. 全网报告检索栏：输入企业名称、报告编号或核算周期关键字模糊检索
  *   2. 全量报告监管列表：展示报告编号、企业名称、核算周期、总排放量、状态与时间
  *   3. 报告详情审查抽屉：穿透查阅各报告的核算因子数据与附件发票清单
- *   4. 监管与复核标准提示（PageHint / StatusTag）
+ *   4. 监管与复核标准提示（页头说明行 / StatusTag）
  * 【对应后端 Controller & API】：
  *   - CarbonController:
  *     * GET /api/v1/carbon/reports -> getReportList() 分页查询全平台碳报告列表
@@ -25,7 +25,6 @@ import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
 import TermTip from '../../components/TermTip.vue'
 
@@ -131,11 +130,9 @@ onMounted(() => {
   <section class="carbon-page pen-enter">
     <PageHeader
       :title="t('menu.carbonManage')"
-      :description="t('systemCarbon.pageDescription')"
+      :description="t('pageHints.systemCarbon')"
       :crumbs="[t('systemCarbon.breadcrumbSystem'), t('systemCarbon.breadcrumbCarbon')]"
     />
-
-    <PageHint :text="t('pageHints.systemCarbon')" />
 
     <StatStrip :items="overviewStats" :loading="loading" />
 

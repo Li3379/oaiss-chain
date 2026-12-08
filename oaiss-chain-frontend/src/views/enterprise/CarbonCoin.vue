@@ -26,7 +26,6 @@ import { Coin, Lock, RefreshLeft, ShoppingCart, TrendCharts, Wallet } from '@ele
 import { getMyAccount, getTransactions, redeemQuota } from '../../api/carbonCoin'
 import { getQuotaInfo, getQuotaTransactions } from '../../api/enterprise'
 import TermTip from '../../components/TermTip.vue'
-import PageHint from '../../components/PageHint.vue'
 import { formatDateTime, formatNumber } from '../../utils/format'
 import type {
   CarbonCoinAccountResponse,
@@ -162,15 +161,22 @@ const loadClawbackSummary = async () => {
 
 // ==================== 冻结对账（L2 流水侧 / L3 单据侧） ====================
 /**
- * 一级开关（默认 true）：置 false 即**不发起** L2/L3 的任何额外分页请求、不渲染
- * FreezeReconPanel。既有账户卡、L1 链式对账、恒等式、流水表、兑换流程完全不受影响。
+ * 冻结对账开关（当前默认关闭）。
  *
- * <p>做成 prop 而不是写死常量，是为了让回退可验证：线上热修可在路由/调用点传 false，
- * 测试也能在不改代码的前提下锁住「关闭后不发请求、不渲染」这条契约。
- * 路由直接挂载时不传，等价于原来的常量 true。
+ * <p><b>为什么默认关闭</b>：这是一块面向审计的对账口径，企业用户在实际使用中
+ * 无法据此采取任何动作（既不能改账、也不能撤单），展示出来只会增加理解成本。
+ * 2026-12-03 用户明确要求先隐藏，故默认 false：不渲染面板，也不发起 L2/L3 的
+ * 四个额外分页请求（txType 8/9/10/11 + my-orders + auction/results + my-trades）。
+ *
+ * <p><b>为什么不删代码</b>：算法（utils/freezeReconcile.ts）、面板组件与 24 条守卫测试
+ * 全部保留。对账本身有价值，只是不适合放在企业端首屏；需要时把调用点改成
+ * `:freeze-recon-enabled="true"`（或默认值改回 true）即可原样恢复，无需重写。
+ *
+ * <p>做成 prop 而不是写死常量，也让测试能锁住两条契约：关闭时不发请求、不渲染；
+ * 显式打开时行为与关闭前完全一致。
  */
 const props = withDefaults(defineProps<{ freezeReconEnabled?: boolean }>(), {
-  freezeReconEnabled: true,
+  freezeReconEnabled: false,
 })
 const FREEZE_RECON_ENABLED = computed(() => props.freezeReconEnabled !== false)
 
@@ -238,7 +244,12 @@ const toNumberOrNaN = (value: number | string | null | undefined): number => {
 
 const freezeConservation = ref<FreezeConservationResult | null>(null)
 const orderFreeze = ref<OrderFreezeRecon | null>(null)
-const freezeLoading = ref(false)
+/**
+ * 初值即「加载中」（开关打开时）：首屏还没发请求的那一帧里两个结果都是 null，
+ * 若初值为 false，面板会把这一帧渲染成「该口径取数失败」。null 只有在加载结束
+ * 之后才等于失败。
+ */
+const freezeLoading = ref(FREEZE_RECON_ENABLED.value)
 
 const FREEZE_TX_TYPES = [
   FREEZE_TX_TYPE_FREEZE,
@@ -840,11 +851,9 @@ const reconMeta = computed(() => {
   <section class="carbon-coin-page pen-enter">
     <PageHeader
       :title="t('carbonCoin.title')"
-      :description="t('carbonCoin.description')"
+      :description="t('pageHints.carbonCoin')"
       :crumbs="[t('menu.accountManage'), t('menu.carbonCoinAccount')]"
     />
-
-    <PageHint :text="t('pageHints.carbonCoin')" />
 
     <div class="account-info" data-testid="carbon-coin-status-card">
       <p class="info-label">{{ t('carbonCoin.accountInfo') }}<TermTip term="carbonCoin" /></p>
@@ -901,14 +910,13 @@ const reconMeta = computed(() => {
       :meta="t('carbonCoin.freezeReconMeta')"
       data-testid="carbon-coin-freeze-panel"
     >
-      <div v-loading="freezeLoading">
-        <FreezeReconPanel
-          :conservation="freezeConservation"
-          :order-freeze="orderFreeze"
-          :unit="t('carbonCoin.unit')"
-          :fraction-digits="2"
-        />
-      </div>
+      <FreezeReconPanel
+        :conservation="freezeConservation"
+        :order-freeze="orderFreeze"
+        :unit="t('carbonCoin.unit')"
+        :fraction-digits="2"
+        :loading="freezeLoading"
+      />
     </DataPanel>
 
     <DataPanel :title="t('carbonCoin.txRecord')" :meta="t('common.total', { count: total })" :error="transactionLoadFailed" @retry="loadTransactions">

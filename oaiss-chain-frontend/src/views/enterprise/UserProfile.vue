@@ -35,7 +35,6 @@ import { deleteKeyPair, generateKeyPair, getKeyPair } from '../../api/signature'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import TermTip from '../../components/TermTip.vue'
 import type {
   EnterpriseAdmissionResponse,
@@ -403,11 +402,9 @@ onUnmounted(() => {
   <section class="profile-page pen-enter">
     <PageHeader
       :title="t('userProfile.title')"
-      :description="t('userProfile.description')"
+      :description="t('pageHints.userProfile')"
       :crumbs="[t('menu.personalCenter'), t('menu.accountSettings')]"
     />
-
-    <PageHint :text="t('pageHints.userProfile')" />
 
     <StatStrip :items="securityStats" :loading="profileLoading || signatureLoading || admissionLoading" />
 

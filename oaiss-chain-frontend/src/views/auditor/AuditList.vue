@@ -50,7 +50,6 @@ import {
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
 import TermTip from '../../components/TermTip.vue'
 import EmissionDataPanel from '../../components/EmissionDataPanel.vue'
@@ -853,11 +852,9 @@ onUnmounted(() => clearAiContext())
   <section class="audit-page pen-enter">
     <PageHeader
       :title="t('menu.carbonEmissionData')"
-      :description="t('auditList.pageDescription')"
+      :description="t('pageHints.auditList')"
       :crumbs="[t('auditList.breadcrumbAudit'), t('auditList.breadcrumbData')]"
     />
-
-    <PageHint :text="t('pageHints.auditList')" />
 
     <div class="reviewer-strip">
       <el-space>

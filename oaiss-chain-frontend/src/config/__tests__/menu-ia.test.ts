@@ -46,6 +46,21 @@ const leafItems: MenuItem[] = enterpriseMenu.flatMap((item) =>
 )
 const leafPaths: string[] = leafItems.map((item) => item.path as string)
 
+/**
+ * 解析 `layout/index.vue` 里的 `SECTION_ICONS`：label key → 图标组件名。
+ *
+ * 解析到 `const SECTION_ICONS` 之后第一个 `}` 为止——表里只有单行字面量，
+ * 不存在嵌套对象，这个右边界是稳定的。两条图标门禁共用它，避免各写一份切片逻辑
+ * 后两处对「哪些键算注册过」给出不同答案（那正是本缺陷被漏掉的原因之一）。
+ */
+function sectionIconsOf(layoutSrc: string): Record<string, string> {
+  const start = layoutSrc.indexOf('const SECTION_ICONS')
+  const sectionBlock = layoutSrc.slice(start, layoutSrc.indexOf('}', start))
+  const sectionIcons: Record<string, string> = {}
+  for (const m of sectionBlock.matchAll(/'([\w.]+)':\s*(\w+)/g)) sectionIcons[m[1]] = m[2]
+  return sectionIcons
+}
+
 /** 递归收集菜单树里出现的所有 label key（用于「旧项已退场」断言） */
 function collectLabels(items: MenuItem[]): string[] {
   return items.flatMap((item) => [
@@ -415,12 +430,7 @@ describe('图标注册表守卫（防空白方块）', () => {
     // 两个注册表分别驱动展开态菜单（SECTION_ICONS）与 72px 图标栏（RAIL_ICONS），
     // 但同一个菜单项在两种形态下必须是同一枚图标——否则折叠/展开时图标会跳变。
     // 实测曾有两处漂移：certificationManage（Stamp vs Key）、certificateManage（Key vs Files）。
-    const sectionBlock = layoutSrc.slice(
-      layoutSrc.indexOf('const SECTION_ICONS'),
-      layoutSrc.indexOf('}', layoutSrc.indexOf('const SECTION_ICONS')),
-    )
-    const sectionIcons: Record<string, string> = {}
-    for (const m of sectionBlock.matchAll(/'([\w.]+)':\s*(\w+)/g)) sectionIcons[m[1]] = m[2]
+    const sectionIcons = sectionIconsOf(layoutSrc)
 
     const railIcons: Record<string, string> = {}
     for (const role of Object.values(ROLE)) {
@@ -429,11 +439,42 @@ describe('图标注册表守卫（防空白方块）', () => {
       }
     }
 
+    // 先查漏：`label in sectionIcons` 曾把未注册项从断言里过滤掉，
+    // 于是「图标栏有、展开态没有」的项静默渲染成无图标文字行（菜单文字左移 26px）。
+    const missing = Object.keys(railIcons).filter((label) => !(label in sectionIcons))
+
     const mismatched = Object.entries(railIcons)
-      .filter(([label, icon]) => label in sectionIcons && sectionIcons[label] !== icon)
+      .filter(([label]) => label in sectionIcons)
+      .filter(([label, icon]) => sectionIcons[label] !== icon)
       .map(([label, icon]) => `${label}: 展开态 ${sectionIcons[label]} vs 图标栏 ${icon}`)
 
+    expect(missing, `展开态注册表缺项，展开菜单会渲染成无图标行：\n${missing.join('\n')}`).toEqual([])
     expect(mismatched, `同一菜单项两套图标，折叠/展开会跳变：\n${mismatched.join('\n')}`).toEqual([])
+  })
+
+  it('展开态图标注册表与菜单顶层项集合相等（少一项、多一项都会红）', () => {
+    // 根因不是「漏了 4 个键」，而是这张表声明为 `Record<string, Component>`：
+    // 缺键在类型层面完全合法，模板 `v-if="sectionIcon(item.label)"` 未命中即静默不渲染，
+    // 菜单行失去 18px 图标 + 8px 间距、整体左移，且没有任何报错。
+    // 实测 7 行空白：监管端 aiAssistant；审核端 tradeAudit / aiAssistant；
+    // 管理端 auctionMatching / tradeAudit / chainOps / aiAssistant。
+    //
+    // 因此这里断言「集合相等」而不是「取交集」：注册表必须恰好等于四端菜单的顶层项
+    // label 集合——展开态只给顶层项渲染图标（子项是纯文字），所以：
+    //   少一项 → 该菜单行无图标（本缺陷）；
+    //   多一项 → 死映射，改菜单名后没人清理，下一个人会以为图标还在接线。
+    const sectionIcons = sectionIconsOf(layoutSrc)
+    const topLevelLabels = new Set(
+      Object.values(ROLE).flatMap((role) => (MENU_BY_ROLE[role] ?? []).map((item) => item.label)),
+    )
+
+    const missing = [...topLevelLabels].filter((label) => !(label in sectionIcons)).sort()
+    const unused = Object.keys(sectionIcons)
+      .filter((label) => !topLevelLabels.has(label))
+      .sort()
+
+    expect(missing, `SECTION_ICONS 缺少顶层项，展开态该行没有图标：\n${missing.join('\n')}`).toEqual([])
+    expect(unused, `SECTION_ICONS 含菜单里不存在的死映射（子项不渲染图标）：\n${unused.join('\n')}`).toEqual([])
   })
 
   it('同一角色内图标不重复（语义区分度）', () => {

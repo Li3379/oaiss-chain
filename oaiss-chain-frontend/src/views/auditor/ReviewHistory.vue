@@ -23,7 +23,6 @@ import { formatDateTime } from '../../utils/format'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
 import AiAssistantFab from '../../components/AiAssistantFab.vue'
 import { useAppStore } from '../../store'
@@ -149,11 +148,9 @@ onUnmounted(() => clearAiContext())
   <section class="history-page pen-enter">
     <PageHeader
       :title="t('menu.reviewHistory')"
-      :description="t('reviewHistory.pageDescription')"
+      :description="t('pageHints.reviewHistory')"
       :crumbs="[t('reviewHistory.breadcrumbAudit'), t('reviewHistory.breadcrumbHistory')]"
     />
-
-    <PageHint :text="t('pageHints.reviewHistory')" />
 
     <StatStrip :items="overviewStats" :loading="loading" />
 

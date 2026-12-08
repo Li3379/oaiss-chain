@@ -48,7 +48,6 @@ import { deriveOrderSuggestion, type OrderSuggestion } from '../../utils/aiOrder
 import { sourceFromVersion, type AiSource } from '../../utils/aiSource'
 import { deriveProcurementInput } from '../../utils/procurementInput'
 import { formatDateTime, formatNumber } from '../../utils/format'
-import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
@@ -611,6 +610,14 @@ const adviceData = ref<ProcurementAdviceResponse | null>(null)
 const adviceLoading = ref(false)
 /** 输入不足：面板仍然渲染（能力保留），但如实说明缺数据而不是编造数值 */
 const adviceUnavailable = ref(false)
+/**
+ * AI 服务本身不可用（后端 502 + code 6000，ML 鉴权配置或服务离线）。
+ *
+ * <p>与 `adviceUnavailable`（输入不足）必须分开：前者「等一会儿再来」，
+ * 后者「补数据再来」，合成一句会让人白等或白补数据。二者都是**非阻塞**的：
+ * 页面挂单、盘口、成交记录照常可用，所以只在建议卡片原位说明，不弹全局错误。</p>
+ */
+const adviceServiceUnavailable = ref(false)
 
 /**
  * 采购建议输入改接真实来源（D-07）：
@@ -626,6 +633,7 @@ const loadProcurementAdvice = async () => {
 
     if (!input.ready) {
       adviceUnavailable.value = true
+      adviceServiceUnavailable.value = false
       adviceData.value = null
       return
     }
@@ -639,9 +647,14 @@ const loadProcurementAdvice = async () => {
       ...(Number.isFinite(price) && price > 0 ? { current_market_price: price } : {}),
     })
     adviceData.value = advice
-  } catch {
+    adviceServiceUnavailable.value = false
+  } catch (error) {
     // 拉取失败时不编造：保持无建议，界面不显示伪造结论
     adviceData.value = null
+    // AI 侧故障（502/503/504，后端已归一为 code 6000）要原位说清楚：
+    // 这是「服务暂时不可用」，不是「你的数据不够」，也不该升级成整页系统错误。
+    const status = (error as { response?: { status?: number } })?.response?.status
+    adviceServiceUnavailable.value = status === 502 || status === 503 || status === 504
   } finally {
     adviceLoading.value = false
   }
@@ -764,13 +777,11 @@ const marketStats = computed(() => [
   <section class="market-page pen-enter">
     <PageHeader
       :title="t('menu.doubleAuction')"
-      :description="t('tradingMarket.pageDescription')"
+      :description="t('pageHints.tradingMarket')"
       :crumbs="[t('tradingMarket.breadcrumbTrading'), t('tradingMarket.breadcrumbAuction')]"
       :actions="[{ label: t('tradingMarket.dialogCreate'), variant: 'primary' }]"
       @action="onHeaderAction"
     />
-
-    <PageHint :text="t('pageHints.tradingMarket')" />
 
     <!-- 撮合时钟提示：CDA 引擎由后端定时器驱动，企业无需也不该手动触发 -->
     <aside class="auto-match-note" role="note">
@@ -779,7 +790,7 @@ const marketStats = computed(() => [
     </aside>
 
     <!-- AI 智能履约与采购决策面板：输入不足时如实说明，不隐藏面板（D-07 能力保留） -->
-    <section v-if="adviceData || adviceUnavailable" class="advice-panel">
+    <section v-if="adviceData || adviceUnavailable || adviceServiceUnavailable" class="advice-panel">
       <div class="advice-panel__row">
         <div class="advice-panel__main">
           <div class="advice-panel__head">
@@ -793,6 +804,10 @@ const marketStats = computed(() => [
           </div>
           <p v-if="adviceUnavailable" class="advice-panel__text advice-panel__text--unavailable" data-testid="advice-input-unavailable">
             {{ t('tradingMarket.adviceInputUnavailable') }}
+          </p>
+          <!-- AI 侧故障与「输入不足」分开说：前者等一会儿再来，后者补数据再来 -->
+          <p v-else-if="adviceServiceUnavailable" class="advice-panel__text advice-panel__text--unavailable" data-testid="advice-service-unavailable">
+            {{ t('aiAssistant.serviceUnavailable') }}
           </p>
           <template v-else-if="adviceData">
             <p class="advice-panel__text">

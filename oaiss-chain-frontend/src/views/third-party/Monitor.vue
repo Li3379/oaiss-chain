@@ -10,7 +10,7 @@
  *   3. 机构联络人维护表单：更新监管专员姓名与应急联络电话
  *   4. 全辖区排碳报告穿透审计列表：多条件检索辖区内企业碳报告（按企业ID、状态等）
  *   5. 全市场交易流水穿透台账：交易笔数/总量/总额聚合 + 分页流水明细（只读，无任何写操作）
- *   6. 监管职责与合规标准释义（PageHint / StatusTag）
+ *   6. 监管职责与合规标准释义（页头说明行 / StatusTag）
  * 【对应后端 Controller & API】：
  *   - ThirdPartyController:
  *     * GET /api/v1/third-party/statistics     -> getStatistics() 监管宏观统计指标（含交易维度聚合）
@@ -32,7 +32,6 @@ import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import FilterBar from '../../components/pen/FilterBar.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import StatusTag from '../../components/StatusTag.vue'
 import AiAssistantFab from '../../components/AiAssistantFab.vue'
 import { useAiContext } from '../../composables/useAiContext'
@@ -42,12 +41,19 @@ import type { CarbonReport, ThirdPartyOrg, ThirdPartyStatistics, TradeResponse }
 const { t } = useI18n()
 const appStore = useAppStore()
 const { setAiContext } = useAiContext()
-const aiFabRef = ref<{ open?: () => void } | null>(null)
+const aiFabRef = ref<{ open?: (capability?: string) => void } | null>(null)
 
+/**
+ * 打开 AI 抽屉并直达「企业推断」（REQ-AI-02 / T2）。
+ *
+ * 只 setAiContext + open() 是不够的：抽屉里的面板默认停在矩阵第一项（政策问答），
+ * 监管点了一个叫「AI合规画像诊断」的按钮却看到问答框。这里显式指定落地能力，
+ * 企业则由 setAiContext 带入并由面板预选。
+ */
 const onDiagnoseEnterprise = (row: CarbonReport) => {
   if (row.enterpriseId) {
     setAiContext({ page: 'monitor', entityType: 'ENTERPRISE', entityId: row.enterpriseId })
-    aiFabRef.value?.open?.()
+    aiFabRef.value?.open?.('ENTERPRISE_INFERENCE')
   }
 }
 
@@ -305,6 +311,15 @@ const findingPage = ref(1)
 const findingPageSize = ref(10)
 const findingTotal = ref(0)
 
+/**
+ * 处置状态视图（T2）：false=待处置（默认），true=已处置。
+ *
+ * <p>默认只看待处置——工作台要被真正待办的几条占满，不能被历史淹没。
+ * 切到「已处置」才能回答「这条谁在什么时候处理的」，这是处置闭环的后半段；
+ * 只有前端的标记按钮、没有回看入口，等于处置完就查无此事。</p>
+ */
+const findingResolvedView = ref(false)
+
 const loadFindings = async () => {
   try {
     findingsLoading.value = true
@@ -312,6 +327,7 @@ const loadFindings = async () => {
     const result = await listFindings({
       pageNum: findingPage.value,
       pageSize: findingPageSize.value,
+      resolved: findingResolvedView.value,
     })
     findings.value = result?.items || []
     findingTotal.value = result?.total || 0
@@ -321,6 +337,13 @@ const loadFindings = async () => {
   } finally {
     findingsLoading.value = false
   }
+}
+
+/** 切换待处置 / 已处置视图：页码回到第一页，否则会落在新集合的空页上 */
+const onFindingStatusChange = async (resolved: boolean) => {
+  findingResolvedView.value = resolved
+  findingPage.value = 1
+  await loadFindings()
 }
 
 const onFindingSizeChange = (size: number) => {
@@ -339,19 +362,42 @@ const onFindingCurrentChange = (p: number) => {
  *
  * 这不是"处置企业"——线索处置不改变任何业务状态（不冻结、不扣分、不下市），
  * 只是记录监管已看过这条发现。真正影响企业状态的动作归管理员。
+ *
+ * <p><b>必须收集处置说明（留痕）：</b>此前用 {@code ElMessageBox.confirm}，
+ * 点一下「确认」就处置，{@code resolveFinding(row.id)} 的 note 恒为空，
+ * 回看视图里的「处置说明」列永远是「-」——处置闭环只有「谁、何时」，
+ * 没有「凭什么」，审计仍回答不了处置依据。后端
+ * {@code PUT /regulatory/findings/{id}/resolve} 早已接收 {@code note} 并写入
+ * {@code resolveNote}，缺口只在前端：它从未把 note 传上去。
+ * 因此这里改用 prompt 收集说明并透传，不新增任何后端端点。</p>
+ *
+ * <p><b>取消即不处置</b>：说明是处置留痕的一部分，监管中途放弃时
+ * 不应留下一条「已处置但没有依据」的记录。</p>
  */
 const onResolveFinding = async (row: RegulatoryFindingRecord) => {
+  let note: string
   try {
-    await ElMessageBox.confirm(
+    const { value } = await ElMessageBox.prompt(
       t('monitor.findingResolveConfirm'),
       t('monitor.findingResolveTitle'),
-      { type: 'info' },
+      {
+        confirmButtonText: t('common.confirm'),
+        cancelButtonText: t('common.cancel'),
+        inputType: 'textarea',
+        inputPlaceholder: t('projectReview.enterRemark'),
+        // 说明是留痕的一部分：空说明等于「已处置但没写凭什么」，回看时无从追溯。
+        // 用既有词条，不新增键。
+        inputValidator: (input: string) =>
+          (input && input.trim() ? true : t('tradeAudit.remarkRequired')),
+      },
     )
+    note = (value ?? '').trim()
   } catch {
     return
   }
+  if (!note) return
   try {
-    await resolveFinding(row.id)
+    await resolveFinding(row.id, note)
     ElMessage.success(t('monitor.findingResolveSuccess'))
     await loadFindings()
   } catch {
@@ -365,10 +411,32 @@ const severityType = (severity: string) => {
   return 'info'
 }
 
+/**
+ * 严重等级 → 中文。
+ *
+ * <p>后端返回的是 {@code RegulatoryFinding.SEVERITY_*} 枚举名（LOW/MEDIUM/HIGH/CRITICAL），
+ * 原样渲染就是英文，与本列其余中文标签混排。未收录的值退回原文，不显示空白。</p>
+ */
+const SEVERITY_I18N: Readonly<Record<string, string>> = {
+  LOW: 'monitor.severityLow',
+  MEDIUM: 'monitor.severityMedium',
+  HIGH: 'monitor.severityHigh',
+  CRITICAL: 'monitor.severityCritical',
+}
+
+const severityLabel = (severity: string) => {
+  const key = SEVERITY_I18N[String(severity ?? '').trim().toUpperCase()]
+  return key ? t(key) : severity
+}
+
 const ruleLabel = (ruleCode: string) => {
+  // 键必须与后端 RegulatoryFinding.RULE_* 一一对应（REQ-QUERY-02 的 5 类）。
+  // QUOTA_SHORTFALL 是规则 2 现在真正产出的代码：漏映射会让超排缺口线索
+  // 在中文界面上裸显示英文代码，与同列其余标签混排。
   const map: Record<string, string> = {
     REPEATED_REJECTION: t('monitor.ruleRepeatedRejection'),
     QUOTA_OVERDRAFT: t('monitor.ruleQuotaOverdraft'),
+    QUOTA_SHORTFALL: t('carbonReportDetail.quotaShortfall'),
     CREDIT_PLUNGE: t('monitor.ruleCreditPlunge'),
     WASH_TRADING_BLOCKED: t('monitor.ruleWashTrading'),
     AI_COMPLIANCE_RISK: t('monitor.ruleAiComplianceRisk'),
@@ -389,11 +457,9 @@ onMounted(() => {
   <section class="monitor-page pen-enter">
     <PageHeader
       :title="t('monitor.title')"
-      :description="t('monitor.description')"
+      :description="t('pageHints.monitor')"
       :crumbs="[t('monitor.breadcrumbMonitorCenter'), t('monitor.breadcrumbMonitorPanel')]"
     />
-
-    <PageHint :text="t('pageHints.monitor')" />
 
     <StatStrip :items="overviewStats" :loading="statsLoading" />
 
@@ -616,20 +682,39 @@ onMounted(() => {
         {{ t('monitor.findingBoundaryNote') }}
       </div>
 
+      <!-- 待处置 / 已处置切换（T2）：默认只看待办；切过去才能回看处置留痕 -->
+      <div class="finding-toolbar">
+        <el-radio-group
+          :model-value="findingResolvedView"
+          size="small"
+          @update:model-value="onFindingStatusChange($event as boolean)"
+        >
+          <el-radio-button :value="false" data-testid="finding-tab-pending">
+            {{ t('statusMeta.tradePending') }}
+          </el-radio-button>
+          <el-radio-button :value="true" data-testid="finding-tab-resolved">
+            {{ t('statusMeta.tradeCompleted') }}
+          </el-radio-button>
+        </el-radio-group>
+      </div>
+
       <el-table :data="findings" v-loading="findingsLoading">
         <el-table-column :label="t('common.colIndex')" width="80">
           <template #default="scope">
             {{ (findingPage - 1) * findingPageSize + scope.$index + 1 }}
           </template>
         </el-table-column>
-        <el-table-column prop="enterpriseId" :label="t('monitor.colFindingEnterprise')" min-width="120" />
+        <!-- 监管要看「哪家企业」，不是一串ID。名称由后端批量回填；缺失时回退显示ID。 -->
+        <el-table-column :label="t('monitor.colEnterpriseName')" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.enterpriseName || row.enterpriseId }}</template>
+        </el-table-column>
         <el-table-column :label="t('monitor.colFindingRule')" min-width="170">
           <template #default="{ row }">{{ ruleLabel(row.ruleCode) }}</template>
         </el-table-column>
         <el-table-column :label="t('monitor.colFindingSeverity')" min-width="110">
           <template #default="{ row }">
             <el-tag :type="severityType(row.severity)" size="small">
-              {{ row.severity }}
+              {{ severityLabel(row.severity) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -639,11 +724,24 @@ onMounted(() => {
         <el-table-column :label="t('monitor.colFindingCreatedAt')" min-width="170">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) || '-' }}</template>
         </el-table-column>
+        <!-- 处置状态与处置时间（T2）：回看视图里必须能看出这条处理过没有、什么时候处理的 -->
+        <el-table-column :label="t('creditManage.colRestrictTypes')" min-width="170">
+          <template #default="{ row }">
+            <el-tag :type="row.resolved ? 'success' : 'info'" size="small">
+              {{ row.resolved ? t('statusMeta.tradeCompleted') : t('statusMeta.tradePending') }}
+            </el-tag>
+            <span v-if="row.resolved && row.resolvedAt" class="finding-resolved-at">
+              {{ formatDateTime(row.resolvedAt) }}
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column :label="t('common.operation')" min-width="120" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="onResolveFinding(row)">
+            <!-- 已处置行不再提供处置按钮：后端会以 1001「该线索已处置」拒绝 -->
+            <el-button v-if="!row.resolved" link type="primary" @click="onResolveFinding(row)">
               {{ t('monitor.findingResolve') }}
             </el-button>
+            <span v-else class="finding-resolved-note">{{ row.resolveNote || '-' }}</span>
           </template>
         </el-table-column>
       </el-table>

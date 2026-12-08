@@ -37,7 +37,6 @@ import { formatDateTime } from '../../utils/format'
 import PageHeader from '../../components/pen/PageHeader.vue'
 import StatStrip from '../../components/pen/StatStrip.vue'
 import DataPanel from '../../components/pen/DataPanel.vue'
-import PageHint from '../../components/PageHint.vue'
 import EmptyHint from '../../components/EmptyHint.vue'
 
 const { t } = useI18n()
@@ -572,7 +571,7 @@ onMounted(() => {
   <section class="review-page pen-enter">
     <PageHeader
       :title="t('menu.projectReview')"
-      :description="t('projectReview.pageDescription')"
+      :description="t('pageHints.projectReview')"
       :crumbs="[t('projectReview.breadcrumbAudit'), t('projectReview.breadcrumbProject')]"
     />
 
@@ -584,8 +583,6 @@ onMounted(() => {
       :title="t('projectReview.qualificationRevokedTooltip')"
       class="qualification-alert"
     />
-
-    <PageHint :text="t('pageHints.projectReview')" />
 
     <StatStrip :items="overviewStats" :loading="activeLoading" />
 

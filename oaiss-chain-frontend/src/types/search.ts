@@ -1,12 +1,24 @@
+import type { PageRequest } from './api'
+
 /** 搜索-碳报告摘要 */
 export interface CarbonReportSummary {
   id: number
   reportNo: string
   enterpriseId: number
+  /** 企业名称：与 enterpriseId 成对返回，供检索结果把「名称」与「ID」并排显示 */
+  enterpriseName?: string
+  /** 统一社会信用代码（仅管理员与启用第三方监管可见，其余角色为 null） */
+  creditCode?: string | null
   title: string
   accountingPeriod: string
   totalEmission: number
   status: number
+  /** 区块链交易哈希（仅管理员与启用第三方监管可见，其余角色为 null） */
+  blockchainTxHash?: string | null
+  /** 上链时间（仅管理员与启用第三方监管可见，其余角色为 null） */
+  onChainAt?: string | null
+  /** 链上存证标记（如 HISTORICAL_MOCK；仅管理员与启用第三方监管可见，其余角色为 null） */
+  chainMark?: string | null
   createdAt: string
 }
 
@@ -18,14 +30,40 @@ export interface TradeSummary {
   sellerId: number
   /** 卖方名称：企业/审核员看到脱敏别名，管理员/第三方监管看到真实名称 */
   sellerName?: string
+  /** 卖方统一社会信用代码（仅管理员与启用第三方监管可见，其余角色为 null） */
+  sellerCreditCode?: string | null
   buyerId: number
   /** 买方名称：脱敏别名、真实名称或「待定」 */
   buyerName?: string
+  /** 买方统一社会信用代码（仅管理员与启用第三方监管可见，其余角色为 null） */
+  buyerCreditCode?: string | null
   quantity: number
   unitPrice: number
   totalAmount: number
+  /** 关联碳报告 ID（企业视角仅保留本企业报告 ID，对手方报告 ID 裁剪为 null） */
+  reportId?: number | null
   status: number
+  /** 区块链交易哈希（仅管理员与启用第三方监管可见，其余角色为 null） */
+  blockchainTxHash?: string | null
+  /** 链上存证标记（仅管理员与启用第三方监管可见，其余角色为 null） */
+  chainMark?: string | null
   createdAt: string
+}
+
+/** `GET /search/reports` 检索参数 */
+export interface SearchReportsQuery extends PageRequest {
+  keyword?: string
+  enterpriseId?: number
+  status?: number | string
+}
+
+/** `GET /search/trades` 检索参数 */
+export interface SearchTradesQuery extends PageRequest {
+  keyword?: string
+  sellerId?: number
+  buyerId?: number
+  tradeType?: number
+  status?: number | string
 }
 
 /** 搜索-市场大盘宏观总览指标 */
