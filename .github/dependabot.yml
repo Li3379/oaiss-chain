@@ -26,6 +26,21 @@
 # 4. 打开 open-pull-requests-limit，避免 PR 堆积淹没其他工作。
 # 5. 提交信息用 Conventional Commits（commit-message 配置），
 #    与本仓 commit-msg 钩子、release notes 生成保持一致。
+#
+# ============================================================
+# 2026-12-08 暂停自动 PR（与「单一 main 分支」的仓库定位冲突）
+# ============================================================
+# v4.0.0 把仓库收敛为**只有 main 一条分支**。dependabot 的每个更新都会
+# 新建一条 `dependabot/...` 分支并开 PR——这与该定位直接冲突：
+# 推送 v4.0.0 后它立刻重开了 5 个 PR，关掉又会在下次扫描时再开。
+#
+# 暂停方式：给每个生态设 open-pull-requests-limit: 0。
+# 这比删掉 dependabot.yml 更好——配置与分组规则全部保留，恢复时只改回数字。
+# 安全告警（dependabot_alerts）仍然开启，CVE 仍会在 Security 页可见，
+# 只是不再自动生成 PR。
+#
+# 恢复自动升级：把下面各处的 open-pull-requests-limit 改回原值
+# （maven 5 / npm 5 / pip 3 / scripts 2 / gomod 2 / github-actions 3）。
 
 version: 2
 
@@ -40,7 +55,7 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Asia/Shanghai"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
@@ -86,7 +101,7 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Asia/Shanghai"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
@@ -130,7 +145,7 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Asia/Shanghai"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
@@ -155,7 +170,7 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Asia/Shanghai"
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
@@ -173,7 +188,7 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Asia/Shanghai"
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
@@ -201,7 +216,7 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Asia/Shanghai"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "chore(ci)"
       include: "scope"
