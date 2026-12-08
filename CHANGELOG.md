@@ -2,6 +2,27 @@
 
 All notable optimizations to the OAISS CHAIN platform are documented here.
 
+## [4.0.1] - 2026-12-08
+
+### 工作区收口与依赖安全更新
+
+**本地工作区收敛到纯源码 + 数据库**：1.4GB 构建产物与散落的工具状态全部清出，
+工作区 50MB。可重新生成的内容（`target/`、`node_modules/`、`dist/`、各类缓存）
+直接删除；成果物（`docs/` 57MB、`pencli/` 11MB、论文草稿 216MB、验收截图、
+`GSD-STATUS.md`、`capture/`）归档到工作区外的 `OAISS CHAIN-archive/2026-12-08/`，
+带 `_MANIFEST.json` 逐项记录去向。
+
+- **3 个非源码受跟踪文件退出跟踪**：`GSD-STATUS.md`（`.planning/` 的导出快照）、
+  `capture/README.md`（所在目录早已被忽略的孤儿）、`.zcodeignore`（与 `.gitignore` 重复）。
+- **依赖安全更新**：`io.minio:minio` 8.5.7 → 8.6.0、`io.grpc:grpc-netty-shaded`
+  1.62.2 → 1.75.0、`bcpkix-jdk18on` + `bcprov-jdk18on` 1.78.1 → 1.85。
+
+  Bouncy Castle 这两个包**必须同版本**，Dependabot 把它们拆成两个 PR 后单独合并
+  会版本错配，CI 上表现为 `NoSuchFieldError: id_ml_dsa_44` /
+  `NoClassDefFoundError: JcaContentSignerBuilder`，导致 9 个 Fabric 证书相关用例失败。
+  因此合成为一个 PR 同步升级，本地复跑 `FabricCAServiceTest` 13/13、
+  `FabricGatewayConfigTest` 7/7、`FabricBlockchainServiceTest` 122/122 全绿。
+
 ## [4.0.0] - 2026-12-08
 
 ### 仓库交付边界收敛：只交付「源码 + 数据库」
