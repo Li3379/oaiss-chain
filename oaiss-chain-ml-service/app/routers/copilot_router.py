@@ -67,4 +67,3 @@ def get_status(
 ) -> dict[str, object]:
     """Inspect whether external billing LLM or rule engine is active."""
     return _copilot_service.get_model_status()
-

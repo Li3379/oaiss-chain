@@ -4,9 +4,9 @@ Verifies live connectivity, schema adherence, response generation, and graceful 
 """
 
 import pytest
+
 from app.config import settings
 from app.schemas.copilot import (
-    PolicyQARequest,
     ProcurementAdviceRequest,
     ReportAnalysisRequest,
 )
@@ -34,8 +34,13 @@ def test_external_llm_status():
     assert status["llm_configured"] is True
     assert status["external_llm_configured"] is True
     assert status["provider"] == "external_billing_llm"
-    assert any(m in str(status["active_model"]).lower() for m in ["deepseek", "qwen", "flash"])
-    assert any(b in str(status["api_base"]).lower() for b in ["deepseek", "aliyun", "dashscope", "openai"])
+    assert any(
+        m in str(status["active_model"]).lower() for m in ["deepseek", "qwen", "flash"]
+    )
+    assert any(
+        b in str(status["api_base"]).lower()
+        for b in ["deepseek", "aliyun", "dashscope", "openai"]
+    )
 
 
 @requires_llm_key

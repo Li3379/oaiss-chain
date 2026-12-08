@@ -37,13 +37,15 @@ def test_report_analysis_missing_scope_fields_falls_back_without_crash():
         report_id=181,
         enterprise_name="绿色能源科技有限公司",
         accounting_period="2026-Q4",
-        total_emission=1000.0,   # 只有总量，三个分项全部省略
+        total_emission=1000.0,  # 只有总量，三个分项全部省略
     )
     res = service.generate_report_analysis(req)
 
     text = res.summary + "\n" + "\n".join(res.key_findings)
     assert "未提供%" not in text, f"不得把缺失值填成「未提供%」：{text}"
-    assert "无法判定（" not in text or "结构占比无法判定" in text, f"不得声称任何排放源占比：{text}"
+    assert "无法判定（" not in text or "结构占比无法判定" in text, (
+        f"不得声称任何排放源占比：{text}"
+    )
     assert "边界不完整" in text, f"应明确告知边界不完整：{text}"
     assert len(res.key_findings) >= 2
 
@@ -58,7 +60,10 @@ def test_report_analysis_parsed_fallback_missing_scope_does_not_claim_both_filed
     """
     service = CopilotService()
     # LLM「可用」但输出过于简陋，解析后 findings < 2 → 进入解析兜底分支
-    service._call_llm_if_available = lambda *a, **kw: ("一、执行概要\n本期排放总体平稳。", "fake-model")
+    service._call_llm_if_available = lambda *a, **kw: (
+        "一、执行概要\n本期排放总体平稳。",
+        "fake-model",
+    )
 
     req = ReportAnalysisRequest(
         report_id=182,
@@ -89,7 +94,7 @@ def test_report_analysis_single_side_missing_uses_boundary_branch():
         enterprise_name="绿色能源科技有限公司",
         accounting_period="2026-Q4",
         total_emission=1000.0,
-        scope2_emission=700.0,   # 只给范围二，范围一缺失
+        scope2_emission=700.0,  # 只给范围二，范围一缺失
     )
     res = service.generate_report_analysis(req)
 
@@ -280,14 +285,18 @@ def test_copilot_api_endpoints():
 def test_copilot_fallback_when_external_llm_fails(monkeypatch):
     """When external LLM fails (network timeout/error), service must gracefully fall back to GB/T 32150 rule engine."""
     from unittest.mock import MagicMock
+
     import httpx
 
     service = CopilotService()
+
     # Mock httpx.Client to raise an exception
     def mock_client(*args, **kwargs):
         mock_ctx = MagicMock()
         mock_instance = MagicMock()
-        mock_instance.post.side_effect = httpx.ConnectError("Network connection refused")
+        mock_instance.post.side_effect = httpx.ConnectError(
+            "Network connection refused"
+        )
         mock_ctx.__enter__.return_value = mock_instance
         mock_ctx.__exit__.return_value = False
         return mock_ctx
@@ -329,8 +338,12 @@ def test_report_analysis_complete_branch_renders_amounts_without_label_duplicati
     # desulf 缺失：不得出现「未提供 吨」「占比 未提供%」
     r1 = service.generate_report_analysis(
         ReportAnalysisRequest(
-            report_id=184, enterprise_name="X", accounting_period="2026-Q4",
-            total_emission=1000.0, scope1_emission=300.0, scope2_emission=700.0,
+            report_id=184,
+            enterprise_name="X",
+            accounting_period="2026-Q4",
+            total_emission=1000.0,
+            scope1_emission=300.0,
+            scope2_emission=700.0,
         )
     )
     t1 = "\n".join(r1.key_findings)
@@ -340,8 +353,12 @@ def test_report_analysis_complete_branch_renders_amounts_without_label_duplicati
     # desulf 有值：标签不得重复（「脱硫过程 22.00 吨」这种）
     r2 = service.generate_report_analysis(
         ReportAnalysisRequest(
-            report_id=185, enterprise_name="X", accounting_period="2026-Q4",
-            total_emission=1000.0, scope1_emission=300.0, scope2_emission=700.0,
+            report_id=185,
+            enterprise_name="X",
+            accounting_period="2026-Q4",
+            total_emission=1000.0,
+            scope1_emission=300.0,
+            scope2_emission=700.0,
             desulf_emission=22.0,
         )
     )
