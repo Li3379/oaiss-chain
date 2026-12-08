@@ -372,3 +372,29 @@ gui-test-screenshots/
 # 依赖 docs/ 的两道门禁（closure-audit / evidence-manifest-verify）已改为
 # 「docs/ 整体缺席时显式跳过并打印 SKIPPED」，不会因本规则而假红或假绿。
 /docs/
+
+# ----- 论文/图表一次性生成脚本（2026-12-08 退出跟踪，本地保留）-----
+# render_* / generate_* / reformat_* / patch_thesis_* 等排版工具，
+# 只对 docs/ 里的 docx 与架构图有用。docs/ 已不分发，它们失去对象；
+# 且门禁、CI、钩子、文档对它们零引用。留在磁盘备查，不进版本库。
+scripts/common/*thesis*.py
+scripts/common/*docx*.py
+scripts/common/*drawio*.py
+scripts/common/*diagram*.py
+scripts/common/*ea12*.py
+scripts/common/*template*.py
+scripts/common/*reformat*.py
+scripts/common/*polish*.py
+scripts/common/*personal*.py
+scripts/common/*showcase*.py
+scripts/common/*benchmark*.py
+scripts/common/*outcome*.py
+scripts/common/*assignment*.py
+scripts/common/*compile*.py
+scripts/common/*enhance_docx*.py
+scripts/common/*standardize_symbols*.py
+scripts/common/*fix_generics*.py
+scripts/common/*patch_*.py
+scripts/common/*restore_template*.py
+scripts/common/*convert_dev*.py
+scripts/common/finalize_thesis_1to1.bat
