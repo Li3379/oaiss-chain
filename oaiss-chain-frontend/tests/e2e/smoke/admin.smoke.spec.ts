@@ -17,9 +17,13 @@ test.describe('Role: Admin - Smoke', () => {
 
     // 管理端所有叶子都是图标入口，侧栏二级项本来就是空的，
     // 所以不能断言 role=menuitem——那样永远失败。真正可见的是两处：
-    //   1. 72px 图标栏（9 个入口：「系统/数据/撮合/成交审核/链上管理/区块链浏览器/证书/智囊/搜索」）
+    //   1. 72px 图标栏（8 个入口：「系统/数据/撮合/成交审核/链上数据/证书/智囊/搜索」）
     //   2. 顶栏分组二级导航（当前在「系统管理」组，4 个子项）
-    await layout.expectRailCount(9)
+    //
+    // 2026-12-08：原为 9 项。原「链上管理」(ChainOps) 与「区块链浏览器」
+    // (Blockchain) 合并为单一「链上数据」(ChainData) 页——两个页面此前各自
+    // 渲染同一批链上状态，一处改了另一处漏改。入口合并后 9 → 8。
+    await layout.expectRailCount(8)
     await layout.expectNoTopTabs()
     await layout.expectSubNavCount(4)
   })

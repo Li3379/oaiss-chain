@@ -14,8 +14,10 @@ test.describe('Role: Third Party - Smoke', () => {
     await page.goto('/third-party/monitor')
     await page.waitForLoadState('networkidle')
     const layout = new Layout(page)
-    // Phase 11 新增「智能助手」入口，按 menu.ts 声明顺序位于「区块链」之后、「搜索查询」之前。
-    await layout.expectSidebar(['监管中心', '区块链', '智能助手', '搜索查询'])
+    // Phase 11 新增「智能助手」入口，按 menu.ts 声明顺序位于「链上数据」之后、「搜索查询」之前。
+    // 2026-12-08：「区块链」入口改名为「链上数据管理」（menu.blockchain 随
+    // Blockchain/ChainOps 合并为 ChainData 一并调整），断言随之更新。
+    await layout.expectSidebar(['监管中心', '链上数据管理', '智能助手', '搜索查询'])
     await layout.expectRailCount(4)
     // 监管端没有分组，顶栏二级导航为空、一级页签也已随导航对齐删除。
     await layout.expectNoTopTabs()
